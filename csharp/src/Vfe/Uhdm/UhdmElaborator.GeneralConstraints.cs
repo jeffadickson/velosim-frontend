@@ -109,13 +109,14 @@ public sealed partial class UhdmElaborator
                 int errors=db.Errors.Count;
                 List<UhdmNode> items=[];
                 bool lowered=GeneralItems(site.Rule.Block,site.Scope,site.Block,site.Source,items) && db.Errors.Count==errors;
-                if (lowered) SetGeneral(site.Block,items);
+                bool illegal=items.Any(item=>IllegalRule(item,site.Class,site.Scope,0)) || CyclicOrder(items);
+                if (lowered && !illegal) SetGeneral(site.Block,items);
                 else if (pendingRules.Contains(site.Block))
                 {
                     var message=$"VFE_UNSUPPORTED_CLASS_CONSTRAINT {site.Block.File}:{site.Block.LineNo} {site.Class.Name}.{site.Block.Name}";
                     site.Block.GetFieldList("Attributes")[0].SetString("VpiName","vfe.unsolved_constraint.1");
                     if (db.Errors.Count!=errors) continue;
-                    if (InPackage(site.Class)) unsolvedRules.Add((site.Class,message));
+                    if (InPackage(site.Class) && !illegal) unsolvedRules.Add((site.Class,message));
                     else AddError(message);
                 }
             }
@@ -270,6 +271,164 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Whether a constraint names something undeclared, changes a variable, or applies a constraint
+        // operator to something that cannot be drawn. cls is the class whose members are in scope.
+        private bool IllegalRule(UhdmNode? node,UhdmNode cls,ScopeContext scope,int depth)
+        {
+            if (node==null || depth>256) return false;
+            bool Illegal(UhdmNode? child) => IllegalRule(child,cls,scope,depth+1);
+            var arguments=node.GetFieldList("Tf_call_args");
+            switch (node.ObjectType)
+            {
+                case UhdmObjectType.Assignment: return true;
+                // Constraints are two-state (18.3).
+                case UhdmObjectType.Constant:
+                    return node.GetFieldString("VpiValue") is { } text && node.GetFieldInt("VpiConstType")!=UhdmVpi.VpiStringConst &&
+                        text.IndexOf(':') is >=0 and var colon && text[(colon+1)..].IndexOfAny(['x','X','z','Z','?'])>=0;
+                case UhdmObjectType.RefObj: return Undeclared(node);
+                case UhdmObjectType.BitSelect or UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect or UhdmObjectType.VarSelect:
+                    if (node.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.HierPath} path ? Illegal(path) : Undeclared(node)) return true;
+                    return SelectIndexes(node).Any(Illegal);
+                case UhdmObjectType.HierPath:
+                {
+                    var steps=node.GetFieldList("Path_elems");
+                    if (steps.Count==0) return true;
+                    if (Illegal(steps[0])) return true;
+                    if (steps.SelectMany(SelectIndexes).Any(Illegal)) return true;
+                    for (int i=1;i<steps.Count;i++)
+                    {
+                        if (steps[i].GetFieldRef("Actual_group")!=null || steps[i].ObjectType==UhdmObjectType.MethodFuncCall) continue;
+                        // Methods of arrays are named the same way as members, so look only through one element.
+                        if (steps[i-1].GetFieldRef("Actual_group") is { } holder && ObjectClass(holder) is { } type &&
+                            (holder.ObjectType!=UhdmObjectType.ArrayVar || steps[i-1].ObjectType==UhdmObjectType.BitSelect) &&
+                            !HasMember(type,steps[i].Name)) return true;
+                    }
+                    return !(steps[0].GetFieldRef("Actual_group")==null && HasMember(cls,steps[0].Name)) && InvalidClause(node,scope,0);
+                }
+                case UhdmObjectType.Operation:
+                    if (node.GetFieldInt("VpiOpType") is UhdmVpi.VpiPreIncOp or UhdmVpi.VpiPreDecOp or UhdmVpi.VpiPostIncOp or
+                        UhdmVpi.VpiPostDecOp or UhdmVpi.VpiAssignmentOp || InvalidTextOperand(node)) return true;
+                    // Whole arrays can be compared and searched, but have no value of their own.
+                    if (node.GetFieldInt("VpiOpType") is UhdmVpi.VpiInsideOp or UhdmVpi.VpiWildEqOp or UhdmVpi.VpiWildNeqOp or UhdmVpi.VpiLtOp or
+                        UhdmVpi.VpiLeOp or UhdmVpi.VpiGtOp or UhdmVpi.VpiGeOp or UhdmVpi.VpiAddOp or UhdmVpi.VpiSubOp or UhdmVpi.VpiMultOp &&
+                        node.GetFieldList("Operands") is [var tested,..] && WholeArray(tested)) return true;
+                    return node.GetFieldList("Operands").Any(Illegal);
+                case UhdmObjectType.MethodTaskCall or UhdmObjectType.TaskCall: return true;
+                case UhdmObjectType.MethodFuncCall:
+                    if (node.Name is "push_back" or "push_front" or "pop_back" or "pop_front" or "insert" or "delete" or "sort" or
+                        "rsort" or "reverse" or "shuffle" or "randomize" or "rand_mode" or "constraint_mode" or "new" &&
+                        node.GetFieldRef("Function") is null) return true;
+                    if (node.Name is "size" or "num" or "sum" or "product" or "and" or "or" or "xor" or "min" or "max" && arguments.Count>0 && node.GetFieldRef("Function") is null) return true;
+                    if (node.GetFieldRef("Function") is { } method && ImpureFunction(method)) return true;
+                    return Illegal(node.GetFieldRef("Prefix")) || arguments.Any(Illegal);
+                case UhdmObjectType.FuncCall:
+                    if (node.GetFieldRef("Function") is not { } function || ImpureFunction(function)) return true;
+                    var formals=function.GetFieldList("Io_decls");
+                    return arguments.Count>formals.Count || formals.Skip(arguments.Count).Any(formal=>formal.GetFieldRef("Expr")==null) || arguments.Any(Illegal);
+                case UhdmObjectType.SysFuncCall:
+                    if (node.Name is "vfe.c.order" && arguments.SelectMany(side=>side.GetFieldList("Tf_call_args")).Any(value=>!Drawn(value))) return true;
+                    if (node.Name is "vfe.c.unique" && arguments.Any(value=>!Drawn(value))) return true;
+                    if (node.Name.StartsWith('$') && !PureSystemFunction(node.Name,arguments.Count)) return true;
+                    return arguments.Any(Illegal);
+                default: return false;
+            }
+
+            bool Undeclared(UhdmNode name) => name.GetFieldRef("Actual_group")==null && name.Name is not ("this" or "super" or "null") && !HasMember(cls,name.Name);
+        }
+
+        // Other system functions print, read files or draw values, which a constraint cannot do.
+        private static bool PureSystemFunction(string name,int arguments) => name switch
+        {
+            "$countones" or "$onehot" or "$onehot0" or "$isunknown" or "$clog2" or "$bits" or "$signed" or "$unsigned" or
+                "$rtoi" or "$itor" or "$typename" or "$test$plusargs"=>arguments==1,
+            "$countbits"=>arguments>=2,
+            "$size" or "$high" or "$low" or "$left" or "$right" or "$increment"=>arguments is 1 or 2,
+            "$dimensions" or "$unpacked_dimensions"=>arguments==1,
+            "$time" or "$stime" or "$realtime"=>arguments==0,
+            _=>false
+        };
+
+        private static bool WholeArray(UhdmNode node)
+        {
+            var target=node.ObjectType switch
+            {
+                UhdmObjectType.RefObj=>node.GetFieldRef("Actual_group"),
+                UhdmObjectType.HierPath=>node.GetFieldList("Path_elems").LastOrDefault() is {ObjectType:UhdmObjectType.RefObj} last ? last.GetFieldRef("Actual_group") : null,
+                _=>null
+            };
+            return target?.ObjectType==UhdmObjectType.ArrayVar || UnwrapRefTypespec(target?.GetFieldRef("Typespec"))?.ObjectType==UhdmObjectType.ArrayTypespec;
+        }
+
+        private static IEnumerable<UhdmNode?> SelectIndexes(UhdmNode select)
+        {
+            if (select.ObjectType is UhdmObjectType.BitSelect) return [select.GetFieldRef("VpiIndex")];
+            if (select.ObjectType is UhdmObjectType.IndexedPartSelect) return [select.GetFieldRef("Base_expr")];
+            return select.ObjectType is UhdmObjectType.VarSelect ? select.GetFieldList("Exprs") : [];
+        }
+
+        // solve-before and unique take variables, not values (18.5.4, 18.5.9). Whether the variable is
+        // random is known when the names are.
+        private static bool Drawn(UhdmNode node)
+        {
+            if (node.ObjectType is not (UhdmObjectType.RefObj or UhdmObjectType.HierPath or UhdmObjectType.BitSelect or
+                UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect or UhdmObjectType.VarSelect)) return false;
+            var target=node.GetFieldRef("Actual_group");
+            return node.ObjectType!=UhdmObjectType.RefObj || target?.Parent?.ObjectType!=UhdmObjectType.ClassDefn || target.GetFieldInt("VpiRandType")!=3;
+        }
+
+        // A function in a constraint cannot have output or ref arguments, or change a variable that outlives the call (18.5.11).
+        private static bool ImpureFunction(UhdmNode function)
+        {
+            if (function.GetFieldList("Io_decls").Any(formal=>formal.GetFieldInt("VpiDirection") is UhdmVpi.VpiOutput or UhdmVpi.VpiInout ||
+                formal.GetFieldInt("VpiDirection")==UhdmVpi.VpiRef && !formal.GetFieldBool("VpiConstantVariable"))) return true;
+            return Writes(function.GetFieldRef("Stmt"),0);
+
+            bool Writes(UhdmNode? node,int depth)
+            {
+                if (node==null || depth>256) return false;
+                var changed=node.ObjectType==UhdmObjectType.Assignment ? node.GetFieldRef("Lhs") :
+                    node.ObjectType==UhdmObjectType.Operation && node.GetFieldInt("VpiOpType") is UhdmVpi.VpiPreIncOp or UhdmVpi.VpiPreDecOp or
+                        UhdmVpi.VpiPostIncOp or UhdmVpi.VpiPostDecOp ? node.GetFieldList("Operands").FirstOrDefault() : null;
+                if (changed?.ObjectType==UhdmObjectType.HierPath) changed=changed.GetFieldList("Path_elems").FirstOrDefault();
+                if (changed?.GetFieldRef("Actual_group") is { } target)
+                {
+                    var owner=target.Parent;
+                    while (owner!=null && owner!=function) owner=owner.Parent;
+                    if (owner==null) return true;
+                }
+                foreach (var (name,field) in node.Spec.FlatFieldIndexByName)
+                {
+                    if (name is "Actual_group" or "Typespec" or "Function" or "Task" or "Attributes" || !node.GetSlot(field).HasValue) continue;
+                    var value=node.GetSlot(field).Ref;
+                    if (value is UhdmNode child && child!=node.Parent && Writes(child,depth+1)) return true;
+                    if (value is List<UhdmNode> list && list.Any(item=>Writes(item,depth+1))) return true;
+                }
+                return false;
+            }
+        }
+
+        // A variable cannot be solved before itself, directly or through others.
+        private static bool CyclicOrder(List<UhdmNode> items)
+        {
+            Dictionary<string,HashSet<string>> after=[];
+            static string Name(UhdmNode node) => node.ObjectType==UhdmObjectType.HierPath
+                ? string.Join('.',node.GetFieldList("Path_elems").Select(step=>step.Name).Where(name=>name!="this")) : node.Name;
+            foreach (var order in items.Where(item=>item.Name=="vfe.c.order"))
+            {
+                var sides=order.GetFieldList("Tf_call_args");
+                // Elements of one array can be ordered among themselves.
+                foreach (var first in sides[0].GetFieldList("Tf_call_args").Where(node=>node.ObjectType==UhdmObjectType.RefObj))
+                    foreach (var then in sides[1].GetFieldList("Tf_call_args").Where(node=>node.ObjectType==UhdmObjectType.RefObj))
+                    {
+                        if (!after.TryGetValue(Name(first),out var set)) after[Name(first)]=set=[];
+                        set.Add(Name(then));
+                    }
+            }
+            bool Reaches(string from,string to,HashSet<string> seen) =>
+                after.TryGetValue(from,out var next) && next.Any(name=>name==to || seen.Add(name) && Reaches(name,to,seen));
+            return after.Keys.Any(name=>Reaches(name,name,[]));
+        }
+
         // Names in an inline constraint mean members of the receiver first, then the caller's scope.
         private bool InlineRules(DrawSite site,UhdmNode cls)
         {
@@ -302,6 +461,7 @@ public sealed partial class UhdmElaborator
                 if (!GeneralItems(site.Body,inner,block,site.Source,items)) return false;
             }
             finally { drawCaller=saved; }
+            if (items.Any(item=>IllegalRule(item,cls,inner,0)) || CyclicOrder(items)) return false;
             foreach (var item in items) BindReceiver(item,receiver,cls,0);
             callerValues.Clear();
             items.Insert(0,declared);
@@ -316,7 +476,19 @@ public sealed partial class UhdmElaborator
             if (drawCaller is not { } caller || WithoutLocal(expr) is not { } value) return null;
             var node=LowerExpr(value,caller,parent,sm);
             callerValues.Add(node);
+            if (NeedsInstance(node,parent)) AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {parent.File}:{parent.LineNo} a static method has no instance for local::");
             return node;
+        }
+
+        // A static method has no object whose members it could name (8.10).
+        private static bool NeedsInstance(UhdmNode value,UhdmNode place)
+        {
+            var first=value.ObjectType==UhdmObjectType.HierPath ? value.GetFieldList("Path_elems").FirstOrDefault() : value;
+            if (first?.GetFieldRef("Actual_group") is not {Parent.ObjectType:UhdmObjectType.ClassDefn} member) return false;
+            if (!member.GetFieldBool("VpiAutomatic")) return false; // Static members belong to the class.
+            var method=place;
+            while (method!=null && method.ObjectType is not (UhdmObjectType.Function or UhdmObjectType.Task)) method=method.Parent;
+            return method is {Parent.ObjectType:UhdmObjectType.ClassDefn} && method.Name!="new" && !method.GetFieldBool("VpiAutomatic");
         }
 
         private static ExpressionSyntax? WithoutLocal(ExpressionSyntax expr) => expr switch

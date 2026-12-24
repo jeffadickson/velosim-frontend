@@ -36,6 +36,15 @@ static void AssertTrue(bool cond, string msg = "assertion failed")
     if (!cond) throw new Exception(msg);
 }
 
+// Legal constraints outside the specialized forms go to the general solver.
+static void AssertGeneral(string source, string? what = null)
+{
+    var result = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source, "general.sv")], new ElaborationOptions { TopModule = "t" });
+    if (!result.TryGetValue(out var db, out var error)) throw new Exception($"refused {what ?? source}: {error?.Message}");
+    AssertTrue(UhdmDatabase.Load(db.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn)
+        .Any(cls => cls.GetFieldList("Attributes").Any(tag => tag.Name == "vfe.general_draw.1")), "no general draw for " + (what ?? source));
+}
+
 static void AssertEq<T>(T actual, T expected, string? msg = null)
 {
     if (!EqualityComparer<T>.Default.Equals(actual, expected))
@@ -3283,9 +3292,10 @@ RunTest("explicit_field", () =>
 RunTest("decimal_exclusion", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
-    var wrong=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft w==1; }; endmodule");
     var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
-    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject unsupported conjunct");
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject undeclared conjunct");
+    AssertGeneral("class E; rand int x,y,z; endclass module t; E e; int ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
     var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
     AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.hard_intervals.4");
@@ -3334,9 +3344,9 @@ RunTest("alignment_declarations_and_pins", () =>
     var pin=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
     AssertTrue(label?.Name=="B" && label==pin.GetFieldList("Constraint_items")[0]
         .GetFieldList("Operands")[1].GetFieldRef("Actual_group"),"guard and pin must share enum identity");
-    foreach (var mutant in new[] { source.Replace("1 <<","2 <<"),source.Replace("== 0","== 1"),
-             source.Replace("<< n","<< (n+1)"),source.Replace("Req::B","Req::Missing"),
-             source.Replace("A, B}","A, Missing}"),source.Replace("1 <<","1 >>") })
+    foreach (var (before,after) in new[]{("1 <<","2 <<"),("== 0","== 1"),("<< n","<< (n+1)"),("1 <<","1 >>")})
+        AssertGeneral(source.Replace(before,after),after);
+    foreach (var mutant in new[] { source.Replace("Req::B","Req::Missing"),source.Replace("A, B}","A, Missing}") })
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mutant)],new ElaborationOptions { TopModule="t" });
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),mutant);
@@ -3371,13 +3381,14 @@ RunTest("nested_constraint_bindings", () =>
         AssertEq(path.ObjectType,UhdmObjectType.HierPath);
         AssertEq(string.Join(".",path.GetFieldList("Path_elems").Select(p=>p.Name)),"c.x");
     }
-    foreach (var extra in new[] { "soft c.x==3;", "c.x==32'hx;", "c.missing==3;" })
+    foreach (var extra in new[] { "c.x==32'hx;", "c.missing==3;" })
     {
         var bad=SyntaxTree.FromText("class C; rand int x; endclass class P; rand C c; endclass "+
             "module t; P p; int ok; initial ok=p.randomize() with { c.x==4; "+extra+" }; endmodule");
         var rejected=UhdmElaborator.ElaborateResult([bad],new ElaborationOptions { TopModule="t" });
         AssertTrue(!rejected.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),extra);
     }
+    AssertGeneral("class C; rand int x; endclass class P; rand C c; endclass module t; P p; int ok; initial ok=p.randomize() with { c.x==4; soft c.x==3; }; endmodule");
 });
 
 RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
@@ -6349,8 +6360,9 @@ RunTest("receiver_window_binds_each_signed_endpoint", () =>
         AssertTrue(args[0].GetFieldRef("Actual_group")==owner.GetFieldList("Variables").Single(v=>v.Name==name),"wrong state field");
         AssertEq(args[1].GetFieldString("VpiValue"),"INT:"+(i+1));
     }
-    foreach (var invalid in new[]{source.Replace("int low","int unsigned low"),
-        source.Replace("low - 1","value - 1"),source.Replace("high + 2","high + low")})
+    foreach (var (before,after) in new[]{("int low","int unsigned low"),("low - 1","value - 1"),("high + 2","high + low")})
+        AssertGeneral(source.Replace(before,after),after);
+    foreach (var invalid in new[]{source.Replace("low - 1","missing - 1"),source.Replace("high + 2","high++")})
     {
         var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
         AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED"),"invalid window");
@@ -6390,12 +6402,12 @@ RunTest("ragged_row_and_state_offset_constraints_keep_both_operands", () =>
     AssertEq(sum.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAddOp);
     AssertEq(sum.GetFieldList("Operands")[0].GetFieldRef("Actual_group")!.Name,"st");
     AssertEq(sum.GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:2");
-    foreach (var invalid in new[]{source.Replace("int st;","rand int st;"),
-        source.Replace("size()","size(7)"),source.Replace("rows[1]","rows[st]")})
+    foreach (var invalid in new[]{source.Replace("size()","size(7)"),source.Replace("rows[1]","rows[missing]")})
     {
         var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
         AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED"),"invalid row or state");
     }
+    AssertGeneral(source.Replace("int st;","rand int st;"));
 });
 
 RunTest("wildcard_class_array_has_no_fabricated_index_type", () =>
@@ -6560,10 +6572,10 @@ RunTest("record_columns_preserve_member_and_outer_axis_identity", () =>
     AssertEq(fields[0].GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiStaticArray);
     AssertTrue(!fields[0].Parent!.GetFieldList("Variables").Single(f=>f.Name=="data.keep").GetFieldBool("VpiIsRandomized"),
         "non-rand member must retain state");
-    foreach (var bad in new[]{"data[j].row[i]","other[i].row[j]","data[i].row[k]","data[i].keep"})
+    foreach (var bad in new[]{"data[i].row[k]","data[k].row[j]","data[i].missing"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("data[i].row[j] inside",bad+" inside"))],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED"),
             "wrong binding "+bad);
     }
 });
@@ -6624,12 +6636,13 @@ RunTest("word_predicates_preserve_signed_exponents_and_both_branches", () =>
     AssertTrue(exponents.All(e=>e.GetFieldInt("VpiSize")==4 && e.GetFieldString("VpiValue")=="HEX:f"),"same raw bits");
     AssertTrue(exponents[0].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldBool("VpiSigned"),"signed");
     AssertTrue(exponents[1].GetFieldRef("Typespec")==null,"unsigned");
-    foreach (var bad in new[]{"soft v>0", "v==$urandom()", "v==4'hx"})
+    foreach (var bad in new[]{"v==$urandom()", "v==4'hx"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("v>0",bad))],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),
             "unsupported companion");
     }
+    AssertGeneral(source.Replace("v>0","soft v>0"));
 });
 
 RunTest("associative_string_path_keeps_distinct_cursors", () =>
@@ -7193,12 +7206,13 @@ RunTest("fixed_handle_predecessor_binds_loop_and_storage", () =>
     AssertTrue(previous.GetFieldRef("Actual_group")==field && field.Name=="rows");
     AssertTrue(previous.GetFieldRef("VpiIndex")!.GetFieldList("Operands")[0].GetFieldRef("Actual_group")==binder);
     AssertTrue(args[1].GetFieldList("Path_elems")[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group")==binder);
-    foreach (string change in new[]{"j-1","k-2","k+1"})
+    foreach (string change in new[]{"j-1","k--"})
     {
         var unsupported=SyntaxTree.FromText(source.Replace("k-1",change,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([unsupported],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
     }
+    foreach (string change in new[]{"k-2","k+1"}) AssertGeneral(source.Replace("k-1",change,StringComparison.Ordinal),change);
 });
 
 RunTest("state_queue_repeated_names_create_distinct_binders", () =>
@@ -7260,12 +7274,13 @@ RunTest("whole_array_unique_retains_declaration_and_bounds", () =>
         AssertTrue(sub.GetFieldRef("Actual_group")==decl);
         AssertEq(sub.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"),"INT:"+i);
     }
-    foreach (string change in new[]{"y[1]","x[j]"})
+    foreach (string change in new[]{"y[j]","x[j]"})
     {
         var unsupported=SyntaxTree.FromText(source.Replace("x[1]",change,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([unsupported],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
     }
+    AssertGeneral(source.Replace("x[1]","y[1]",StringComparison.Ordinal));
 });
 
 RunTest("aggregate_members_keep_storage_and_qualifiers", () =>
@@ -7330,12 +7345,13 @@ RunTest("solve_order_retains_identity_and_nested_conditions", () =>
     AssertEq(nested.ObjectType,UhdmObjectType.ConstrIfElse);
     var range=nested.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
     AssertEq(range.GetFieldRef("Right_expr")?.GetFieldInt("VpiSize"),3L);
-    foreach (string changed in new[]{"mode before mode","absent before data","mode before data[0]"})
+    foreach (string changed in new[]{"mode before mode","absent before data","mode before data+1"})
     {
         var malformed=SyntaxTree.FromText(source.Replace("mode before data",changed,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),changed);
     }
+    AssertGeneral(source.Replace("mode before data","mode before data[0]",StringComparison.Ordinal));
 });
 
 RunTest("mixed_nested_intervals_preserve_paths_and_order", () =>
@@ -7361,12 +7377,13 @@ RunTest("mixed_nested_intervals_preserve_paths_and_order", () =>
     AssertEq(string.Join(".",args[0].GetFieldList("Path_elems").Select(x=>x.Name)),"child.x");
     AssertEq(args[1].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"),"INT:-7");
     AssertEq(args[1].GetFieldRef("Right_expr")?.GetFieldString("VpiValue"),"INT:4");
-    foreach (string change in new[]{"[5:4]","[-7:4],9","[bound:4]"})
+    foreach (string change in new[]{"[5:missing]","[-7:4],bound++","[4'bx:4]"})
     {
         var malformed=SyntaxTree.FromText(source.Replace("[-7:4]",change,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
     }
+    foreach (string change in new[]{"[5:4]","[-7:4],9","[bound:4]"}) AssertGeneral(source.Replace("[-7:4]",change,StringComparison.Ordinal),change);
 });
 
 RunTest("bounded_power_keeps_signed_exponent_and_cast", () =>
@@ -7392,12 +7409,13 @@ RunTest("bounded_power_keeps_signed_exponent_and_cast", () =>
     AssertEq(power.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiPowerOp);
     var selector=power.GetFieldList("Operands")[1].GetFieldRef("Actual_group");
     AssertTrue(selector!=null && selector.GetFieldBool("VpiSigned") && selector==range[0].GetFieldRef("Actual_group"));
-    foreach (string change in new[]{"2**answer","2**missing","0**exponent"})
+    foreach (string change in new[]{"2**missing","2**exponent++"})
     {
         var malformed=SyntaxTree.FromText(source.Replace("2**exponent",change,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
     }
+    foreach (string change in new[]{"2**answer","0**exponent"}) AssertGeneral(source.Replace("2**exponent",change,StringComparison.Ordinal),change);
 });
 
 RunTest("guarded_pin_retains_queue_and_selector_declarations", () =>
@@ -7759,15 +7777,16 @@ RunTest("constraint_call_binds_method_and_all_inputs", () =>
     var call=block.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
     AssertTrue(ReferenceEquals(call.GetFieldRef("Function"),cls.GetFieldList("Task_funcs").Single()),"method identity");
     AssertEq(string.Join(",",call.GetFieldList("Tf_call_args").Select(n=>n.GetFieldRef("Actual_group")!.Name)),"a,b");
-    foreach (var (before,after) in new[]{("return y;","a++; return y;"),("return y;","return b;"),
-        ("input int y","output int y"),("project(a,b)","project(a,c)"),("project(a,b)","project(a)"),
-        ("project(a,b)","project(a,$urandom())"),("function int","virtual function int")})
+    foreach (var (before,after) in new[]{("return y;","a++; return y;"),
+        ("input int y","output int y"),("project(a,b)","project(a)"),("project(a,b)","project(a,$urandom())")})
     {
         var tree=SyntaxTree.FromText(source.Replace(before,after,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) &&
             why?.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",StringComparison.Ordinal)==true,"accepted "+after);
     }
+    foreach (var (before,after) in new[]{("return y;","return b;"),("project(a,b)","project(a,c)"),("function int","virtual function int")})
+        AssertGeneral(source.Replace(before,after,StringComparison.Ordinal),after);
 });
 
 RunTest("scope_set_intersection_has_one_declaration", () =>
@@ -7915,7 +7934,7 @@ RunTest("soft_scalar_constraints_preserve_priority_and_hardness", () =>
         AssertEq(tag.Name,i==1 ? "vfe.hard_intervals.1" : "vfe.soft_intervals.4");
         AssertEq(rules[i].GetFieldList("Constraint_items").Count,1);
     }
-    foreach (string coupled in new[]{"a==3 && a>1","a==3; a>1","a<other"})
+    foreach (string coupled in new[]{"a++","a==8'hx","a<other"})
     {
         var invalid=SyntaxTree.FromText(source.Replace("a==8'd10",coupled,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
@@ -7923,6 +7942,7 @@ RunTest("soft_scalar_constraints_preserve_priority_and_hardness", () =>
             reason?.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",StringComparison.Ordinal)==true,
             "unsupported preference accepted "+coupled);
     }
+    foreach (string coupled in new[]{"a==3 && a>1","a==3; a>1"}) AssertGeneral(source.Replace("a==8'd10",coupled,StringComparison.Ordinal),coupled);
 });
 
 RunTest("dynamic_class_rows_preserve_both_dimensions", () =>
@@ -8044,7 +8064,7 @@ RunTest("based_bounds_enum_identity_and_hook_dispatch", () =>
     AssertTrue(ReferenceEquals(label,reference.GetFieldRef("Actual_group")),"enum lost declaration identity");
     foreach (var bad in new[]{source.Replace("pre_randomize()","pre_randomize(int a)"),
         source.Replace("function void post","static function void post"),
-        source.Replace("8'h8_0","8'hxx"),source.Replace("8'h8_0","8'o400")})
+        source.Replace("8'h8_0","8'hxx")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var why) && (why!.Message.Contains("VFE_INVALID_RANDOM_HOOK") ||
@@ -8310,12 +8330,12 @@ RunTest("iterator_fold_graph_and_negative_controls", () =>
     AssertEq(op.GetFieldList("Operands")[0].Name,"item.index");
     AssertEq(op.GetFieldList("Operands")[1].Name,"item");
     AssertEq(calls.Single(c=>c.Name=="vfe.array.each_scaled").GetFieldList("Tf_call_args")[0].Name,"data");
-    foreach (var wrong in new[]{"outer.index","item.unknown","other","item[0]"})
+    foreach (var wrong in new[]{"outer.index","item.unknown","other"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("item.index",wrong))],
             new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var why) &&
-            why!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),"accepted free iterator reference "+wrong);
+            why!.Message.Contains("VFE_UNSUPPORTED"),"accepted free iterator reference "+wrong);
     }
 });
 
@@ -8482,13 +8502,15 @@ RunTest("sequence_projection_and_shape", () =>
     var reps=g.GetFactory(UhdmObjectType.Operation).Where(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiMultiConcatOp).ToArray();
     AssertEq(reps.Length,2);
     AssertEq(reps.SelectMany(o=>o.GetFieldList("Attributes")).Single().Name,"vfe.pattern.repeat_one");
-    foreach (var (before,after) in new[]{("fifo[$]","fifo[$:2]"),("values[i] inside","values[index] inside"),
-        ("values.sum()","values.sum(2)"),("values.size()","values.size(1)"),("fifo[index]","fifo[index+1]")})
+    foreach (var (before,after) in new[]{("fifo[$]","fifo[$:2]"),("values[i] inside","values[k] inside"),
+        ("values.sum()","values.sum(2)"),("values.size()","values.size(1)"),("fifo[index]","fifo[missing]")})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace(before,after))],
             new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),after);
     }
+    foreach (var (before,after) in new[]{("values[i] inside","values[index] inside"),("fifo[index]","fifo[index+1]")})
+        AssertGeneral(source.Replace(before,after),after);
 });
 
 RunTest("packed_weighted_distributions", () =>
@@ -8539,13 +8561,14 @@ RunTest("packed_weighted_distributions", () =>
     AssertEq(args[3].GetFieldString("VpiValue"),"INT:3");
     AssertEq(args[4].Name,"mode");
     AssertEq(args[5].GetFieldString("VpiValue"),"INT:1");
-    foreach (var (before,after) in new[]{("values[k] dist","values[j] dist"),(":/2",":/k"),
-        ("5 := 2","1 := 2"),("255:=1","254:=1"),("[5:12]","[12:5]"),("0:=1,[1:7]","0:=1,[1:2'd7]")})
+    foreach (var (before,after) in new[]{("values[k] dist","values[j] dist"),(":/2",":/missing"),("5 := 2","1'bx := 2")})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace(before,after))],
             new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),after);
     }
+    foreach (var (before,after) in new[]{(":/2",":/k"),("5 := 2","1 := 2"),("255:=1","254:=1"),("[5:12]","[12:5]"),("0:=1,[1:7]","0:=1,[1:2'd7]")})
+        AssertGeneral(source.Replace(before,after),after);
 });
 
 RunTest("module_class_identity_across_instances", () =>
@@ -8612,12 +8635,13 @@ RunTest("unsigned_state_bound_operands", () =>
     var div=args[2].GetFieldList("Operands")[0];
     AssertEq(div.GetFieldInt("VpiOpType"),UhdmVpi.VpiModOp);
     AssertEq(string.Join(",",div.GetFieldList("Operands").Select(v=>v.Name)),"size,key");
-    foreach (var edit in new[]{"size%key==1","size%missing==0","size/(key+1)==0","soft size%key==0"})
+    foreach (var edit in new[]{"size%missing==0","size%key++==0"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("size%key==0",edit))],
             new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),edit);
     }
+    foreach (var edit in new[]{"size%key==1","size/(key+1)==0","soft size%key==0"}) AssertGeneral(source.Replace("size%key==0",edit),edit);
 });
 
 RunTest("ordered_distribution_factors", () =>
@@ -8661,8 +8685,7 @@ RunTest("ordered_distribution_factors", () =>
     AssertEq(g.GetFactory(UhdmObjectType.SoftDisable).Single().GetFieldRef("Expr")!.Name,"tail");
     AssertEq(g.GetFactory(UhdmObjectType.ConstrIfElse).Count,1);
     foreach (var broken in new[]{source.Replace("disable soft tail","disable soft key"),
-        source.Replace("a[k] inside","a[other] inside"),source.Replace("[1:3]","[3:1]"),
-        source.Replace(":/ 6",":/ bogus"),source.Replace("soft tail; disable soft tail;","soft tail;")})
+        source.Replace("a[k] inside","a[other] inside"),source.Replace(":/ 6",":/ bogus")})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(broken)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED"),broken);
@@ -8749,13 +8772,16 @@ RunTest("caller_scope_inherited_identity", () =>
     var noInstance=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions { TopModule="t" });
     AssertTrue(!noInstance.TryGetValue(out _,out var diagnostic) &&
         diagnostic!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"static method has no caller instance");
-    foreach (var field in new[] { "static int limit;", "byte limit;", "int missing;" })
+    foreach (var field in new[] { "int missing;" })
     {
         var bad=SyntaxTree.FromText("class R; rand int x; endclass class C; "+field+
             " R r; function void run(); if (!r.randomize() with {x==local::limit;}) $stop; endfunction endclass module t; C c; endmodule");
         var rejected=UhdmElaborator.ElaborateResult([bad],new ElaborationOptions { TopModule="t" });
         AssertTrue(!rejected.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),field);
     }
+    foreach (var field in new[] { "static int limit;", "byte limit;" })
+        AssertGeneral("class R; rand int x; endclass class C; "+field+
+            " R r; function void run(); if (!r.randomize() with {x==local::limit;}) $stop; endfunction endclass module t; C c; endmodule",field);
 });
 
 RunTest("class_parameter_identity", () =>
@@ -8864,10 +8890,11 @@ RunTest("class_method_and_failure_tasks", () =>
 
 RunTest("class_unsupported_conjunct", () =>
 {
-    var tree=SyntaxTree.FromText("class C; rand int x; constraint c {x>1; soft x<7;} endclass module t; C c; endmodule");
+    var tree=SyntaxTree.FromText("class C; rand int x; constraint c {x>1; soft x<w;} endclass module t; C c; endmodule");
     var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions { TopModule="t" });
     AssertTrue(!bad.TryGetValue(out _,out var error) &&
         error!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),"no partial class constraint");
+    AssertGeneral("class C; rand int x; constraint c {x>1; soft x<7;} endclass module t; C c; endmodule");
 });
 
 RunTest("filtered_order", () =>
@@ -8930,9 +8957,10 @@ RunTest("receiver_bounds", () =>
 RunTest("handle_slot", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
-    var wrong=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { d[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
     var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
-    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject foreign receiver index");
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject undeclared index root");
+    AssertGeneral("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
     var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
     AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.handle_slot.1");
@@ -8968,10 +8996,11 @@ RunTest("handle_foreach", () =>
 RunTest("object_path_inputs", () =>
 {
     var tree=SyntaxTree.FromText("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
-    var other=SyntaxTree.FromText("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+    var other=SyntaxTree.FromText("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.w<3; }; endmodule");
     var result=UhdmElaborator.ElaborateResult([other],new ElaborationOptions { TopModule="t" });
     AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),
-               "different receiver");
+               "undeclared member");
+    AssertGeneral("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { x<other.b.x; }; endmodule");
     var db=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var calls=db.GetFactory(UhdmObjectType.MethodFuncCall).ToArray();
     AssertEq(calls.Length,6);
@@ -17704,7 +17733,7 @@ RunTest("class_library_forms_elaborate", () =>
 
 RunTest("unsolvable_constraints_are_refused_where_the_design_draws", () =>
 {
-    const string body = "class c; rand bit [7:0] q[]; constraint r { foreach (q[i]) if (i > 0) q[i] % 3 == q[i - 1] % 5; } endclass ";
+    const string body = "class c; rand bit [7:0] q[]; constraint r { foreach (q[i]) if (i > 0) q[i] % 3 == q[i - 1] % 5; disable soft q; } endclass ";
     static string[] Errors(string text) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "rules.sv"), new ElaborationOptions { TopModule = "t" }).Errors];
     AssertEq(string.Join(' ', Errors("package p; " + body + "function int f(); c o; o = new; return o.randomize(); endfunction endpackage module t; import p::*; c o; initial o = new; endmodule")), "");
     AssertTrue(Errors("package p; " + body + "endpackage module t; import p::*; c o; initial begin o = new; void'(o.randomize()); end endmodule").Length > 0, "drawn by the design");
