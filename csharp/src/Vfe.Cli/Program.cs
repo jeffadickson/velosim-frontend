@@ -67,6 +67,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     bool skipIdentical = true;
     int? arrayLimit = null;
     int? replicationLimit = null;
+    bool noTiming = false;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -87,6 +88,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--skip-identical":
                 skipIdentical = true;
+                break;
+            case "--timing":
+                noTiming = false;
+                break;
+            case "--no-timing":
+                noTiming = true;
                 break;
             case "--constraint-array-limit":
                 if (arrayLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
@@ -315,7 +322,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit);
+        replicationLimit, noTiming);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -445,7 +452,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -478,6 +485,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
         {
             TopModule = cli.TopModule,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
+            NoTiming = cli.NoTiming,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
@@ -637,6 +645,9 @@ static void ReportError(VfeError error)
                 if (!err.StartsWith("%Warning-CONSTRAINTIGN: ",StringComparison.Ordinal))
                 {
                     Console.Error.WriteLine($"elaboration error: {err}");
+                    // Also give the text of a $fatal in the form Verilator users search for.
+                    if (err.StartsWith("VFE_USER_FATAL ",StringComparison.Ordinal) && err.IndexOf('"') is > 0 and int text)
+                        Console.Error.WriteLine("%Warning-USERFATAL: "+err[text..]);
                     continue;
                 }
                 // Compatibility diagnostics are LF-delimited even when the
@@ -702,6 +713,7 @@ static void PrintUsage()
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
+          --no-timing              Refuse waits, forks and other constructs that suspend a process
           --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
@@ -740,4 +752,5 @@ internal sealed record CliOptions(
     List<string>? LibraryFiles = null,
     Dictionary<string, string>? FileLibraries = null,
     List<string>? LibMapFiles = null,
-    int? ReplicationLimit = null);
+    int? ReplicationLimit = null,
+    bool NoTiming = false);
