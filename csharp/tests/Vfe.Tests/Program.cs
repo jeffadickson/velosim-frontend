@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -1485,7 +1486,9 @@ RunTest("uhdm_full_case_parallel_case_and_latch", () =>
     var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var cases = reloaded.GetFactory(UhdmObjectType.CaseStmt);
     AssertEq(cases.Count, 1);
-    AssertEq(cases[0].GetInt(UhdmVpi.VpiQualifier), (long)UhdmVpi.VpiUniqueQualifier);
+    // Attributes don't change simulation (5.12), so they must not turn into unique/priority checks.
+    AssertTrue(cases[0].GetInt(UhdmVpi.VpiQualifier) is not ((long)UhdmVpi.VpiUniqueQualifier or (long)UhdmVpi.VpiPriorityQualifier),
+        "an attribute adds no qualifier");
     var attrs = cases[0].Many(UhdmVpi.VpiAttribute);
     AssertEq(attrs.Count, 2);
     AssertEq(attrs[0].Name, "full_case");
@@ -17088,27 +17091,105 @@ RunTest("node_fields_set_in_any_order_survive_a_save", () =>
         try { set(); return true; }
         catch (ArgumentException) { return false; }
     }
-    var db = new UhdmDatabase();
-    var expected = new List<(UhdmNode Node, string Field, string Value)>();
+    var expected = new List<(UhdmNode Node, UhdmDatabase Graph, string Field, string Value)>();
     foreach (var type in Enum.GetValues<UhdmObjectType>())
     {
+        // One graph for each, because a graph with a design is saved without the nodes that nothing refers to.
+        var db = new UhdmDatabase();
         UhdmNode? node = null;
         if (!Set(() => node = db.Create(type)) || node is null) continue;
         foreach (bool last in (bool[])[false, true])
         {
             for (int i = 0; i < ints.Length; i++)
-                if (Set(() => node.SetInt(ints[i], last ? i + 1 : 100)) && last) expected.Add((node, ints[i], $"{i + 1}"));
+                if (Set(() => node.SetInt(ints[i], last ? i + 1 : 100)) && last) expected.Add((node, db, ints[i], $"{i + 1}"));
             for (int i = 0; i < texts.Length; i++)
-                if (Set(() => node.SetString(texts[i], last ? $"{type}_{i}" : "old")) && last) expected.Add((node, texts[i], $"{type}_{i}"));
+                if (Set(() => node.SetString(texts[i], last ? $"{type}_{i}" : "old")) && last) expected.Add((node, db, texts[i], $"{type}_{i}"));
         }
     }
     AssertTrue(expected.Count > 300, $"only {expected.Count} fields");
-    var loaded = UhdmDatabase.Load(db.ToPackedBytes());
-    foreach (var (node, field, value) in expected)
+    var loadedGraphs = expected.Select(e => e.Graph).Distinct().ToDictionary(g => g, g => UhdmDatabase.Load(g.ToPackedBytes()));
+    foreach (var (node, graph, field, value) in expected)
     {
+        var loaded = loadedGraphs[graph];
         bool number = char.IsAsciiDigit(value[0]);
         foreach (var n in (UhdmNode[])[node, loaded.GetFactory(node.ObjectType).Single()])
             AssertEq(number ? n.GetFieldInt(field).ToString() : n.GetFieldString(field), value, $"{node.ObjectType}.{field}");
+    }
+});
+
+RunTest("equal_types_and_constants_are_saved_once", () =>
+{
+    var tree = ParseOk("""
+        module leaf(input logic [7:0] a, output logic [7:0] y);
+          logic [7:0] kept;
+          assign kept = a + 8'd3;
+          assign y = kept;
+        endmodule
+        module t;
+          logic [7:0] w [0:15];
+          for (genvar i = 1; i < 16; i++) begin : g
+            leaf u(.a(w[i - 1]), .y(w[i]));
+          end
+          logic signed [7:0] s;
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions { TopModule = "t" }).Database;
+    byte[] first = db.ToPackedBytes();
+    AssertTrue(first.AsSpan().SequenceEqual(db.ToPackedBytes()), "saving must not change the graph");
+    var loaded = UhdmDatabase.Load(first);
+
+    int before = db.GetFactory(UhdmObjectType.LogicTypespec).Count, after = loaded.GetFactory(UhdmObjectType.LogicTypespec).Count;
+    AssertTrue(after * 4 < before, $"{after} of {before} types were saved");
+    AssertEq(loaded.GetFactory(UhdmObjectType.ModuleInst).Count, db.GetFactory(UhdmObjectType.ModuleInst).Count);
+    AssertEq(loaded.GetFactory(UhdmObjectType.LogicVar).Count, db.GetFactory(UhdmObjectType.LogicVar).Count);
+
+    // Every reference still leads to a node with the same content.
+    static string Show(UhdmNode? node, int depth)
+    {
+        if (node is null) return "-";
+        var text = new System.Text.StringBuilder($"{node.ClassName} {node.Name}:{node.LineNo}:{node.ColumnNo}");
+        foreach (string field in (string[])["VpiSize", "VpiSigned", "VpiConstType", "VpiOpType", "VpiDirection"]) text.Append($" {node.GetFieldInt(field)}");
+        text.Append(' ').Append(node.GetFieldString("VpiValue"));
+        if (depth == 0) return text.ToString();
+        foreach (string field in (string[])["Typespec", "Actual_typespec", "Left_expr", "Right_expr", "Lhs", "Rhs", "High_conn", "Low_conn", "Actual_group"])
+            if (node.GetFieldRef(field) is { } one) text.Append($" {field}({Show(one, depth - 1)})");
+        foreach (string field in (string[])["Ranges", "Operands", "Ports", "Variables", "Cont_assigns", "Modules", "Gen_scope_arrays", "Gen_scopes"])
+            foreach (var item in node.GetFieldList(field)) text.Append($" {field}[{Show(item, depth - 1)}]");
+        return text.ToString();
+    }
+    string shown = Show(db.Designs[0].Many(UhdmVpi.UhdmtopModules)[0], 9);
+    AssertTrue(shown.Contains("Ranges[range") && shown.Contains("module_inst"), shown);
+    AssertEq(Show(loaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0], 9), shown);
+});
+
+RunTest("size_limits_follow_the_file_but_stop_damaged_ones", () =>
+{
+    // A graph over the old fixed limit of 128 MB, mostly text.
+    var writer = new CapnpMessageWriter();
+    int root = writer.AllocateStruct(0, 0, 1);
+    int list = writer.AllocatePointerList(root, 40);
+    string text = new('x', 4_000_000);
+    for (int i = 0; i < 40; i++) writer.WriteText(list + i, text);
+    byte[] packed = writer.ToPackedBytes();
+    var texts = CapnpMessageReader.FromPacked(packed).GetRootStruct().ReadList(0);
+    AssertEq(texts.Count, 40);
+    AssertTrue(texts.ReadText(39) == text, "the last text differs");
+
+    // 200 KB of zero runs stand for 200 MB.
+    var zeros = new byte[200_000];
+    for (int i = 1; i < zeros.Length; i += 2) zeros[i] = 0xFF;
+    AssertTrue(CapnpPackedStream.TryUnpack(zeros).TryGetError(out var error) && error.Message.Contains("exceeds size limit"), "expected the size limit");
+
+    // A list of half a billion elements without any words.
+    foreach (ulong pointer in (ulong[])[1UL | 7UL << 32, 1UL | 0x1FFFFFFFUL << 35])
+    {
+        byte[] raw = new byte[4 * 8];
+        ulong[] words = [3UL << 32, 1UL << 48, pointer, 0x1FFFFFFFUL << 2];
+        for (int w = 0; w < 4; w++) BinaryPrimitives.WriteUInt64LittleEndian(raw.AsSpan(w * 8), words[w]);
+        bool refused = false;
+        try { _ = CapnpMessageReader.FromUnpacked(raw).GetRootStruct().ReadList(0); }
+        catch (InvalidDataException) { refused = true; }
+        AssertTrue(refused, "expected the word budget to stop a hollow list");
     }
 });
 
@@ -17842,6 +17923,35 @@ RunTest("covergroups_become_classes_that_count", () =>
         AssertTrue(!result.Database.ElaborationMessages.Any(m => m.Contains("NOT_COUNTED")), "counted: " + text);
         AssertTrue(result.Database.GetFactory(UhdmObjectType.Function).Any(f => f.Name == "get_inst_coverage"), "has a result: " + text);
     }
+});
+
+RunTest("class_covergroups_know_their_object", () =>
+{
+    const string body = "bit x; covergroup g(int top); c: coverpoint x { bins b = {[0:top]}; } endgroup";
+    foreach (var (type, use) in new[] { ($"class k; {body} function new(); g = new(1); endfunction endclass", "k"),
+                                        ($"class k #(type T = int, int N = 2); T t; {body} extern function new(); endclass function k::new(); this.g = new(N); endfunction", "k #(byte, 3)") })
+        foreach (var text in new[] { $"{type} module t; {use} o; initial begin o = new; o.g.sample(); end endmodule", $"module t; {type} {use} o; initial begin o = new; o.g.sample(); end endmodule",
+                                     $"package p; {type} endpackage module t; import p::*; {use} o; initial begin o = new; o.g.sample(); end endmodule" })
+        {
+            var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "group.sv"), new ElaborationOptions { TopModule = "t" });
+            AssertTrue(!result.Errors.Any() && !result.Database.ElaborationMessages.Any(), text + string.Join(' ', result.Errors.Concat(result.Database.ElaborationMessages)));
+            var made = result.Database.GetFactory(UhdmObjectType.Assignment).Where(a => a.GetFieldRef("Rhs") is { Name: "new" } call && call.GetFieldList("Tf_call_args").Count == 2).ToArray();
+            AssertTrue(made.Length > 0 && made.All(a => a.GetFieldRef("Rhs")!.GetFieldList("Tf_call_args")[0].Name == "this"), "the object comes first");
+        }
+    var stub = UhdmElaborator.Elaborate(SyntaxTree.FromText("class k; bit x; covergroup g @@(end work); c: coverpoint x { bins b = {1}; } endgroup function new(); g = new; endfunction task work(); endtask endclass module t; k o; initial begin o = new; o.g.sample(); end endmodule", "group.sv"),
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!stub.Errors.Any() && stub.Database.ElaborationMessages.Single().Contains("VFE_COVERGROUP_NOT_COUNTED"), "an unsupported form warns and still elaborates");
+});
+
+RunTest("nested_classes_extend_by_plain_name", () =>
+{
+    var rt = ElabOk("""
+        package p; class base; int kept; endclass
+          class outer; class inner extends base; function int get(); return kept; endfunction endclass inner i; endclass endpackage
+        module t; import p::*; outer o; initial begin o = new; o.i = new; end endmodule
+        """, "nested.sv");
+    var inner = rt.GetFactory(UhdmObjectType.ClassDefn).Single(c => c.Name == "p::outer::inner");
+    AssertTrue(inner.GetFieldRef("Extends") is not null, "has its base");
 });
 
 RunTest("randsequence_names_the_production", () =>

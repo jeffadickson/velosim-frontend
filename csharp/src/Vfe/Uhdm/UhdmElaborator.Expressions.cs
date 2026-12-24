@@ -1303,10 +1303,16 @@ public sealed partial class UhdmElaborator
                     static UhdmNode? HandleClass(UhdmNode? handle)=>
                         handle?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
                     var assigned=parent.ObjectType==UhdmObjectType.Assignment ? parent.GetFieldRef("Lhs") : null;
-                    if (create.ArgList!=null && !BindConstructor(ctor,selected ?? HandleClass(parent.ObjectType==UhdmObjectType.ClassVar ? parent :
+                    var constructed=selected ?? HandleClass(parent.ObjectType==UhdmObjectType.ClassVar ? parent :
                         assigned?.ObjectType==UhdmObjectType.HierPath ? assigned.GetFieldList("Path_elems").LastOrDefault()?.GetFieldRef("Actual_group") :
-                        assigned?.GetFieldRef("Actual_group")),create.ArgList,scope,sm))
-                        foreach (var a in create.ArgList.Parameters.Nodes)
+                        assigned?.GetFieldRef("Actual_group"));
+                    // this.cg names a member of the object under construction.
+                    if (constructed==null && assigned?.ObjectType==UhdmObjectType.HierPath &&
+                        assigned.GetFieldList("Path_elems") is [{ Name: "this" },{ } member])
+                        constructed=HandleClass(scope.LookupDecl(member.Name));
+                    var arguments=WithCoveredObject(create,constructed);
+                    if (arguments!=null && !BindConstructor(ctor,constructed,arguments,scope,sm))
+                        foreach (var a in arguments.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             {
                                 if (val is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries})
@@ -2397,6 +2403,8 @@ public sealed partial class UhdmElaborator
                 }
                 case AssignmentPatternExpressionSyntax ape:
                 {
+                    if (OrderedPattern(ape,scope,sm) is AssignmentPatternExpressionSyntax orderedItems && orderedItems!=ape)
+                        return LowerExpr(orderedItems,scope,parent,sm);
                     // A typed unpacked pattern has per-field context. Treating
                     // its unsized literals as a concatenation changes the layout.
                     if (ape.Type!=null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&
@@ -3767,17 +3775,17 @@ public sealed partial class UhdmElaborator
                     ? carr.Elems[fi]
                     : ConstBits.Zero(carr.ElemWidth, carr.IsSigned);
                 int consumed = nd;
-                if (carr.ElemAxes is not null && selectors.Count > nd)
+                if (carr.ElemDims is not null && selectors.Count > nd)
                 {
                     // Keep the element for the general lowering when an index is not constant.
                     var whole = val;
-                    if (TrySelectBits(ref whole, carr.ElemAxes, selectors.Skip(nd).ToArray(), scope, null, 0))
+                    if (TrySelectBits(ref whole, carr.ElemDims, selectors.Skip(nd).ToArray(), scope, null, 0))
                     {
                         val = whole;
                         consumed = selectors.Count;
                     }
                 }
-                while (carr.ElemAxes is null && consumed < selectors.Count)
+                while (carr.ElemDims is null && consumed < selectors.Count)
                 {
                     if (selectors[consumed].Selector is BitSelectSyntax bse && EvalConst(bse.Expr, scope) is long bi)
                     {
@@ -3805,7 +3813,7 @@ public sealed partial class UhdmElaborator
                 if (consumed == selectors.Count) return c;
                 var rem = new ElementSelectSyntax[selectors.Count - consumed];
                 for (int k = consumed; k < selectors.Count; k++) rem[k - consumed] = selectors[k];
-                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm, valueAxes: consumed == nd ? carr.ElemAxes : null);
+                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm, valueAxes: consumed == nd ? carr.ElemDims : null);
             }
             if (carr.Elems.Length == 0 || carr.Elems.Length > 1024) return null;
             var idxExprs = new UhdmNode[nd];
@@ -3869,7 +3877,7 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == nd) return curNode;
             var remTail = new ElementSelectSyntax[selectors.Count - nd];
             for (int k = nd; k < selectors.Count; k++) remTail[k - nd] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm, valueAxes: carr.ElemAxes);
+            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm, valueAxes: carr.ElemDims);
         }
 
         // The declared type of a packed array in a child instance, such as

@@ -85,7 +85,7 @@ public sealed partial class UhdmElaborator
             target.ConstArrays[name]=new LocalConstArray(width,signed,dims,elements,record)
             {
                 IntElements=pd.Type.Kind==SyntaxKind.IntType,
-                ElemAxes=record==null ? SelectAxes(pd.Type,target) : null
+                ElemDims=record==null ? SelectAxes(pd.Type,target) : null
             };
             return true;
         }

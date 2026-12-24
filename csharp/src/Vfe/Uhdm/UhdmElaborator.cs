@@ -156,7 +156,7 @@ public sealed partial class UhdmElaborator
         // distinguish a four-state vector from an int parameter.
         public bool IntElements { get; init; }
         // Packed dimensions of one element, only when a select on its bits needs them.
-        public (long Left, long Right)[]? ElemAxes { get; init; }
+        public (long Left, long Right)[]? ElemDims { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
         public readonly long Dim0Left;
@@ -1057,11 +1057,6 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        // An anonymous program (IEEE 1800-2023 24.7) declares its items in the
-        // enclosing compilation unit, without a scope of its own.
-        private static IEnumerable<MemberSyntax> UnitMembers(CompilationUnitSyntax unit) =>
-            unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]);
-
         private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName, string? library = null)
         {
             string cuLib = library ?? ResolveSourceLibrary(sm, sourceName);
@@ -1074,7 +1069,7 @@ public sealed partial class UhdmElaborator
             int? dirUnitExp = null;
             int? dirPrecExp = null;
             TokenKind dirUnconnectedDrive = TokenKind.Unknown;
-            foreach (var member in UnitMembers(cu))
+            foreach (var member in UnitMembers(cu, sm))
             {
                 if (member is TimeUnitsDeclarationSyntax tud)
                 {
@@ -1233,7 +1228,7 @@ public sealed partial class UhdmElaborator
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is CompilationUnitSyntax cu)
                 {
-                    foreach (var m in UnitMembers(cu))
+                    foreach (var m in UnitMembers(cu, libSm))
                     {
                         if (m is ModuleDeclarationSyntax md && md.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration &&
                             md.Header.Name.ValueText.Length > 0)
@@ -1293,7 +1288,7 @@ public sealed partial class UhdmElaborator
                 rootScope.TimePrecExp = null;
                 try
                 {
-                    foreach (var m in UnitMembers(cu))
+                    foreach (var m in UnitMembers(cu, sm))
                     {
                         if (m is TimeUnitsDeclarationSyntax tud)
                         {
@@ -1524,7 +1519,7 @@ public sealed partial class UhdmElaborator
                         {
                             string name = decl.Name.ValueText;
                             var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
-                            AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
+                            AttachAttributes(net, nd.Attributes, rootScope, sm);
                             AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
                             AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
@@ -1540,7 +1535,7 @@ public sealed partial class UhdmElaborator
                         {
                             var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
                             MarkConstant(v, dd);
-                            AttachAttributes(v, dd.Attributes, rootScope, sm, out _, out _);
+                            AttachAttributes(v, dd.Attributes, rootScope, sm);
                         }
                     }
                     foreach (var (na, sm) in cuAliases)
@@ -2255,10 +2250,8 @@ public sealed partial class UhdmElaborator
         }
 
         private void AttachAttributes(UhdmNode node, SyntaxList<AttributeInstanceSyntax> attrs, ScopeContext scope,
-            SourceManager sm, out bool sawFullCase, out bool sawParallelCase)
+            SourceManager sm)
         {
-            sawFullCase = false;
-            sawParallelCase = false;
             if (attrs.Items.Length == 0) return;
             foreach (var inst in attrs.Items)
             {
@@ -2266,8 +2259,6 @@ public sealed partial class UhdmElaborator
                 {
                     string aname = spec.Name.ValueText;
                     if (aname.Length == 0) continue;
-                    if (aname == "full_case") sawFullCase = true;
-                    if (aname == "parallel_case") sawParallelCase = true;
                     var attr = db.Create(UhdmObjectType.Attribute);
                     attr.Parent = node;
                     SetLoc(attr, spec, sm);

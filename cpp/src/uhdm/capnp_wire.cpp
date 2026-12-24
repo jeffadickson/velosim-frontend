@@ -70,58 +70,61 @@ inline uint8_t compute_tag_word(uint64_t w) noexcept {
 // CapnpPackedStream
 // ============================================================================
 
-std::vector<uint8_t> CapnpPackedStream::unpack(std::span<const uint8_t> packed, size_t max_unpacked_bytes) {
-    if (max_unpacked_bytes == 0 || max_unpacked_bytes > 512u * 1024u * 1024u)
+std::vector<uint8_t> CapnpPackedStream::unpack(std::span<const uint8_t> packed, std::optional<uint64_t> max_unpacked_bytes) {
+    const uint64_t limit = max_unpacked_bytes.value_or(max_unpacked_bytes_for(packed.size()));
+    if (limit == 0 || limit > MaxUnpackedBytes)
         throw std::out_of_range("max_unpacked_bytes out of range");
     if (packed.empty())
         throw std::runtime_error("Empty Cap'n Proto packed stream.");
 
-    std::vector<uint8_t> out;
-    out.reserve(std::min(packed.size() * 2, max_unpacked_bytes));
-    size_t i = 0;
-
-    while (i < packed.size()) {
-        uint8_t tag = packed[i++];
+    // Measure and check first. The second pass can then trust the stream, and the buffer has its final size at once.
+    uint64_t words = 0;
+    for (size_t i = 0; i < packed.size();) {
+        const uint8_t tag = packed[i++];
         if (tag == 0x00) {
             if (i >= packed.size())
                 throw std::runtime_error("Truncated Cap'n Proto zero-word run count.");
-            size_t zero_words = static_cast<size_t>(packed[i++]) + 1;
-            size_t add_bytes = zero_words * 8;
-            if (out.size() + add_bytes > max_unpacked_bytes)
-                throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
-            out.resize(out.size() + add_bytes, 0);
+            words += static_cast<uint64_t>(packed[i++]) + 1;
         } else if (tag == 0xFF) {
-            if (i + 8 >= packed.size())
+            if (packed.size() - i < 9)
                 throw std::runtime_error("Truncated Cap'n Proto verbatim word or count.");
-            if (out.size() + 8 > max_unpacked_bytes)
-                throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
-            out.insert(out.end(), packed.data() + i, packed.data() + i + 8);
-            i += 8;
-            size_t extra_words = packed[i++];
-            size_t extra_bytes = extra_words * 8;
-            if (i + extra_bytes > packed.size())
+            const size_t extra_words = packed[i + 8];
+            i += 9;
+            if (packed.size() - i < extra_words * 8)
                 throw std::runtime_error("Truncated Cap'n Proto verbatim run payload.");
-            if (out.size() + extra_bytes > max_unpacked_bytes)
-                throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
-            out.insert(out.end(), packed.data() + i, packed.data() + i + extra_bytes);
-            i += extra_bytes;
+            i += extra_words * 8;
+            words += 1 + extra_words;
         } else {
-            if (out.size() + 8 > max_unpacked_bytes)
-                throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
-            size_t pop = static_cast<size_t>(std::popcount(tag));
-            if (i + pop > packed.size())
+            const auto pop = static_cast<size_t>(std::popcount(tag));
+            if (packed.size() - i < pop)
                 throw std::runtime_error("Truncated Cap'n Proto packed word.");
-            uint8_t word[8] = {0};
-            unsigned m = tag;
-            while (m != 0) {
-                int b = std::countr_zero(m);
-                word[b] = packed[i++];
-                m &= m - 1;
-            }
-            out.insert(out.end(), word, word + 8);
+            i += pop;
+            ++words;
+        }
+        if (words * 8 > limit)
+            throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
+    }
+
+    std::vector<uint8_t> out(static_cast<size_t>(words) * 8); // All zeros, so only the other bytes are written.
+    size_t at = 0;
+    for (size_t i = 0; i < packed.size();) {
+        const uint8_t tag = packed[i++];
+        if (tag == 0x00) {
+            at += (static_cast<size_t>(packed[i++]) + 1) * 8;
+        } else if (tag == 0xFF) {
+            std::memcpy(out.data() + at, packed.data() + i, 8);
+            const size_t extra_bytes = static_cast<size_t>(packed[i + 8]) * 8;
+            i += 9;
+            std::memcpy(out.data() + at + 8, packed.data() + i, extra_bytes);
+            i += extra_bytes;
+            at += 8 + extra_bytes;
+        } else {
+            for (unsigned m = tag; m != 0; m &= m - 1)
+                out[at + static_cast<size_t>(std::countr_zero(m))] = packed[i++];
+            at += 8;
         }
     }
-    VFE_CONTRACT_ASSERT((out.size() & 7u) == 0);
+    VFE_CONTRACT_ASSERT(at == out.size());
     return out;
 }
 
@@ -177,17 +180,19 @@ std::vector<uint8_t> CapnpPackedStream::pack(std::span<const uint8_t> unpacked) 
 // ============================================================================
 
 CapnpMessageReader CapnpMessageReader::from_packed(std::span<const uint8_t> packed,
-                                                   size_t max_unpacked_bytes,
-                                                   int64_t traversal_limit_words,
+                                                   std::optional<uint64_t> max_unpacked_bytes,
+                                                   std::optional<int64_t> traversal_limit_words,
                                                    int32_t nesting_limit) {
     return from_unpacked(CapnpPackedStream::unpack(packed, max_unpacked_bytes),
                          traversal_limit_words, nesting_limit);
 }
 
 CapnpMessageReader CapnpMessageReader::from_unpacked(std::vector<uint8_t> unpacked,
-                                                     int64_t traversal_limit_words,
+                                                     std::optional<int64_t> traversal_limit_words,
                                                      int32_t nesting_limit) {
-    if (traversal_limit_words <= 0)
+    const int64_t traversal_limit = traversal_limit_words.value_or(
+        std::max(DefaultTraversalLimitWords, static_cast<int64_t>(unpacked.size() / 8 * 2)));
+    if (traversal_limit <= 0)
         throw std::out_of_range("traversal_limit_words must be positive");
     if (nesting_limit <= 0 || nesting_limit > 1024)
         throw std::out_of_range("nesting_limit out of range");
@@ -204,15 +209,15 @@ CapnpMessageReader CapnpMessageReader::from_unpacked(std::vector<uint8_t> unpack
     if (header_bytes > unpacked.size())
         throw std::runtime_error("Truncated Cap'n Proto segment table.");
 
-    std::vector<int32_t> offsets(static_cast<size_t>(seg_count));
+    std::vector<size_t> offsets(static_cast<size_t>(seg_count));
     std::vector<int32_t> word_lengths(static_cast<size_t>(seg_count));
     size_t cursor = header_bytes;
     for (int32_t s = 0; s < seg_count; ++s) {
         uint32_t words = read_le32(unpacked.data() + 4 + static_cast<size_t>(s) * 4);
         size_t byte_len = static_cast<size_t>(words) * 8u;
-        if (words > static_cast<uint32_t>(std::numeric_limits<int32_t>::max() / 8) || cursor + byte_len > unpacked.size())
+        if (words > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) || cursor + byte_len > unpacked.size())
             throw std::runtime_error("Cap'n Proto segment exceeds message bounds.");
-        offsets[static_cast<size_t>(s)] = static_cast<int32_t>(cursor);
+        offsets[static_cast<size_t>(s)] = cursor;
         word_lengths[static_cast<size_t>(s)] = static_cast<int32_t>(words);
         cursor += byte_len;
     }
@@ -221,7 +226,7 @@ CapnpMessageReader CapnpMessageReader::from_unpacked(std::vector<uint8_t> unpack
         throw std::runtime_error("Cap'n Proto root segment is empty.");
 
     return CapnpMessageReader(std::move(unpacked), std::move(offsets), std::move(word_lengths),
-                              traversal_limit_words, nesting_limit);
+                              traversal_limit, nesting_limit);
 }
 
 CapnpStruct CapnpMessageReader::get_root_struct() const {
@@ -233,7 +238,7 @@ uint64_t CapnpMessageReader::read_word(int32_t segment, int32_t word_index) cons
         throw std::runtime_error("Cap'n Proto segment index out of range.");
     if (word_index < 0 || word_index >= segment_word_lengths_[static_cast<size_t>(segment)])
         throw std::runtime_error("Cap'n Proto word index out of range.");
-    size_t byte_off = static_cast<size_t>(segment_offsets_[static_cast<size_t>(segment)]) +
+    size_t byte_off = segment_offsets_[static_cast<size_t>(segment)] +
                       static_cast<size_t>(word_index) * 8u;
     return read_le64(buffer_.data() + byte_off);
 }
@@ -248,7 +253,7 @@ std::span<const uint8_t> CapnpMessageReader::slice_bytes(int32_t segment, int32_
     if (start_byte + static_cast<size_t>(byte_length) > seg_bytes)
         throw std::runtime_error("Cap'n Proto slice exceeds segment bounds.");
     return std::span<const uint8_t>(
-        buffer_.data() + static_cast<size_t>(segment_offsets_[static_cast<size_t>(segment)]) + start_byte,
+        buffer_.data() + segment_offsets_[static_cast<size_t>(segment)] + start_byte,
         static_cast<size_t>(byte_length));
 }
 
@@ -340,7 +345,8 @@ CapnpList CapnpMessageReader::read_list_at_pointer(int32_t segment, int32_t poin
         int64_t first_elem = target_word + 1;
         if (first_elem < 0 || first_elem + words_required > segment_word_lengths_[static_cast<size_t>(seg)])
             throw std::runtime_error("Cap'n Proto composite list exceeds segment bounds.");
-        account_words(1 + words_required);
+        // Elements without words cost nothing to store, so they are charged by number.
+        account_words(1 + std::max<int64_t>(words_required, count));
         return CapnpList{this, seg, static_cast<int32_t>(first_elem), element_size, count, data_words, pointer_count, depth + 1};
     }
 
@@ -357,7 +363,7 @@ CapnpList CapnpMessageReader::read_list_at_pointer(int32_t segment, int32_t poin
     }
     if (target_word < 0 || target_word + list_words > segment_word_lengths_[static_cast<size_t>(seg)])
         throw std::runtime_error("Cap'n Proto list exceeds segment bounds.");
-    account_words(list_words);
+    account_words(element_size == 0 ? element_count : list_words);
     return CapnpList{this, seg, static_cast<int32_t>(target_word), element_size, element_count, 0, 0, depth + 1};
 }
 

@@ -2313,7 +2313,7 @@ public sealed partial class UhdmElaborator
                 {
                     var v = EmitSignalDecl(pscope, pnode, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, def.Sm);
                     MarkConstant(v, dd);
-                    AttachAttributes(v, dd.Attributes, pscope, def.Sm, out _, out _);
+                    AttachAttributes(v, dd.Attributes, pscope, def.Sm);
                 }
             }
             foreach (var nd in deferredNets)
@@ -2324,7 +2324,7 @@ public sealed partial class UhdmElaborator
                 {
                     string nname = decl.Name.ValueText;
                     var net = EmitSignalDecl(pscope, pnode, nname, ti, isNet: true, decl, isPort: false, def.Sm, netType: netType);
-                    AttachAttributes(net, nd.Attributes, pscope, def.Sm, out _, out _);
+                    AttachAttributes(net, nd.Attributes, pscope, def.Sm);
                     AttachDriverDelay(net, nd.Delay, pscope, def.Sm, true);
                     AttachDriveStrength(net, nd.Strength);
                     if (decl.Initializer?.Expr is { } nie)
