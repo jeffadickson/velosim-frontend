@@ -901,6 +901,30 @@ public sealed partial class UhdmElaborator
                     SetLoc(constant,inv,sm);
                     return constant;
                 }
+                // Every queue or dynamic row counts up from zero, whatever its length.
+                // Fold only where no side effect of the subscript is lost.
+                if (selected && ((IdentifierSelectNameSyntax)receiver).Selectors[0].Selector is
+                        BitSelectSyntax { Expr: IdentifierNameSyntax or LiteralExpressionSyntax } &&
+                    (args.Length==1 || args[1] is OrderedArgumentSyntax first && EvalConst(UnwrapPropExpr(first.Expr),scope)==1))
+                {
+                    int? packed=scope.LookupDeclType(((IdentifierSelectNameSyntax)receiver).Identifier.ValueText) is TypeInfo element
+                        ? element.PackedDims?.Length ?? (element.HasExplicitRange || element.Width>1 ? 1 : 0) : null;
+                    long? fixedAnswer=name switch
+                    {
+                        "$left" or "$low" => 0,
+                        "$increment" => -1,
+                        "$unpacked_dimensions" => 1,
+                        "$dimensions" => 1+packed,
+                        _ => null
+                    };
+                    if (fixedAnswer is long answer)
+                    {
+                        var constant=MakeUIntConst(answer,32,true);
+                        constant.Parent=parent;
+                        SetLoc(constant,inv,sm);
+                        return constant;
+                    }
+                }
                 if (name is "$size" or "$high" or "$right" &&
                     (args.Length==1 || args[1] is OrderedArgumentSyntax dim && EvalConst(UnwrapPropExpr(dim.Expr),scope)==1))
                 {

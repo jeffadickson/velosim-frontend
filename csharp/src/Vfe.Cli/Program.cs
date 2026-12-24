@@ -71,6 +71,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     int? arrayLimit = null;
     int? replicationLimit = null;
     bool noTiming = false;
+    List<CaseDirective> caseDirectives = [];
+    bool shortrealAsReal = false;
+    bool lint = false;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -97,6 +100,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--no-timing":
                 noTiming = true;
+                break;
+            case "--shortreal-as-real":
+                shortrealAsReal = true;
+                break;
+            case "--lint":
+                lint = true;
                 break;
             case "--constraint-array-limit":
                 if (arrayLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
@@ -304,6 +313,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 cstJsonMode = pm;
                 break;
             }
+            case var config when config.EndsWith(".vlt", StringComparison.Ordinal) && !config.StartsWith('-'):
+            {
+                string configText;
+                try { configText = File.ReadAllText(config); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return new VfeError.SourceRead(config, ex.Message, ex.GetType().Name);
+                }
+                if (VerilatorConfig.Parse(configText, caseDirectives) is { } problem)
+                    return new VfeError.InvalidOption(config, "", $"{config}: {problem}");
+                break;
+            }
             default:
                 files.Add(args[i]);
                 if (currentWorkLib != "work")
@@ -326,7 +347,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         {
             LanguageVersion = langVer,
             InitialKeywordVersion = explicitKeywords,
-            LexerOptions = baseOpts.Preprocessor.LexerOptions,
+            LexerOptions = new LexerOptions { LanguageVersion = langVer, ShortrealAsReal = shortrealAsReal },
             Predefines = predefines,
             Undefines = undefines,
             Metacomments = metacommentsOut is null ? null : new VerilatorMetacomments(),
@@ -340,7 +361,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming, metacommentsOut, unroundedTimes, formatArguments);
+        replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null,
+        metacommentsOut, unroundedTimes, formatArguments);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -470,7 +492,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -507,6 +529,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
             FormatArguments = cli.FormatArguments ?? new HashSet<(string, string)>(),
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
+            CaseDirectives = cli.CaseDirectives,
+            Lint = cli.Lint,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
@@ -674,6 +698,7 @@ static void ReportError(VfeError error)
             {
                 if (!err.StartsWith("%Warning-CONSTRAINTIGN: ",StringComparison.Ordinal))
                 {
+                    if (err.StartsWith("%Warning-",StringComparison.Ordinal)) { Console.Error.WriteLine(err); continue; }
                     Console.Error.WriteLine($"elaboration error: {err}");
                     // Also give the text of a $fatal in the form Verilator users search for.
                     if (err.StartsWith("VFE_USER_FATAL ",StringComparison.Ordinal) && err.IndexOf('"') is > 0 and int text)
@@ -747,6 +772,9 @@ static void PrintUsage()
           --no-timing              Refuse waits, forks and other constructs that suspend a process
           --format-argument <subroutine>.<formal>  Take a format and its values in the last argument, like /*verilator sformat*/
           --unrounded-time-literals  Keep all digits of 1.2345ns, as Verilator does, instead of rounding to the time precision
+          --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
+          --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
+                                   STMTDLY and ASSIGNDLY with --no-timing
           --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
@@ -787,6 +815,8 @@ internal sealed record CliOptions(
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,
+    bool Lint = false,
+    List<CaseDirective>? CaseDirectives = null,
     string? MetacommentsOut = null,
     bool UnroundedTimes = false,
     IReadOnlySet<(string Subroutine, string Formal)>? FormatArguments = null);

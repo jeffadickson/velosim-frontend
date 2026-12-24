@@ -496,6 +496,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (tcs.TimingControl is DelaySyntax dc)
                     {
+                        LintIgnoredDelay("STMTDLY", dc.Hash, sm);
                         var node = db.Create(UhdmObjectType.DelayControl);
                         node.Parent = parent;
                         SetLoc(node, tcs, sm);
@@ -671,6 +672,8 @@ public sealed partial class UhdmElaborator
                             if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
                             foreach (var tr in tok.TriviaList)
                             {
+                                // A comment before a compiler directive belongs to the directive.
+                                if (tr.Payload is SyntaxTrivia directive) SyntaxPrinter.VisitTokens(directive.Node, ScanCasePragma);
                                 if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
                                 if (tr.Payload is not RawTextTrivia rt) continue;
                                 string txt = rt.Text;
@@ -697,6 +700,17 @@ public sealed partial class UhdmElaborator
                                 ScanCasePragma(tok);
                             });
                         }
+                    }
+                    if (options.CaseDirectives is { } directives)
+                    {
+                        string file = sm.GetFileName(cs.CaseKeyword.Location);
+                        int line = sm.GetLineNumber(cs.CaseKeyword.Location);
+                        foreach (var directive in directives)
+                            if (directive.Covers(file, line))
+                            {
+                                fullPragma |= directive.Full;
+                                parallelPragma |= !directive.Full;
+                            }
                     }
                     sawFullCase |= fullPragma;
                     sawParallelCase |= parallelPragma;
@@ -1742,6 +1756,7 @@ public sealed partial class UhdmElaborator
                     {
                         case DelaySyntax dc:
                         {
+                            LintIgnoredDelay("ASSIGNDLY", dc.Hash, sm);
                             var dnode = db.Create(UhdmObjectType.DelayControl);
                             dnode.Parent = asgn;
                             SetLoc(dnode, dc, sm);
