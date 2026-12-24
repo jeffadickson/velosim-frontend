@@ -496,6 +496,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (tcs.TimingControl is DelaySyntax dc)
                     {
+                        LintIgnoredDelay("STMTDLY", dc.Hash, sm);
                         var node = db.Create(UhdmObjectType.DelayControl);
                         node.Parent = parent;
                         SetLoc(node, tcs, sm);
@@ -1742,6 +1743,7 @@ public sealed partial class UhdmElaborator
                     {
                         case DelaySyntax dc:
                         {
+                            LintIgnoredDelay("ASSIGNDLY", dc.Hash, sm);
                             var dnode = db.Create(UhdmObjectType.DelayControl);
                             dnode.Parent = asgn;
                             SetLoc(dnode, dc, sm);

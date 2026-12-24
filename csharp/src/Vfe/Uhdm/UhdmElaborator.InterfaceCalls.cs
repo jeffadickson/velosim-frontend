@@ -39,6 +39,75 @@ public sealed partial class UhdmElaborator
 
     private sealed partial class Impl
     {
+        // IEEE 1800-2023 25.7.4: an interface may declare a subroutine whose body is in
+        // a module, as in "function int port.name(...)". The routine is shared by every
+        // user of the interface instance but reads the names of the module.
+        private readonly Dictionary<UhdmNode, (ScopeContext Scope, bool Function)> externBodies = new(ReferenceEqualityComparer.Instance);
+
+        private static bool IsExportedMethod(FunctionDeclarationSyntax fd) =>
+            fd.Prototype.Name is ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Left: IdentifierNameSyntax, Right: IdentifierNameSyntax };
+
+        private void DeclareExternMethod(FunctionPrototypeSyntax prototype, bool forkJoin, ScopeContext scope, UhdmNode inst, SourceManager sm)
+        {
+            string name = ExtractNameText(prototype.Name);
+            bool function = prototype.Keyword.Kind == TokenKind.FunctionKeyword;
+            var routine = db.Create(function ? UhdmObjectType.Function : UhdmObjectType.Task);
+            routine.Parent = inst;
+            SetLoc(routine, prototype, sm);
+            routine.SetString("VpiName", name);
+            routine.SetString("VpiFullName", scope.HierPath + "." + name);
+            if (forkJoin)
+                AddError($"VFE_EXTERN_METHOD {routine.File}:{routine.LineNo} extern forkjoin task '{name}' is not supported");
+            externBodies[routine] = (ElaborateSignature(prototype, function, routine, name, scope, sm), function);
+            (scope.ExternMethods ??= new(StringComparer.Ordinal))[name] = routine;
+        }
+
+        // "export task name(...)" in a modport, with the full prototype, also declares
+        // the method when the interface itself does not (IEEE 1800-2023 25.7.3).
+        private void DeclareModportExports(ModuleDeclarationSyntax definition, Dictionary<string, UhdmNode> methods,
+            ScopeContext scope, UhdmNode inst, SourceManager sm)
+        {
+            foreach (var list in definition.Members.Items.OfType<ModportDeclarationSyntax>().SelectMany(x => x.Items.Nodes)
+                         .SelectMany(x => x.Ports.Ports.Nodes).OfType<ModportSubroutinePortListSyntax>()
+                         .Where(x => x.ImportExport.Kind == TokenKind.ExportKeyword))
+                foreach (var entry in list.Ports.Nodes.OfType<ModportSubroutinePortSyntax>())
+                {
+                    string name = ExtractNameText(entry.Prototype.Name);
+                    if (methods.ContainsKey(name)) continue;
+                    DeclareExternMethod(entry.Prototype, false, scope, inst, sm);
+                    methods[name] = scope.ExternMethods![name];
+                }
+        }
+
+        private UhdmNode? BindExportedMethod(FunctionDeclarationSyntax fd, ScopeContext scope, SourceManager sm, out string name)
+        {
+            var path = (ScopedNameSyntax)fd.Prototype.Name;
+            string port = ExtractNameText(path.Left);
+            name = ExtractNameText(path.Right);
+            bool function = fd.Kind == SyntaxKind.FunctionDeclaration;
+            UhdmNode? routine = null;
+            if (scope.ScopeNode is not { ObjectType: UhdmObjectType.ModuleInst } owner || !scope.IfaceBindings.TryGetValue(port, out var binding) ||
+                !binding.Methods.TryGetValue(name, out routine) || !externBodies.Remove(routine, out var declared) || declared.Function != function ||
+                !routine.GetFieldList("Io_decls").Select(x => x.Name).SequenceEqual(
+                    (fd.Prototype.PortList?.Ports.Nodes ?? []).OfType<FunctionPortSyntax>().Select(x => x.Declarator.Name.ValueText)))
+            {
+                ReportIllegal("VFE_EXTERN_METHOD", fd.Prototype.Name.FirstToken(), sm,
+                    $"{port}.{name} needs one matching extern declaration in the interface, visible through the port, and only one body");
+                return null;
+            }
+            routine.Parent = owner;
+            SetLoc(routine, fd, sm);
+            routine.SetString("VpiFullName", scope.HierPath + "." + name);
+            owner.AddListRef("Task_funcs", routine);
+            declared.Scope.Parent = scope;
+            declared.Scope.HierPath = scope.HierPath + "." + name;
+            declared.Scope.AutomaticLocals = fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword ||
+                fd.Prototype.Lifetime.IsEmpty && scope.AutomaticLocals;
+            routine.SetBool("VpiAutomatic", declared.Scope.AutomaticLocals);
+            preBuiltFnScopes[routine] = declared.Scope;
+            return routine;
+        }
+
         // The flattened data ports alias signals in the caller. A routine call
         // must instead refer to the original task/function and its own scope.
         private UhdmNode InterfaceCall(InterfaceBinding binding, MemberAccessExpressionSyntax member,

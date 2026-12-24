@@ -39,6 +39,8 @@ public sealed record ElaborationOptions
     public bool UnroundedTimeLiterals { get; init; }
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
+    /// <summary>Report code that is legal but easily misread, in Verilator's warning codes. A warning fails elaboration.</summary>
+    public bool Lint { get; init; }
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
@@ -196,6 +198,8 @@ public sealed partial class UhdmElaborator
         public bool AutomaticLocals;
         // Set on the scope of a module, interface, program or package declared automatic.
         public bool AutomaticUnit;
+        // Methods an interface declares as extern. A connected module gives the bodies.
+        public Dictionary<string, UhdmNode>? ExternMethods;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;
@@ -1012,6 +1016,11 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        // An anonymous program (IEEE 1800-2023 24.7) declares its items in the
+        // enclosing compilation unit, without a scope of its own.
+        private static IEnumerable<MemberSyntax> UnitMembers(CompilationUnitSyntax unit) =>
+            unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]);
+
         private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName)
         {
             string cuLib = ResolveSourceLibrary(sm, sourceName);
@@ -1024,7 +1033,7 @@ public sealed partial class UhdmElaborator
             int? dirUnitExp = null;
             int? dirPrecExp = null;
             TokenKind dirUnconnectedDrive = TokenKind.Unknown;
-            foreach (var member in cu.Members.Items)
+            foreach (var member in UnitMembers(cu))
             {
                 if (member is TimeUnitsDeclarationSyntax tud)
                 {
@@ -1053,7 +1062,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
                         {
-                            var mdef = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
+                            var mdef = new ModuleDef(PackNetArrays(mod), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
                             modulesByLib[(cuLib, name)] = mdef;
                             if (cuLib == "work" || !modules.ContainsKey(name)) modules[name] = mdef;
@@ -1183,7 +1192,7 @@ public sealed partial class UhdmElaborator
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is CompilationUnitSyntax cu)
                 {
-                    foreach (var m in cu.Members.Items)
+                    foreach (var m in UnitMembers(cu))
                     {
                         if (m is ModuleDeclarationSyntax md && md.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration &&
                             md.Header.Name.ValueText.Length > 0)
@@ -1240,7 +1249,7 @@ public sealed partial class UhdmElaborator
                 rootScope.TimePrecExp = null;
                 try
                 {
-                    foreach (var m in cu.Members.Items)
+                    foreach (var m in UnitMembers(cu))
                     {
                         if (m is TimeUnitsDeclarationSyntax tud)
                         {
@@ -1677,6 +1686,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             ValidatePairedUses();
+            ReportLint();
             return new ElaborationResult(db, db.Errors);
         }
 
