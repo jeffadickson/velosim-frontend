@@ -2870,3 +2870,11 @@ Added ``LexerFacts.ParseLanguageSpec`` (9 IEEE standards), wired ``--language``/
 ## VFE-M10-INTERVAL-295 | Wave 300 M10 consolidation lock across Waves 278-300 (INTERVAL-273..295, compile-verified, tests deferred)
 
 Added ``wave300_m10_consolidation_lock`` consolidating Waves 278–300 (``VFE-M10-INTERVAL-273..295``): replicated dynamic patterns, ``wreal`` initializers, virtual interface arrays & interface-owned ``ClassVar``, pure virtual automatic lifetimes, covergroup illegal method rejection, net alias chains, multi-dim packed indexed part-selects, ``inferred_disable``/per-scope ``genblk``/gate arrays, covergroup stubs & ``process::self()``, 4-state packed range mapping, ``ConstBits.ToDouble()``/typedef casts, ANSI ``output wire`` initializers, ``%u``/``%z`` binary I/O, bounded queues (IEEE §7.10.1), class/method name collision & member events, ``$unit``-in-package/interface-array-params/struct queues, and 9 IEEE language specs / safe CLI flags. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests and Inventory Y deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## Case directives, computed cycle delays and pragma placement
+
+- The CLI accepts a Verilator configuration file (`.vlt`) whose `full_case` and `parallel_case` directives name a file and optional lines. They act like the synthesis comments. Any other directive that could change results is refused.
+- A `// synopsys full_case` comment is also found when a compiler directive follows it.
+- Bounds of `##` and `##[a:b]` are folded, so `##(1+2)` and `##N` reach the reader as constants.
+
+C++ and Rust parity is deferred and tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

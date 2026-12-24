@@ -376,7 +376,17 @@ public sealed partial class UhdmElaborator
                 return c;
             }
             if (expr is ExpressionSyntax e)
+            {
+                // IEEE 1800-2023 16.7: a bound is an elaboration-time constant. An argument of
+                // the enclosing sequence or property is substituted by LowerExpr instead.
+                if (letDepth == 0 && e is not LiteralExpressionSyntax && EvalConst(e, scope) is >= 0 and <= int.MaxValue and { } bound)
+                {
+                    var folded = MakeSvaIntConst(bound, 32, parent);
+                    SetLoc(folded, expr, sm);
+                    return folded;
+                }
                 return LowerExpr(e, scope, parent, sm);
+            }
             return MakeSvaIntConst(0, 32, parent);
         }
 

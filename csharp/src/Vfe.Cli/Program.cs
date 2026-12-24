@@ -68,6 +68,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     int? arrayLimit = null;
     int? replicationLimit = null;
     bool noTiming = false;
+    List<CaseDirective> caseDirectives = [];
     bool shortrealAsReal = false;
     bool lint = false;
     var cstJsonMode = CstJsonMode.Full;
@@ -295,6 +296,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 cstJsonMode = pm;
                 break;
             }
+            case var config when config.EndsWith(".vlt", StringComparison.Ordinal) && !config.StartsWith('-'):
+            {
+                string configText;
+                try { configText = File.ReadAllText(config); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return new VfeError.SourceRead(config, ex.Message, ex.GetType().Name);
+                }
+                if (VerilatorConfig.Parse(configText, caseDirectives) is { } problem)
+                    return new VfeError.InvalidOption(config, "", $"{config}: {problem}");
+                break;
+            }
             default:
                 files.Add(args[i]);
                 if (currentWorkLib != "work")
@@ -330,7 +343,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming, lint);
+        replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -460,7 +473,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -494,6 +507,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             TopModule = cli.TopModule,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
+            CaseDirectives = cli.CaseDirectives,
             Lint = cli.Lint,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
@@ -767,4 +781,5 @@ internal sealed record CliOptions(
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,
-    bool Lint = false);
+    bool Lint = false,
+    List<CaseDirective>? CaseDirectives = null);
