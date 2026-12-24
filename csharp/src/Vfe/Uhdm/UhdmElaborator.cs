@@ -1673,6 +1673,7 @@ public sealed partial class UhdmElaborator
                         if (!emittedVifProtos.Contains(added)) vifProtoQueue.Enqueue(added);
                 }
             }
+            ResolvePendingDisables();
             ValidatePairedUses();
             ReportLint();
             return new ElaborationResult(db, db.Errors);
