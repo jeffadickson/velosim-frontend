@@ -134,8 +134,9 @@ public sealed partial class UhdmElaborator
                 StripParens(expr) is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax {Items.Count:1} keyed} &&
                 keyed.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} item ? item.Expr : null;
 
-            // One evaluation is enough for a scalar that fills every element.
-            if (selected==0 && !record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
+            // One evaluation is enough for a scalar that fills every element. A single element
+            // still needs the array form, or its value would look like one for the whole target.
+            if (count>1 && selected==0 && !record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
                 StripParens(broadcast) is not AssignmentPatternExpressionSyntax) return null;
 
             List<ExpressionSyntax> leaves=[];
