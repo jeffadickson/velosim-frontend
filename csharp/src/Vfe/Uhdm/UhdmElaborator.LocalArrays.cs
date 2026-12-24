@@ -1,0 +1,246 @@
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        // The reader keeps larger automatic arrays in model storage.
+        private const long MaxActivationArray=65536;
+
+        // A fixed array whose whole shape is held by one declaration. Rows with
+        // a runtime extent keep their own initializer lowering.
+        private bool IsFixedArray(UhdmNode variable) =>
+            variable.ObjectType==UhdmObjectType.ArrayVar && !sequenceAxes.ContainsKey(variable) &&
+            variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray;
+
+        private bool HasActivationStorage(UhdmNode variable,ScopeContext scope) =>
+            !IsFixedArray(variable) || scope.LookupArrayDims(variable.Name) is not { } shape ||
+            shape.TotalDepth<=MaxActivationArray;
+
+        // IEEE 1800-2023 6.21. An automatic array takes its initial value each time
+        // its scope is entered, so the value becomes the first store to it. A static
+        // one takes it once, before the simulation starts. Returns true when the
+        // value became a statement of the scope.
+        private bool InitializeArray(UhdmNode variable,DeclaratorSyntax decl,bool automatic,
+            ScopeContext scope,UhdmNode block,SourceManager sm)
+        {
+            if (!IsSequence(variable) || decl.Initializer?.Expr is not { } value ||
+                variable.GetFieldRef("Expr") is not null) return false;
+            if (automatic && block.ObjectType is not (UhdmObjectType.ForkStmt or UhdmObjectType.NamedFork))
+            {
+                InitializeByStatement(decl,scope,block,sm);
+                return true;
+            }
+            // Items of a fork initialize in order before it starts any process.
+            BindArrayValue(variable,value,scope,sm);
+            return false;
+        }
+
+        private void InitializeByStatement(DeclaratorSyntax decl,ScopeContext scope,UhdmNode block,SourceManager sm)
+        {
+            var store=MakeAssignment(new IdentifierNameSyntax(decl.Name),decl.Initializer!.Expr,decl.Name.Location);
+            if (LowerStmt(store,scope,block,sm) is { } lowered) block.AddListRef("Stmts",lowered);
+        }
+
+        // Later initializers of the same scope may read an array that a statement
+        // fills, so they have to follow it.
+        private static DeclaratorSyntax WithoutInitializer(DeclaratorSyntax decl) =>
+            new(decl.Name,decl.Dimensions,null);
+
+        // Values other than constant patterns are evaluated by the reader in
+        // declaration order.
+        private void BindArrayValue(UhdmNode variable,ExpressionSyntax value,ScopeContext scope,SourceManager sm)
+        {
+            UhdmNode initial;
+            if (sequenceAxes.ContainsKey(variable))
+            {
+                if (StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows)
+                {
+                    AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {variable.File}:{variable.LineNo} expected positional rows for {variable.Name}");
+                    return;
+                }
+                initial=RowPattern(rows,scope,variable,sm,variable);
+            }
+            else if (IsFixedArray(variable))
+                initial=ByteLiteral(variable,value,scope,variable,sm) ??
+                    FixedArrayPattern(variable,value,scope,variable,sm) ?? LowerExpr(value,scope,variable,sm);
+            else initial=SequenceValue(value,ElementRecord(variable),scope,variable,sm);
+            variable.SetRef("Expr",initial);
+        }
+
+        // IEEE 1800-2023 10.9.1. One operand per element of each unpacked dimension,
+        // in declared order, with every element lowered in the context of its type.
+        // Returns null for shapes the caller has to lower another way.
+        private UhdmNode? FixedArrayPattern(UhdmNode array,ExpressionSyntax value,ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (!IsFixedArray(array) || StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null} ||
+                scope.LookupArrayDims(array.Name) is not { TotalDepth: >=1 and <=MaxActivationArray } shape ||
+                scope.LookupDeclType(array.Name) is not { } element) return null;
+            bool record=UnwrapRefTypespec(element.Typespec)?.ObjectType==UhdmObjectType.StructTypespec;
+
+            // Select the items before creating any node, so a refusal leaves no trace.
+            ExpressionSyntax?[]? Items(AssignmentPatternExpressionSyntax pattern,ArrayDim axis)
+            {
+                var items=new ExpressionSyntax?[axis.Length];
+                switch (pattern.Pattern)
+                {
+                    case SimpleAssignmentPatternSyntax list:
+                        items=[.. list.Items.Nodes];
+                        return items.Length==axis.Length ? items : null;
+                    case ReplicatedAssignmentPatternSyntax repeat when EvalConst(repeat.CountExpr,scope) is > 0 and <=MaxActivationArray and long count:
+                    {
+                        ExpressionSyntax[] group=[.. repeat.Items.Nodes];
+                        if (count*group.Length!=axis.Length) return null;
+                        for (int i=0;i<items.Length;i++) items[i]=group[i%group.Length];
+                        return items;
+                    }
+                    case StructuredAssignmentPatternSyntax keyed:
+                    {
+                        ExpressionSyntax? fallback=null;
+                        foreach (var item in keyed.Items.Nodes)
+                        {
+                            if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
+                            {
+                                if (fallback!=null) return null;
+                                // A plain default reaches every nested element, whose
+                                // members it also fills when they form a structure.
+                                fallback=StripParens(item.Expr) is AssignmentPatternExpressionSyntax ? item.Expr :
+                                    new AssignmentPatternExpressionSyntax(null,new StructuredAssignmentPatternSyntax(keyed.OpenBrace,
+                                        new SeparatedSyntaxList<AssignmentPatternItemSyntax>([item]),keyed.CloseBrace));
+                                continue;
+                            }
+                            if (EvalConst(item.Key,scope) is not { } index) return null;
+                            long position=axis.Left<=axis.Right ? index-axis.Left : axis.Left-index;
+                            if (position<0 || position>=items.Length || items[position]!=null) return null;
+                            items[position]=item.Expr;
+                        }
+                        for (int i=0;i<items.Length;i++)
+                            if ((items[i]??=fallback)==null) return null;
+                        return items;
+                    }
+                    default: return null;
+                }
+            }
+
+            static ExpressionSyntax? OnlyDefault(ExpressionSyntax expr) =>
+                StripParens(expr) is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax {Items.Count:1} keyed} &&
+                keyed.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} item ? item.Expr : null;
+
+            // One evaluation is enough for a scalar that fills every element.
+            if (!record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
+                StripParens(broadcast) is not AssignmentPatternExpressionSyntax) return null;
+
+            List<ExpressionSyntax> leaves=[];
+            bool Collect(ExpressionSyntax item,int level)
+            {
+                if (level==shape.Dims.Length)
+                {
+                    leaves.Add(record ? item : OnlyDefault(item) ?? item);
+                    return true;
+                }
+                if (StripParens(item) is not AssignmentPatternExpressionSyntax {Type:null} pattern ||
+                    Items(pattern,shape.Dims[level]) is not { } items) return false;
+                foreach (var next in items)
+                    if (!Collect(next!,level+1)) return false;
+                return true;
+            }
+            if (!Collect(value,0) || leaves.Count!=shape.TotalDepth || leaves.Any(leaf=>!IsKnownName(leaf,scope))) return null;
+
+            int position=0;
+            UhdmNode Build(int level,UhdmNode owner)
+            {
+                var node=db.Create(UhdmObjectType.Operation);
+                node.Parent=owner;
+                SetLoc(node,value,sm);
+                node.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+                for (long i=0;i<shape.Dims[level].Length;i++)
+                    node.AddListRef("Operands",level+1<shape.Dims.Length ? Build(level+1,node) :
+                        LowerTyped(leaves[position++],record ? element.Typespec : null,scope,node,sm));
+                return node;
+            }
+            return Build(0,parent);
+        }
+
+        private bool IsKnownName(ExpressionSyntax value,ScopeContext scope) =>
+            StripParens(value) is not IdentifierNameSyntax name || scope.LookupDecl(name.Identifier.ValueText) is not null ||
+            scope.LookupFunction(name.Identifier.ValueText) is not null || EvalConst(name,scope) is not null ||
+            scope.LookupWideParam(name.Identifier.ValueText) is not null || EvalConstBits(name,scope,null,0) is not null;
+
+        // Stores a pattern or another array of the same shape into an array local of a
+        // constant function. Nothing is stored when any element is not constant.
+        private bool FillLocalArray(ExpressionSyntax value,LocalConstArray target,ScopeContext scope,
+            ConstEvalFrame frame,int depth)
+        {
+            if (StripParens(value) is IdentifierNameSyntax id)
+            {
+                if (!frame.Arrays.TryGetValue(id.Identifier.ValueText,out var source) ||
+                    source.ElemWidth!=target.ElemWidth || source.IsSigned!=target.IsSigned || source.ElemStructTs!=null ||
+                    !source.Dims.AsSpan().SequenceEqual(target.Dims)) return false;
+                source.Elems.CopyTo(target.Elems,0);
+                return true;
+            }
+            var next=new ConstBits[target.Elems.Length];
+            bool Fill(ExpressionSyntax item,int level,long start,bool filling)
+            {
+                var pattern=StripParens(item) as AssignmentPatternExpressionSyntax;
+                if (level==target.Dims.Length)
+                {
+                    if (pattern!=null || EvalConstBits(item,scope,frame,depth+1,target.ElemWidth) is not ConstBits bits) return false;
+                    next[start]=bits.Resize(target.ElemWidth,target.IsSigned);
+                    return true;
+                }
+                var axis=target.Dims[level];
+                ExpressionSyntax[] group;
+                switch (pattern)
+                {
+                    case {Type:null,Pattern:SimpleAssignmentPatternSyntax list}:
+                        group=[.. list.Items.Nodes];
+                        if (group.Length!=axis.Length) return false;
+                        filling=false;
+                        break;
+                    case {Type:null,Pattern:ReplicatedAssignmentPatternSyntax repeat}
+                        when EvalConstBits(repeat.CountExpr,scope,frame,depth+1) is ConstBits count:
+                        group=[.. repeat.Items.Nodes];
+                        if (group.Length==0 || count.ToI64()*group.Length!=axis.Length) return false;
+                        filling=false;
+                        break;
+                    case {Type:null,Pattern:StructuredAssignmentPatternSyntax {Items.Count:1} keyed}
+                        when keyed.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} fallback:
+                        group=[fallback.Expr];
+                        filling=true;
+                        break;
+                    case {Type:null,Pattern:StructuredAssignmentPatternSyntax indexed}:
+                    {
+                        ExpressionSyntax? fallback=null;
+                        var slots=new ExpressionSyntax?[axis.Length];
+                        foreach (var entry in indexed.Items.Nodes)
+                        {
+                            if (entry.Key.Kind==SyntaxKind.DefaultPatternKeyExpression) fallback=entry.Expr;
+                            else if (EvalConstBits(entry.Key,scope,frame,depth+1)?.ToI64() is long key &&
+                                key>=axis.Low && key<=Math.Max(axis.Left,axis.Right)) slots[Math.Abs(key-axis.Left)]=entry.Expr;
+                            else return false;
+                        }
+                        for (long i=0;i<slots.Length;i++)
+                            if ((slots[i] ?? fallback) is not { } slot || !Fill(slot,level+1,start+i*axis.Stride,slots[i]==null)) return false;
+                        return true;
+                    }
+                    case null when filling:
+                        group=[item];
+                        break;
+                    default: return false;
+                }
+                for (long i=0;i<axis.Length;i++)
+                    // Constant arrays are stored from the left bound of each axis.
+                    if (!Fill(group[i%group.Length],level+1,start+i*axis.Stride,filling)) return false;
+                return true;
+            }
+            if (!Fill(value,0,0,false)) return false;
+            next.CopyTo(target.Elems,0);
+            return true;
+        }
+    }
+}

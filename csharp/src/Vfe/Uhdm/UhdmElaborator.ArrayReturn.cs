@@ -88,6 +88,15 @@ public sealed partial class UhdmElaborator
             if (inElementSelectBase > 0 &&
                 scope.LookupFunction(id.Identifier.ValueText)?.GetFieldRef("Return") is { } selRet &&
                 sequenceResults.ContainsKey(selRet)) return null;
+            // Only a pure constructor without arguments has one fixed result. Any
+            // other function runs, and its result keeps the declared shape.
+            bool Runs()
+            {
+                if (scope.LookupFunction(id.Identifier.ValueText) is not { } callee) return false;
+                EnsureFunctionSignature(callee);
+                return callee.GetFieldRef("Return") is { } runtime && sequenceResults.ContainsKey(runtime);
+            }
+            if ((call.Arguments?.Parameters.Count is > 0 || !IsTableConstructor(function,id.Identifier.ValueText)) && Runs()) return null;
             // Do not enter scalar call folding on any of the rejected paths.
             if (parent.ObjectType!=UhdmObjectType.Assignment || !parent.GetFieldBool("VpiBlocking") ||
                 parent.GetFieldRef("Lhs")?.GetFieldRef("Actual_group") is not {ObjectType:UhdmObjectType.ArrayVar} target ||
@@ -102,7 +111,7 @@ public sealed partial class UhdmElaborator
                 return Unsupported("requires a pure argument-free array constructor");
 
             var result=new LocalConstArray((uint)type.Width,type.IsSigned,shape.Dims,new ConstBits[shape.TotalDepth]);
-            if (!FoldArrayCall(call,function,type,result,scope)) return Unsupported("could not establish all elements");
+            if (!FoldArrayCall(call,function,type,result,scope)) return Runs() ? null : Unsupported("could not establish all elements");
             var pattern=db.Create(UhdmObjectType.Operation);
             pattern.Parent=parent;
             SetLoc(pattern,call,sm);
