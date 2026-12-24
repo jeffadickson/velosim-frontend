@@ -939,7 +939,11 @@ public sealed partial class UhdmElaborator
                         return invalid;
                     }
                     UhdmNode? exitFlag=null;
-                    bool text=storage?.ObjectType==UhdmObjectType.StringVar && axes.Length==1 && ranges==null;
+                    // A string argument is declared as an argument, and a string of an object is reached by a path.
+                    bool text=axes.Length==1 && ranges==null && (arrName.Length>0
+                        ? storage?.ObjectType==UhdmObjectType.StringVar || storage?.ObjectType==UhdmObjectType.IoDecl &&
+                            scope.LookupDeclType(arrName)?.VarKind==UhdmObjectType.StringVar && !sequenceFormals.Contains(storage)
+                        : LookupContainer(fe.LoopList.ArrayName,scope)?.ObjectType==UhdmObjectType.StringVar);
                     return Axis(0,scope,parent);
 
                     UhdmNode Axis(int level,ScopeContext context,UhdmNode outer)
@@ -1001,7 +1005,8 @@ public sealed partial class UhdmElaborator
                         if (level == 0) AttachBlockName(node, fe);
                         var loopScope = new ScopeContext { ScopeNode = node, Parent = context, HierPath = context.HierPath, AutomaticLocals = context.AutomaticLocals };
                         UhdmNode modOwner = node;
-                        for (var sc = context; sc is not null; sc = sc.Parent)
+                        // Every call of an automatic routine counts for itself, also while another call waits.
+                        for (var sc = context.AutomaticLocals ? null : context; sc is not null; sc = sc.Parent)
                         {
                             if (sc.ScopeNode is not null && sc.ScopeNode.ObjectType == UhdmObjectType.ModuleInst)
                             {

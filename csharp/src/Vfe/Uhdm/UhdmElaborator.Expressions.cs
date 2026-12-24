@@ -1157,6 +1157,9 @@ public sealed partial class UhdmElaborator
             return prefix;
         }
 
+        // The class property that a path through an indexed or returned object ends at.
+        private readonly Dictionary<UhdmNode, UhdmNode> pathStorage = new(ReferenceEqualityComparer.Instance);
+
         private UhdmNode LowerPackedField(MemberAccessExpressionSyntax mae, ScopeContext scope,
             UhdmNode parent, SourceManager sm, uint hi, uint lo, UhdmNode? memberType)
         {
@@ -1330,6 +1333,14 @@ public sealed partial class UhdmElaborator
                     {
                         if (select.ObjectType is not (UhdmObjectType.BitSelect or UhdmObjectType.PartSelect)) continue;
                         var queue = select.GetFieldRef("Actual_group");
+                        // A member of an object is reached by a path. The path names the queue itself.
+                        var path = queue is { ObjectType: UhdmObjectType.HierPath } ? queue : null;
+                        if (path != null)
+                        {
+                            var leaf = path.GetFieldList("Path_elems").LastOrDefault();
+                            queue = pathStorage.GetValueOrDefault(path) ??
+                                (leaf?.ObjectType == UhdmObjectType.RefObj ? leaf.GetFieldRef("Actual_group") : leaf);
+                        }
                         if (queue?.ObjectType != UhdmObjectType.ArrayVar ||
                             queue.GetFieldInt("VpiArrayType") != UhdmVpi.VpiQueueArray) break;
                         last.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
@@ -1337,7 +1348,7 @@ public sealed partial class UhdmElaborator
                         size.Parent = last;
                         SetLoc(size, lit, sm);
                         size.SetString("VpiName", "size");
-                        size.SetRef("Prefix", MakeRefObj(queue.Name, queue, size));
+                        size.SetRef("Prefix", path ?? MakeRefObj(queue.Name, queue, size));
                         last.AddListRef("Operands", size);
                         var one = MakeUIntConst(1, 32, true);
                         one.Parent = last;
@@ -1927,6 +1938,7 @@ public sealed partial class UhdmElaborator
                     SetLoc(hp, mae, sm);
                     hp.AddListRef("Path_elems", LowerExpr(mae.Left, scope, hp, sm));
                     hp.AddListRef("Path_elems", MakeRefObj(fieldName, null, hp));
+                    if (LookupContainer(mae, scope) is { } storage) pathStorage[hp] = storage;
                     return hp;
                 }
                 case EmptyQueueExpressionSyntax empty:
