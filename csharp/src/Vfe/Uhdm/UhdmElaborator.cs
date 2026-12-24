@@ -1664,6 +1664,7 @@ public sealed partial class UhdmElaborator
                         if (!emittedVifProtos.Contains(added)) vifProtoQueue.Enqueue(added);
                 }
             }
+            PublishCoveragePragmas(design);
             ValidatePairedUses();
             return new ElaborationResult(db, db.Errors);
         }
