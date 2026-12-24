@@ -64,6 +64,8 @@ public sealed record ElaborationOptions
     public IReadOnlyDictionary<string, string>? SourceLibraries { get; init; }
     /// <summary>Optional IEEE 1800 §33 library mapping files (-libmap).</summary>
     public IReadOnlyList<string>? LibMapFiles { get; init; }
+    /// <summary>Source lines whose delays are off or on (.vlt timing_off and timing_on).</summary>
+    public IReadOnlyList<TimingDirective>? TimingDirectives { get; init; }
     /// <summary>Library file extensions (+libext+) tried when resolving -y definitions.</summary>
     public IReadOnlyList<string>? LibraryExtensions { get; init; }
     /// <summary>Include search directories (-I) used when parsing on-demand library files.</summary>
@@ -744,7 +746,7 @@ public sealed partial class UhdmElaborator
             tracingOff = cur;
         }
 
-        private static void ScanTimingPragmasFromToken(Token tok, ref bool timingOff)
+        private static void ReadTimingPragmas(Token tok, ref bool timingOff)
         {
             if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
             foreach (var tr in tok.TriviaList)
@@ -760,11 +762,11 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private static void ScanTimingPragmas(SyntaxNode? node, ref bool timingOff)
+        private void ScanTimingPragmas(SyntaxNode? node, SourceManager sm, ref bool timingOff)
         {
             if (node is null) return;
             bool cur = timingOff;
-            SyntaxPrinter.VisitTokens(node, tok => ScanTimingPragmasFromToken(tok, ref cur));
+            SyntaxPrinter.VisitTokens(node, tok => ScanTimingPragmasFromToken(tok, sm, ref cur));
             timingOff = cur;
         }
 
@@ -838,12 +840,18 @@ public sealed partial class UhdmElaborator
         private readonly HashSet<string> attemptedLibNames = new(StringComparer.Ordinal);
         private readonly HashSet<string> cellDefineModules = new(StringComparer.Ordinal);
 
+        private static readonly System.Text.RegularExpressions.Regex libMapConfigs = new(@"(?<![\w$./\\*?])config\s.*?\bendconfig\b(\s*:\s*\w+)?",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+
         private static string StripLibMapComments(string text)
         {
             var sb = new System.Text.StringBuilder(text.Length);
             for (int i = 0; i < text.Length; i++)
             {
-                if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '/')
+                // IEEE 1800-2023 33.3.1: "./*.v" is a path, not the start of a comment.
+                bool starts = i == 0 || char.IsWhiteSpace(text[i - 1]) || text[i - 1] is ';' or ',' or '/';
+                if (!starts) sb.Append(text[i]);
+                else if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '/')
                 {
                     while (i < text.Length && text[i] != '\n') i++;
                     sb.Append('\n');
@@ -851,7 +859,11 @@ public sealed partial class UhdmElaborator
                 else if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '*')
                 {
                     i += 2;
-                    while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/')) i++;
+                    while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/'))
+                    {
+                        if (text[i] == '\n') sb.Append('\n');
+                        i++;
+                    }
                     i++;
                 }
                 else sb.Append(text[i]);
@@ -877,6 +889,16 @@ public sealed partial class UhdmElaborator
                 if (!visited.Add(full)) return;
                 string dir = Path.GetDirectoryName(full) ?? "";
                 string content = StripLibMapComments(File.ReadAllText(full));
+                // A library map may also declare configurations (IEEE 1800-2023 33.3).
+                content = libMapConfigs.Replace(content, match =>
+                {
+                    string text = new string('\n', content.AsSpan(0, match.Index).Count('\n')) + match.Value;
+                    var tree = SyntaxTree.FromText(text, path, options.ParseOptions);
+                    foreach (var error in tree.Diagnostics.Items.Where(d => d.IsError))
+                        AddError($"VFE_LIBMAP_CONFIG {path}:{tree.SourceManager.GetLineNumber(error.Location)} {error.Code}");
+                    if (tree.Root is CompilationUnitSyntax unit) RegisterCompilationUnitMembers(unit, tree.SourceManager, tree.SourceName);
+                    return string.Empty;
+                });
                 foreach (var rawStmt in content.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var toks = rawStmt.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -934,7 +956,9 @@ public sealed partial class UhdmElaborator
                             return v;
                     }
                 }
-                foreach (var (libName, pat, baseDir) in libMapRules)
+                // IEEE 1800-2023 33.3.1.1: an explicit file name wins over one with
+                // wildcards, and that wins over a directory.
+                foreach (var (libName, pat, baseDir) in libMapRules.OrderBy(r => r.Pattern.EndsWith('/') ? 2 : r.Pattern.AsSpan().IndexOfAny('*', '?') >= 0 ? 1 : 0))
                 {
                     string target = !Path.IsPathRooted(pat) && !pat.Contains('/') ? leaf : norm;
                     if (MatchLibGlob(pat, target)) return libName;
@@ -1220,6 +1244,7 @@ public sealed partial class UhdmElaborator
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
                 RegisterCompilationUnitMembers(cu, tree.SourceManager, tree.SourceName);
+                NumberUnnamedBlocks(cu.Members.Items);
             }
 
             var design = db.Create(UhdmObjectType.Design);
@@ -1240,6 +1265,7 @@ public sealed partial class UhdmElaborator
             List<(DPIExportSyntax Exp, SourceManager Sm)> cuDpiExports = [];
             List<(DataDeclarationSyntax Dd, SourceManager Sm)> cuVars = [];
             List<(NetDeclarationSyntax Nd, SourceManager Sm)> cuNets = [];
+            List<(ParameterDeclarationSyntax Pd, DeclaratorSyntax Decl, ConstBits Value, SourceManager Sm)> cuParams = [];
             List<(NetAliasSyntax Na, SourceManager Sm)> cuAliases = [];
             int? unitPkgTu = null;
             int? unitPkgTp = null;
@@ -1398,6 +1424,7 @@ public sealed partial class UhdmElaborator
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         rootScope.Params[pname] = cb.ToI64();
                                         rootScope.WideParams[pname] = cb;
+                                        cuParams.Add((pd, decl, cb, sm));
                                         continue;
                                     }
                                 }
@@ -1447,7 +1474,7 @@ public sealed partial class UhdmElaborator
             }
             foreach (var (cuExp, cuExpSm) in cuDpiExports)
                 ApplyDpiExport(cuExp, rootScope, cuExpSm);
-            bool needUnitPkg = cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0 ||
+            bool needUnitPkg = cuParams.Count > 0 || cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0 ||
                 (cuFuncs.Count > 0 && (unitPkgTu.HasValue || unitPkgTp.HasValue));
             if (needUnitPkg)
             {
@@ -1463,6 +1490,16 @@ public sealed partial class UhdmElaborator
                 {
                     if (fnTu.HasValue || fnTp.HasValue)
                         fnNode.SetRef("Instance", unitPkg);
+                }
+                foreach (var (pd, decl, value, sm) in cuParams)
+                {
+                    // Listed for waveforms and VPI only. The design keeps using the constant value.
+                    string name = decl.Name.ValueText;
+                    var declared = rootScope.Decls.GetValueOrDefault(name);
+                    bool typed = rootScope.DeclTypes.TryGetValue(name, out var declaredType);
+                    EmitParameter(rootScope, unitPkg, pd.Type, decl, name, value.ToI64(), true, false, sm, value);
+                    if (declared is null) rootScope.Decls.Remove(name); else rootScope.Decls[name] = declared;
+                    if (typed) rootScope.DeclTypes[name] = declaredType; else rootScope.DeclTypes.Remove(name);
                 }
                 rootScope.TimeUnitExp = unitPkgTu;
                 rootScope.TimePrecExp = unitPkgTp;

@@ -13904,11 +13904,11 @@ RunTest("case_checks_from_config_file_and_before_directive", () =>
         parallel_case -file "*/cfg?.sv" -lines 2-4
         full_case -file "other.sv"
         split_var -module "t" -var "a"
-        """, directives) is null, "directives accepted");
+        """, directives, []) is null, "directives accepted");
     AssertEq(directives.Count, 2);
     AssertTrue(directives[0].Covers(@"C:\src\cfg1.sv", 3) && !directives[0].Covers("src/cfg1.sv", 5), "path and line match");
     foreach (var bad in (string[])["full_case -file \"a.sv\"", "`verilator_config\nlint_off -rule WIDTH", "`verilator_config\nfull_case"])
-        AssertTrue(VerilatorConfig.Parse(bad, []) is not null, bad);
+        AssertTrue(VerilatorConfig.Parse(bad, [], []) is not null, bad);
 
     var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "src/cfg1.sv")], new ElaborationOptions { TopModule = "t", CaseDirectives = directives });
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "cfg1");
@@ -17154,6 +17154,110 @@ RunTest("packed_structure_arrays_name_their_element_type", () =>
     var pairs = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name.EndsWith('t')).GetFieldList("Variables").Single(v => v.Name == "pairs");
     var element = pairs.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!;
     AssertEq(string.Join(",", element.GetFieldList("Members").Select(m => m.Name)), "hi,lo");
+});
+
+RunTest("unnamed_blocks_with_declarations_are_numbered_in_source_order", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+          initial begin
+            begin int a; end
+            if (0) begin int b; end
+            for (int i = 0; i < 2; i++) $display("%m");
+            begin $display("plain"); end
+          end
+          class c; function void f; begin int d; end endfunction endclass
+          task automatic k; begin int e; end endtask
+        endmodule
+        """, "unnamed.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, "elaborates");
+    var names = result.Database.GetFactory(UhdmObjectType.Attribute).Where(n => n.Name == "vfe.unnamed_block.1")
+        .Select(n => n.GetFieldString("VpiValue")).Order().ToArray();
+    AssertEq(string.Join(' ', names), "unnamedblk1 unnamedblk1 unnamedblk2 unnamedblk3 unnamedblk4", "block names");
+});
+
+RunTest("bare_generate_block_adds_no_scope", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module leaf; endmodule
+        module t;
+          begin
+            localparam int A = 5;
+            leaf u();
+          end
+          if (1) begin localparam int B = A + 1; end
+          int taken;
+          begin int taken; end
+        endmodule
+        """, "bare_generate.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, string.Join("; ", result.Errors));
+    // The second block repeats a name, so it keeps a scope of its own.
+    AssertEq(string.Join(' ', result.Database.GetFactory(UhdmObjectType.GenScope).Select(n => n.Name)), "genblk1 genblk2");
+    var top = result.Database.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules").Single();
+    AssertEq(top.GetFieldList("Modules").Single().Name, "u");
+});
+
+RunTest("library_map_declares_configurations_and_ranks_its_paths", () =>
+{
+    string dir = Directory.CreateTempSubdirectory("vfe_libmap").FullName;
+    try
+    {
+        string map = Path.Combine(dir, "lib.map");
+        File.WriteAllText(map, "library wide ./*.v;\nlibrary exact m2.v; /* end */\nconfig cfg;\n  design t;\nendconfig\n");
+        List<SyntaxTree> trees = [];
+        foreach (var (name, text) in new[] { ("m1.v", "module m1; endmodule"), ("m2.v", "module m2; endmodule"), ("top.sv", "module t; m1 a(); m2 b(); endmodule") })
+        {
+            File.WriteAllText(Path.Combine(dir, name), text);
+            trees.Add(SyntaxTree.FromFile(Path.Combine(dir, name)));
+        }
+        var result = UhdmElaborator.Elaborate(trees, new ElaborationOptions { TopModule = "cfg", LibMapFiles = [map] });
+        AssertTrue(result.Ok, string.Join("; ", result.Errors));
+        var top = result.Database.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules").Single();
+        AssertEq(string.Join(' ', top.GetFieldList("Modules").Select(m => m.GetFieldString("VpiDefName"))), "wide@m1 exact@m2", "libraries");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+RunTest("timing_directives_turn_delays_off_by_line", () =>
+{
+    List<CaseDirective> cases = [];
+    List<TimingDirective> timing = [];
+    AssertTrue(VerilatorConfig.Parse("`verilator_config\ntiming_off --file \"*/clocked.sv\"\ntiming_on -file \"*/clocked.sv\" -lines 3\n", cases, timing) is null, "file is read");
+    AssertTrue(VerilatorConfig.Parse("`verilator_config\ntiming_off -lines x\n", [], []) is not null, "a bad line is refused");
+    var tree = SyntaxTree.FromText("module t; int x;\ninitial #1 x = 1;\ninitial #2 x = 2;\ninitial #3 x = 3;\nendmodule", "rtl/clocked.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", TimingDirectives = timing });
+    AssertTrue(result.Ok, string.Join("; ", result.Errors));
+    AssertEq(string.Join(' ', result.Database.GetFactory(UhdmObjectType.DelayControl).Select(n => n.LineNo)), "3", "delays kept");
+});
+
+RunTest("file_macro_escapes_backslashes", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `line 7 "C:\\tmp\\new.v" 0
+        module t;
+          initial $display(`__FILE__);
+        endmodule
+        """, "file_macro.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    var call = result.Database.GetFactory(UhdmObjectType.SysTaskCall).Single();
+    AssertEq(call.GetFieldList("Tf_call_args").Single().GetFieldString("VpiValue"), @"STRING:C:\tmp\new.v");
+    AssertEq(call.File + ":" + call.LineNo, @"C:\tmp\new.v:8");
+});
+
+RunTest("type_key_reaches_nested_records", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+          struct { int a; struct { int b; shortint c; } in; } v;
+          initial v = '{int: 10, default: 5};
+        endmodule
+        """, "type_key.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, string.Join("; ", result.Errors));
+    var items = result.Database.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!.GetFieldList("Operands");
+    AssertEq(string.Join(' ', items.Select(n => n.GetFieldString("VpiDecompile"))), "10 10 5");
 });
 
 RunTest("verilator_public_comments_and_systemc_blocks_are_collected", () =>
