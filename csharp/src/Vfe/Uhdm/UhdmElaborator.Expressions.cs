@@ -1501,6 +1501,7 @@ public sealed partial class UhdmElaborator
                         TryLowerConstArraySelect(instanceArray,selectedParam.Selectors.Items,sc,scope,parent,sm) is { } selectedValue)
                         return selectedValue;
                     if (ClassLabel(sc,scope,parent,sm) is { } scopedLabel) return scopedLabel;
+                    if (IndexedRecordPath(sc, scope, parent, sm) is { } indexedPath) return indexedPath;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -1740,6 +1741,7 @@ public sealed partial class UhdmElaborator
                 case MemberAccessExpressionSyntax mae:
                 {
                     if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
+                    if (IndexedRecordPath(mae, scope, parent, sm) is { } indexed) return indexed;
                     if (mae.Name.ValueText == "triggered" &&
                         TryLowerTriggered(mae.Left, mae, scope, parent, sm) is { } triggeredOp)
                         return triggeredOp;
