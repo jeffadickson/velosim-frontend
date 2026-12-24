@@ -3862,12 +3862,75 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // A static function's locals keep their values between calls (13.4.2), so a run-time call that may read or
+        // leave such a value has to happen. Only a local that is assigned as a whole before any other use is safe.
+        private readonly Dictionary<FunctionDeclarationSyntax, bool> keepsLocals = new(ReferenceEqualityComparer.Instance);
+        private bool KeepsLocals(FunctionDeclarationSyntax fd, ScopeContext outer)
+        {
+            if (fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword || fd.Prototype.Lifetime.IsEmpty &&
+                (outer.AutomaticLocals || outer.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn)) return false;
+            if (keepsLocals.TryGetValue(fd, out bool known)) return known;
+            return keepsLocals[fd] = KeepsAny(fd.Items.Items);
+
+            static bool Mentions(SyntaxNode? node, string name)
+            {
+                if (node == null) return false;
+                string text = new SyntaxPrinter().Print(node).ToString();
+                for (int at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+                    if ((at == 0 || !IsNameCharacter(text[at - 1])) &&
+                        (at + name.Length == text.Length || !IsNameCharacter(text[at + name.Length]))) return true;
+                return false;
+            }
+
+            static bool IsNameCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '$';
+
+            static bool Assigns(SyntaxNode? node, string name) =>
+                node is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax target } store &&
+                target.Identifier.ValueText == name && !Mentions(store.Right, name);
+
+            // Whether the first use of the variable in this statement stores a whole new value on every path.
+            static bool AssignsFirst(SyntaxNode node, string name) => node switch
+            {
+                ExpressionStatementSyntax statement => Assigns(statement.Expr, name),
+                BlockStatementSyntax block => block.Items.Items.FirstOrDefault(item => Mentions(item, name)) is { } first && AssignsFirst(first, name),
+                ForLoopStatementSyntax loop => loop.Initializers.Nodes.FirstOrDefault(item => Mentions(item, name)) is { } first && Assigns(first, name),
+                ConditionalStatementSyntax { ElseClause: { } other } choice =>
+                    !Mentions(choice.Predicate, name) && AssignsFirst(choice.Statement, name) && AssignsFirst(other.Clause, name),
+                _ => false
+            };
+
+            static bool KeepsAny(IReadOnlyList<SyntaxNode> items)
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (items[i] is DataDeclarationSyntax declaration)
+                    {
+                        if (declaration.Modifiers.Tokens.Any(m => m.Kind == TokenKind.AutomaticKeyword)) continue;
+                        foreach (var variable in declaration.Declarators.Nodes)
+                            if (items.Skip(i + 1).FirstOrDefault(item => Mentions(item, variable.Name.ValueText)) is { } first &&
+                                !AssignsFirst(first, variable.Name.ValueText)) return true;
+                    }
+                    else if (KeepsInside(items[i])) return true;
+                }
+                return false;
+            }
+
+            static bool KeepsInside(SyntaxNode? node) => node switch
+            {
+                BlockStatementSyntax block => KeepsAny(block.Items.Items),
+                ForLoopStatementSyntax loop => KeepsInside(loop.Statement),
+                ConditionalStatementSyntax choice => KeepsInside(choice.Statement) || KeepsInside(choice.ElseClause?.Clause),
+                _ => false
+            };
+        }
+
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null, Dictionary<string, LocalConstArray>? arrayArgs=null)
         {
             if (depth > 256 || evalConstDepth > 64 || constCallDepth > MaxConstCallDepth) return null;
             // Persistent implicit results can depend on earlier invocations.
             // Retain runtime calls instead of replaying a zeroed result slot.
             if (arrayCall==null && runtimeOpportunisticFold > 0 && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
+            if (arrayCall==null && runtimeOpportunisticFold > 0 && KeepsLocals(fd, outerScope)) return null;
             // An unpacked result cannot be interpreted as a single
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&

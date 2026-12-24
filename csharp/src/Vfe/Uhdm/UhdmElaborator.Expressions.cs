@@ -2365,6 +2365,8 @@ public sealed partial class UhdmElaborator
                 }
                 case AssignmentPatternExpressionSyntax ape:
                 {
+                    if (OrderedPattern(ape,scope,sm) is AssignmentPatternExpressionSyntax orderedItems && orderedItems!=ape)
+                        return LowerExpr(orderedItems,scope,parent,sm);
                     // A typed unpacked pattern has per-field context. Treating
                     // its unsized literals as a concatenation changes the layout.
                     if (ape.Type!=null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&

@@ -1654,6 +1654,7 @@ public sealed partial class UhdmElaborator
                 var intraTiming = (bin.Right as TimingControlExpressionSyntax)?.Timing;
                 var rhsSyn = bin.Right is TimingControlExpressionSyntax tce ? tce.Expr : bin.Right;
                 if (intraTiming == null && FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
+                rhsSyn = OrderedPattern(rhsSyn, scope, sm);
                 var asgn = db.Create(UhdmObjectType.Assignment);
                 asgn.Parent = parent;
                 SetLoc(asgn, expr, sm);

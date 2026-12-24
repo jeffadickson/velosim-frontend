@@ -1,5 +1,6 @@
 using Vfe.Syntax;
 using Vfe.Text;
+using Vfe.Parsing;
 
 namespace Vfe.Uhdm;
 
@@ -10,6 +11,57 @@ public sealed partial class UhdmElaborator
         // Structure patterns whose type comes from an enclosing assignment, argument or
         // sequence. Without it named members would keep their order in the source.
         private readonly Dictionary<AssignmentPatternExpressionSyntax,UhdmNode> patternTypes=new(ReferenceEqualityComparer.Instance);
+
+        // `T'{1:5,default:6}` for a fixed array type T, with its elements in declared order (10.9.1). Array
+        // assignments pair elements in that order too, so the keys aren't needed any more.
+        private ExpressionSyntax OrderedPattern(ExpressionSyntax value,ScopeContext scope,SourceManager sm)
+        {
+            if (StripParens(value) is not AssignmentPatternExpressionSyntax
+                    {Type:NamedTypeSyntax type,Pattern:StructuredAssignmentPatternSyntax keyed} ||
+                keyed.Items.Nodes.All(item=>item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression) ||
+                NamedType(type,scope) is not { } array ||
+                array.AliasKind is null && array.AliasRange is null && array.AliasDims is null) return value;
+            // Keys of an associative array don't name positions.
+            if (array.AliasKind is not null and not UhdmVpi.VpiStaticArray) return value;
+            ExpressionSyntax? fallback=null;
+            ExpressionSyntax?[]? items=null;
+            bool valid=array.AliasRange is { } range && array.AliasDims is null &&
+                Math.Abs((decimal)range.L-range.R)<MaxActivationArray &&
+                UnwrapRefTypespec(array.Typespec)?.ObjectType!=UhdmObjectType.StructTypespec;
+            if (valid)
+            {
+                var (left,right)=array.AliasRange!.Value;
+                items=new ExpressionSyntax?[Math.Abs(left-right)+1];
+                foreach (var item in keyed.Items.Nodes)
+                {
+                    if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
+                    {
+                        valid&=fallback==null;
+                        fallback=item.Expr;
+                        continue;
+                    }
+                    long position=EvalConst(item.Key,scope) is long index ? left<=right ? index-left : left-index : -1;
+                    if (position<0 || position>=items.Length || items[position]!=null) valid=false;
+                    else items[position]=item.Expr;
+                }
+                for (int i=0;i<items.Length;i++) valid&=(items[i]??=fallback)!=null;
+            }
+            if (!valid)
+            {
+                AddError($"VFE_ARRAY_PATTERN {sm.GetFileName(keyed.OpenBrace.Location)}:{sm.GetLineNumber(keyed.OpenBrace.Location)} expected one value for every element of a one-dimensional array type");
+                return value;
+            }
+            return new AssignmentPatternExpressionSyntax(null,new SimpleAssignmentPatternSyntax(keyed.OpenBrace,
+                new SeparatedSyntaxList<ExpressionSyntax>([.. items!]),keyed.CloseBrace));
+        }
+
+        private TypeInfo? NamedType(NamedTypeSyntax type,ScopeContext scope)
+        {
+            if (type.Name is IdentifierNameSyntax id) return scope.LookupTypedef(id.Identifier.ValueText);
+            if (type.Name is not ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax package,Right:IdentifierNameSyntax name}) return null;
+            EnsurePackageElaborated(package.Identifier.ValueText);
+            return pkgTypedefs.TryGetValue(package.Identifier.ValueText,out var types) && types.TryGetValue(name.Identifier.ValueText,out var found) ? found : null;
+        }
 
         private static UhdmNode? RecordOf(UhdmNode? type)
         {

@@ -4937,6 +4937,7 @@ public sealed partial class UhdmElaborator
         private void BindFixedInitializer(UhdmNode array,ExpressionSyntax init,ArrayDimInfo shape,
             ScopeContext scope,SourceManager sm)
         {
+            init=OrderedPattern(init,scope,sm);
             var pattern=db.Create(UhdmObjectType.Operation);
             pattern.Parent=array;
             SetLoc(pattern,init,sm);
