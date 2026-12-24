@@ -90,6 +90,11 @@ public sealed partial class UhdmElaborator
                     return EvalConstBits(expr, scope, null, 0) is ConstBits castBits ? castBits.ToI64() : EvalConst(castE.Right.Expression, scope);
                 case SignedCastExpressionSyntax scastE:
                     return EvalConst(scastE.Inner.Expression, scope);
+                case PrefixUnaryExpressionSyntax { Kind: SyntaxKind.UnaryBitwiseAndExpression or SyntaxKind.UnaryBitwiseNandExpression
+                    or SyntaxKind.UnaryBitwiseOrExpression or SyntaxKind.UnaryBitwiseNorExpression
+                    or SyntaxKind.UnaryBitwiseXorExpression or SyntaxKind.UnaryBitwiseXnorExpression }:
+                    // A reduction depends on the operand's width, which only the bit evaluator keeps.
+                    return EvalConstBits(expr, scope, null, 0) is ConstBits reduced ? reduced.ToI64() : null;
                 case PrefixUnaryExpressionSyntax un:
                     if (EvalConst(un.Operand, scope) is not long uv) return null;
                     return un.Kind switch

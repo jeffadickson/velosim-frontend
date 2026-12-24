@@ -160,9 +160,11 @@ void AssertCstParity(string name, string src)
     }
 }
 
-// ============================================================================
+// =====================================================================});
+
 // 1. Lexer Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Lexer tests...");
 
 RunTest("lexer_punctuation_and_operators", () =>
@@ -292,9 +294,11 @@ RunTest("lexer_trivia_and_unterminated_comment", () =>
     AssertTrue(errDiags.Items.Any(static d => d.Code == DiagCode.UnterminatedBlockComment));
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 2. Preprocessor Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Preprocessor tests...");
 
 RunTest("pp_object_and_function_macros", () =>
@@ -513,9 +517,11 @@ RunTest("pp_ieee1800_22_5_1_macros_and_directives", () =>
     AssertTrue(string.Join(' ', frobToks).Contains("int e = 55 ;"), $"FROB(define) mismatch: {string.Join(' ', frobToks)}");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 3. Parser Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Parser tests...");
 
 RunTest("parser_expression_precedence_and_literals", () =>
@@ -731,9 +737,11 @@ RunTest("malformed_function_macro_inside_actual_arg_lossless", () =>
     AssertEq(SyntaxTree.FromText(ok).ToSourceString(), ok);
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 4. .NET 11 / C# 15 Feature Showcase & Verification Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running .NET 11 / C# 15 feature tests...");
 
 RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
@@ -791,9 +799,11 @@ RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
     AssertEq(valDesc, "int:32'sd42");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 5. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine($"Running Differential CST JSON parity tests (upstream oracle: {(File.Exists(UpstreamSlang) ? "FOUND" : "NOT FOUND")})...");
 
 RunTest("diff_01_simple_module_ansi_ports", () => AssertCstParity(
@@ -2211,9 +2221,11 @@ RunTest("uhdm_formal_silicon_parser_and_elaborator_regressions", () =>
     }
 });
 
-// ============================================================================
+// =====================================================================});
+
 // IEEE 1800 Compliance & Veloformal Audit Parity Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running IEEE 1800 Compliance & Veloformal Audit tests...");
 
 RunTest("lexer_specify_polarity_path_operators", () =>
@@ -2528,9 +2540,11 @@ RunTest("uhdm_concurrent_sva_assertions_and_properties", () =>
     AssertTrue(reloaded.GetFactory(UhdmObjectType.SysFuncCall).Any(n => n.GetFieldString("VpiName") == "$initstate"), "expected $initstate SysFuncCall");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // RailwayForge Errors-as-Values Adoption Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running RailwayForge errors-as-values tests...");
 
 RunTest("railwayforge_source_and_syntax_tree_results", () =>
@@ -17758,6 +17772,22 @@ RunTest("illegal_library_calls_stay_refused", () =>
     AssertTrue(Refused("module t; task tk(); endtask initial if (tk() == 1) $stop; endmodule"), "a task has no value");
     AssertTrue(Refused("module t; class c extends nothing; endclass c o; initial o = new; endmodule"), "unknown base");
     AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");
+});
+
+RunTest("reductions_choose_generate_branches", () =>
+{
+    var rt = ElabOk("""
+        module t; parameter P = 1; parameter [3:0] N = 4'b0111;
+          if (|P) begin : or_yes end else begin : or_no end
+          if (~|P) begin : nor_yes end else begin : nor_no end
+          if (&N) begin : and_yes end else begin : and_no end
+          if (~&N) begin : nand_yes end else begin : nand_no end
+          case (^N) 1'b1: begin : odd end default: begin : even end endcase
+          if (~^N) begin : xnor_yes end else begin : xnor_no end
+        endmodule
+        """, "reductions.sv");
+    var names = rt.GetFactory(UhdmObjectType.GenScopeArray).Select(g => g.Name).Order(StringComparer.Ordinal);
+    AssertEq(string.Join(' ', names), "and_no nand_yes nor_no odd or_yes xnor_no");
 });
 
 RunTest("covergroups_become_classes_that_count", () =>
