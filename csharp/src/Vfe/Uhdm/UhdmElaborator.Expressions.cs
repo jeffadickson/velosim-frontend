@@ -625,6 +625,18 @@ public sealed partial class UhdmElaborator
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
             UhdmNode owner, SourceManager sm, bool task)
         {
+            var draw = SpecializedDraw(aw, scope, owner, sm, task);
+            // Keep the source, in case the class turns out to need the general solver.
+            if (draw?.Name == "randomize" && draw.GetFieldRef("With") is { ObjectType: UhdmObjectType.Constraint } block &&
+                aw is { Args: null, Constraints: { } body, Method: InvocationExpressionSyntax { Arguments: null or { Parameters.Count: 0 } } invocation } &&
+                block.GetFieldList("Attributes").FirstOrDefault()?.Name != GeneralRuleTag)
+                drawSites.Add(new(draw, (invocation.Left as MemberAccessExpressionSyntax)?.Left, body, scope, sm, false));
+            return draw;
+        }
+
+        private UhdmNode? SpecializedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
+            UhdmNode owner, SourceManager sm, bool task)
+        {
             if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
             var restricting = Array.FindAll(body.Items.Items, item => !IsTrueLiteral(item, scope));
             if (restricting.Length == 0 && aw.Args == null && inv.Attributes.Count == 0 &&
@@ -649,6 +661,8 @@ public sealed partial class UhdmElaborator
                         (InputEqualities(aw,body,scope,owner,sm,task) ??
                          ReceiverBounds(null,body,scope,owner,sm,task)) is { } implicitCall) return implicitCall;
                 }
+                if (aw.Args==null && inv.Attributes.Count==0 && inv.Arguments?.Parameters.Count==0 && HasCallerInstance(scope))
+                    return GeneralDraw(null,aw,body,scope,owner,sm,task);
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);
@@ -665,9 +679,8 @@ public sealed partial class UhdmElaborator
                 {
                     var request=MethodCall(method,inv.Arguments,scope,owner,sm,task)!;
                     if (body.Items.Count==0) return request;
-                    if (OrderedBlock(body,scope,request,sm,true) is { } ordered)
-                        request.SetRef("With",ordered);
-                    else AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {request.File}:{request.LineNo} invalid ordered pin");
+                    if (OrderedBlock(body,scope,request,sm,true) is not { } ordered) return GeneralDraw(method.Left,aw,body,scope,owner,sm,task);
+                    request.SetRef("With",ordered);
                     return request;
                 }
                 if (inv.Attributes.Count==0 &&
@@ -684,6 +697,7 @@ public sealed partial class UhdmElaborator
                      ObjectRelation(method.Left,body,scope,owner,sm,task) ??
                      ObjectGraph(body,scope,owner,sm,method.Left,task) ??
                      EnumPins(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
+                if (aw.Args==null && inv.Attributes.Count==0) return GeneralDraw(method.Left,aw,body,scope,owner,sm,task);
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);
@@ -1195,6 +1209,7 @@ public sealed partial class UhdmElaborator
         {
             RuntimeHelpers.EnsureSufficientExecutionStack();
             if (expr is null) return MakeUIntConst(0);
+            if (drawCaller != null && CallerValue(expr, parent, sm) is { } callerValue) return callerValue;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
