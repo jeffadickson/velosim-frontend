@@ -14159,8 +14159,10 @@ RunTest("wave266_dpi_scopes_and_open_arrays", () =>
     AssertTrue(genOpen is not null, "generate DPI import");
     var ios = genOpen!.GetFieldList("Io_decls").ToList();
     AssertTrue(ios.Count == 3, $"expected 3 formals, got {ios.Count}");
-    AssertTrue(ios[0].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "1"), "1D open array attr");
-    AssertTrue(ios[1].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "2"), "2D open array attr");
+    // Formals cannot carry attributes in a saved graph, so the function names each open one with its rank.
+    var open = genOpen!.GetFieldList("Attributes").Where(a => a.Name == "vfe.dpi_open_array.1")
+        .Select(a => a.GetFieldString("VpiValue")).ToList();
+    AssertTrue(open.SequenceEqual(["d1:1", "d2:2"]), $"open array formals: {string.Join(' ', open)}");
 });
 
 RunTest("wave267_replication_limit", () =>
@@ -17022,6 +17024,48 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     Allocated(5);
     long small = Allocated(50), large = Allocated(200);
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
+});
+
+RunTest("shortreal_as_real_is_opt_in", () =>
+{
+    static UhdmObjectType VariableType(bool asReal)
+    {
+        var options = new ParseOptions
+        {
+            Preprocessor = new PreprocessorOptions { LexerOptions = new LexerOptions { ShortrealAsReal = asReal } }
+        };
+        var tree = SyntaxTree.FromText("module t; shortreal x; real y; initial x = $bitstoshortreal($shortrealtobits(1.414)); endmodule", "shortreal.sv", options);
+        AssertTrue(tree.Root.ToSourceString().Contains("shortreal x"), "source text is kept");
+        var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "shortreal");
+        var calls = db!.GetFactory(UhdmObjectType.SysFuncCall).Select(c => c.Name).ToList();
+        AssertTrue(calls.Contains(asReal ? "$bitstoreal" : "$bitstoshortreal") && calls.Contains(asReal ? "$realtobits" : "$shortrealtobits"),
+            string.Join(' ', calls));
+        return db.GetFactory(UhdmObjectType.ShortRealVar).Any(v => v.Name == "x") ? UhdmObjectType.ShortRealVar : UhdmObjectType.RealVar;
+    }
+    AssertTrue(VariableType(false) == UhdmObjectType.ShortRealVar, "32 bits by default");
+    AssertTrue(VariableType(true) == UhdmObjectType.RealVar, "64 bits on request");
+});
+
+RunTest("sequence_row_queries_read_the_row", () =>
+{
+    const string src = """
+        module t;
+          int rows[2][];
+          int s, l, i, d;
+          initial begin
+            s = $size(rows[1]);
+            l = $left(rows[0]);
+            i = $increment(rows[0]);
+            d = $dimensions(rows[0]);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "rowq.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "rowq");
+    AssertTrue(db!.GetFactory(UhdmObjectType.MethodFuncCall).Count(c => c.Name == "size") == 1, "$size reads the row at run time");
+    var values = db.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Rhs")?.GetFieldString("VpiValue")).Where(v => v is { Length: > 0 }).ToList();
+    AssertTrue(values.SequenceEqual(["INT:0", "INT:-1", "INT:2"]), string.Join(' ', values));
 });
 
 RunTest("anonymous_program_and_modport_instance_array", () =>
