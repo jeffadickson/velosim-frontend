@@ -61,7 +61,7 @@ public sealed partial class UhdmElaborator
             {
                 AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern => RowPattern(pattern,scope,parent,sm),
                 ConcatenationExpressionSyntax concat => QueueValues(concat,scope,parent,sm),
-                _ => LowerExpr(value,scope,parent,sm),
+                _ => AsSequence(value,()=>LowerExpr(value,scope,parent,sm)),
             };
         }
 
@@ -79,6 +79,7 @@ public sealed partial class UhdmElaborator
             }
             else if (inner is AssignmentPatternExpressionSyntax {Type:null} or ConditionalExpressionSyntax && RecordOf(type) is not null)
                 return LowerTyped(value,type,scope,call,sm);
+            if (other!=null && sequenceFormals.Contains(formal)) return AsSequence(value,()=>other(value));
             return other!=null ? other(value) : LowerTyped(value,formal.GetFieldRef("Typespec"),scope,call,sm);
         }
 

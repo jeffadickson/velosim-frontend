@@ -1737,7 +1737,7 @@ public sealed partial class UhdmElaborator
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
-                    LowerExpr(rhsSyn, scope, asgn, sm));
+                    sequential ? AsSequence(rhsSyn, () => LowerExpr(rhsSyn, scope, asgn, sm)) : LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
                 {

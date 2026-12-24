@@ -175,8 +175,33 @@ public sealed partial class UhdmElaborator
         {
             if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed)
                 return typed;
-            if (UnwrapRefTypespec(type) is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0);
-            return LowerExpr(value, scope, parent, sm);
+            var target = UnwrapRefTypespec(type);
+            if (target is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0);
+            return target is { ObjectType: UhdmObjectType.ArrayTypespec } && target.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray
+                ? AsSequence(value, () => LowerExpr(value, scope, parent, sm)) : LowerExpr(value, scope, parent, sm);
+        }
+
+        // Patterns whose items are the elements of a queue or dynamic array. Without that context an empty
+        // pattern is the number zero and a pattern with one item is the item.
+        private readonly HashSet<ExpressionSyntax> sequencePatterns = new(ReferenceEqualityComparer.Instance);
+
+        private UhdmNode AsSequence(ExpressionSyntax value, Func<UhdmNode> lower)
+        {
+            List<ExpressionSyntax> marked = [];
+            Mark(value);
+            try { return lower(); }
+            finally { foreach (var pattern in marked) sequencePatterns.Remove(pattern); }
+
+            void Mark(ExpressionSyntax part)
+            {
+                part = StripParens(part);
+                if (part is ConditionalExpressionSyntax choice)
+                {
+                    Mark(choice.Left);
+                    Mark(choice.Right);
+                }
+                else if (part is AssignmentPatternExpressionSyntax { Type: null, Pattern: SimpleAssignmentPatternSyntax } && sequencePatterns.Add(part)) marked.Add(part);
+            }
         }
 
         // Selected rows or a slice of an array whose elements are packed-word records. Without the element type each

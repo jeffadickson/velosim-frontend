@@ -1968,7 +1968,9 @@ public sealed partial class UhdmElaborator
                     rti.FixedRow==null && rti.Typespec!=null &&
                     tf.Parent?.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.ClassDefn or UhdmObjectType.Package or UhdmObjectType.InterfaceInst or UhdmObjectType.GenScope &&
                     rti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or
-                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar)
+                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar or
+                        UhdmObjectType.EnumVar or UhdmObjectType.StructVar or UhdmObjectType.UnionVar or UhdmObjectType.ChandleVar or
+                        UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.VirtualInterfaceVar)
                 {
                     // The unpacked dimension belongs to the result. Keep it
                     // separate from any packed ranges on the element.
