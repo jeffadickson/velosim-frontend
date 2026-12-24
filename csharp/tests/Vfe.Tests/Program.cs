@@ -16846,6 +16846,37 @@ RunTest("node_fields_set_in_any_order_survive_a_save", () =>
     }
 });
 
+RunTest("nested_macro_arguments_paste_and_stringify", () =>
+{
+    AssertParams("""
+        `define ADD(a, b) ((a) + (b))
+        `define NAME(p, s) p``_``s
+        `define SHOW(x) `"x and a``x`"
+        `define PLAIN 40
+        `define DEF(a = 3, b = `ADD(1, 1)) `ADD(a, b)
+        module t;
+          localparam int `NAME(sum, 1) = `ADD(`ADD(1, `ADD(2, 3)), `ADD(`PLAIN, 5));
+          localparam int `NAME(sum, 2) = `DEF() + `DEF(10) + `DEF(, 20);
+          localparam int SAME = `SHOW(5) == "5 and a5";
+        endmodule
+        """, "macro_nesting.sv", ("sum_1", "INT:51/32"), ("sum_2", "INT:40/32"), ("SAME", "INT:1/32"));
+});
+
+RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
+{
+    static long Allocated(int classes)
+    {
+        string chain = string.Join(" ", Enumerable.Range(1, classes).Select(i => $"class c{i} extends c{i - 1}; int m{i}; endclass"));
+        var tree = SyntaxTree.FromText($"package p; class c0; int m0; endclass {chain} endpackage module t; import p::*; c{classes} h; endmodule", "chain.sv");
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+        return GC.GetTotalAllocatedBytes(precise: true) - before;
+    }
+    Allocated(5);
+    long small = Allocated(50), large = Allocated(200);
+    AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
