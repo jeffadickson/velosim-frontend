@@ -610,12 +610,31 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // Whether a constraint such as `1 == 1` is made of literals only and always
+        // holds, so that it restricts nothing. A name could be a class property.
+        private bool IsTrueLiteral(ConstraintItemSyntax item, ScopeContext scope)
+        {
+            if (item is not ExpressionConstraintSyntax { Expr: var expr }) return false;
+            bool named = false;
+            SyntaxPrinter.VisitTokens(expr, token => named |= token.Kind is TokenKind.Identifier or TokenKind.SystemIdentifier);
+            return !named && !HasUnknownBits(expr, scope) && EvalConst(expr, scope) is not (null or 0);
+        }
+
         // A single selected draw shares one bound path with its predicate.
         // Preserve terminal indices separately so the runtime samples once.
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
             UhdmNode owner, SourceManager sm, bool task)
         {
             if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
+            var restricting = Array.FindAll(body.Items.Items, item => !IsTrueLiteral(item, scope));
+            if (restricting.Length == 0 && aw.Args == null && inv.Attributes.Count == 0 &&
+                (MethodCall(inv.Left, inv.Arguments, scope, owner, sm, task) ??
+                 (task ? null : LowerExpr(inv, scope, owner, sm))) is { } unrestricted) return unrestricted;
+            if (restricting.Length > 0 && restricting.Length < body.Items.Items.Length)
+            {
+                body = new ConstraintBlockSyntax(body.OpenBrace, new SyntaxList<ConstraintItemSyntax>(restricting), body.CloseBrace);
+                aw = new ArrayOrRandomizeMethodExpressionSyntax(aw.Method, aw.With, aw.Args, body);
+            }
             if (inv.Left is IdentifierNameSyntax bare && bare.Identifier.ValueText=="randomize" &&
                 InClass(scope))
             {

@@ -86,7 +86,8 @@ public sealed partial class UhdmElaborator
                 case SystemNameSyntax sn when sn.SystemIdentifier.ValueText == "$inferred_disable":
                     return scope.LookupDefaultDisable() is var (defDis, defDisScope) ? EvalConst(defDis, defDisScope) : 0L;
                 case CastExpressionSyntax castE:
-                    return EvalConst(castE.Right.Expression, scope);
+                    // The cast's own type gives the width, and a real operand rounds.
+                    return EvalConstBits(expr, scope, null, 0) is ConstBits castBits ? castBits.ToI64() : EvalConst(castE.Right.Expression, scope);
                 case SignedCastExpressionSyntax scastE:
                     return EvalConst(scastE.Inner.Expression, scope);
                 case PrefixUnaryExpressionSyntax un:
@@ -311,6 +312,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (fn is "$signed" or "$unsigned" && inner0 is not null)
                         return EvalConst(inner0, scope);
+                    if (fn == "$rtoi")
+                        return EvalConstBits(expr, scope, null, 0)?.ToI64();
                     if (fn == "$countones" && inner0 is not null && EvalConst(inner0, scope) is long coVal)
                         return System.Numerics.BitOperations.PopCount(unchecked((ulong)coVal));
                     if (fn == "$onehot" && inner0 is not null && EvalConst(inner0, scope) is long ohVal)
@@ -1206,23 +1209,21 @@ public sealed partial class UhdmElaborator
                                 double br = BitConverter.UInt64BitsToDouble(bb.ToU64());
                                 return double.IsFinite(br) ? br : null;
                             }
-                            if (sfn is "$floor" or "$ceil" or "$sqrt")
+                            // IEEE 1800-2023 20.8.2. An integral argument is converted to real.
+                            double? Argument(ExpressionSyntax? value) => value is null ? null :
+                                EvalConstReal(value, scope, depth + 1, realLocals, frame)
+                                    ?? (EvalConstBits(value, scope, frame, depth + 1) is ConstBits ab ? ab.ToDouble() : null);
+                            if (sfn is "$pow" or "$atan2" or "$hypot")
                             {
-                                double? av = EvalConstReal(inner0, scope, depth + 1, realLocals, frame)
-                                    ?? (EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits ab
-                                        ? ab.ToDouble()
-                                        : null);
-                                if (av is double dval)
-                                {
-                                    double mv = sfn switch
-                                    {
-                                        "$floor" => Math.Floor(dval),
-                                        "$ceil" => Math.Ceiling(dval),
-                                        "$sqrt" when dval >= 0.0 => Math.Sqrt(dval),
-                                        _ => double.NaN,
-                                    };
-                                    return double.IsFinite(mv) ? mv : null;
-                                }
+                                var arg1 = inv.Arguments!.Parameters.Nodes.ElementAtOrDefault(1) is OrderedArgumentSyntax second ? UnwrapPropExpr(second.Expr) : null;
+                                if (Argument(inner0) is not double x || Argument(arg1) is not double y) return null;
+                                double pair = sfn switch { "$pow" => Math.Pow(x, y), "$atan2" => Math.Atan2(x, y), _ => Hypotenuse(x, y) };
+                                return double.IsFinite(pair) ? pair : null;
+                            }
+                            if (RealFunction(sfn) is { } apply && Argument(inner0) is double operand)
+                            {
+                                double folded = apply(operand);
+                                return double.IsFinite(folded) ? folded : null;
                             }
                         }
                         return null;
@@ -1233,6 +1234,24 @@ public sealed partial class UhdmElaborator
                     return null;
             }
         }
+
+        // Scaling keeps large sides from overflowing when they are squared.
+        private static double Hypotenuse(double x, double y)
+        {
+            double large = Math.Max(Math.Abs(x), Math.Abs(y)), small = Math.Min(Math.Abs(x), Math.Abs(y));
+            return large == 0.0 ? 0.0 : large * Math.Sqrt(1.0 + small / large * (small / large));
+        }
+
+        private static Func<double, double>? RealFunction(string name) => name switch
+        {
+            "$floor" => Math.Floor, "$ceil" => Math.Ceiling, "$sqrt" => Math.Sqrt,
+            "$ln" => Math.Log, "$log10" => Math.Log10, "$exp" => Math.Exp,
+            "$sin" => Math.Sin, "$cos" => Math.Cos, "$tan" => Math.Tan,
+            "$asin" => Math.Asin, "$acos" => Math.Acos, "$atan" => Math.Atan,
+            "$sinh" => Math.Sinh, "$cosh" => Math.Cosh, "$tanh" => Math.Tanh,
+            "$asinh" => Math.Asinh, "$acosh" => Math.Acosh, "$atanh" => Math.Atanh,
+            _ => null,
+        };
 
         private bool TryEvalConstRealBool(ExpressionSyntax e, ScopeContext scope, int depth, Dictionary<string, double>? realLocals, ConstEvalFrame? frame, out bool truth)
         {
@@ -1570,7 +1589,8 @@ public sealed partial class UhdmElaborator
             return FormatConstText(operands,scope,frame,depth);
         }
 
-        private string? FormatConstText(List<ExpressionSyntax> operands,ScopeContext scope,ConstEvalFrame? frame,int depth)
+        private string? FormatConstText(List<ExpressionSyntax> operands,ScopeContext scope,ConstEvalFrame? frame,int depth,
+            bool scopeNames=false)
         {
             const int MaxChars=MaxConstTextChars;
             if (operands.Count==0 || EvalConstString(operands[0],scope,frame,depth) is not string format ||
@@ -1583,6 +1603,7 @@ public sealed partial class UhdmElaborator
                 if (format[i]!='%') { output.Append(format[i]); continue; }
                 if (++i==format.Length) return null;
                 if (format[i]=='%') { output.Append('%'); continue; }
+                if (scopeNames && format[i] is ('m' or 'M')) { output.Append(scope.HierPath); continue; }
                 bool minimal=format[i]=='0';
                 if (minimal && ++i==format.Length || next==operands.Count) return null;
                 var arg=operands[next++];
@@ -3580,6 +3601,12 @@ public sealed partial class UhdmElaborator
                             if (sfn == "$clog2" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var cv))
                             {
                                 result = ConstBits.FromI64(EvalClog2(cv.ToI64()), 32, true);
+                                return true;
+                            }
+                            // Truncation toward zero (20.5), unlike a cast or an assignment, which round.
+                            if (sfn == "$rtoi" && EvalConstReal(inner0, scope, depth + 1, null, frame) is double whole && Math.Abs(whole) < 9.2e18)
+                            {
+                                result = ConstBits.FromI64((int)(long)whole, 32, true);
                                 return true;
                             }
                             if (sfn == "$countones" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var cov))

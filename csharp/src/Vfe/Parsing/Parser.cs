@@ -192,7 +192,8 @@ public sealed partial class Parser
     private bool IsAssociativeDimensionType()
     {
         var k = Base.PeekKind();
-        if (k == TokenKind.Identifier) return false;
+        // A keyword before an apostrophe starts a cast, as in [int'(N) - 1:0].
+        if (k == TokenKind.Identifier || Base.PeekKindAt(1) == TokenKind.Apostrophe) return false;
         return SyntaxFacts.IsPossibleDataType(k) && k is not (TokenKind.OpenBracket or TokenKind.UnitSystemName);
     }
 

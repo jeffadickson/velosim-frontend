@@ -414,6 +414,10 @@ public sealed class UhdmDatabase
     /// <summary>Signed integer displays emitted by completed constant calls in source execution order.</summary>
     public IReadOnlyList<int> ConstantDisplays => ParameterDisplays;
 
+    internal readonly List<string> SeverityMessages = [];
+    /// <summary>Messages of $info and $warning elaboration tasks (IEEE 1800-2023 20.11), in elaboration order.</summary>
+    public IReadOnlyList<string> ElaborationMessages => SeverityMessages;
+
     public void AddElaborationError(string message) => elaborationErrors.Add(message);
 
     public IReadOnlyList<UhdmNode> Designs =>

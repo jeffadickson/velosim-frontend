@@ -53,7 +53,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     List<string> libraryExtensions = [];
     List<string> libMapFiles = [];
     List<TimingDirective> timingDirectives = [];
-    Dictionary<string, string> fileLibraries = new(StringComparer.Ordinal);
+    List<string?> fileLibraries = []; // One entry per source file. A file can be compiled into several libraries.
     string currentWorkLib = "work";
     List<string> predefines = [];
     List<string> undefines = [];
@@ -328,8 +328,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             }
             default:
                 files.Add(args[i]);
-                if (currentWorkLib != "work")
-                    fileLibraries[args[i]] = currentWorkLib;
+                fileLibraries.Add(currentWorkLib == "work" ? null : currentWorkLib);
                 break;
         }
     }
@@ -360,7 +359,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         files, includeDirs, libraryDirs, libraryExtensions, paramOverrides, cstJsonOut, uhdmOut, topModule,
         uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds,
         arrayLimit, protectIds, libraryFiles,
-        fileLibraries.Count > 0 ? fileLibraries : null,
+        fileLibraries.Any(static library => library is not null) ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
         replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null,
         metacommentsOut, unroundedTimes, formatArguments,
@@ -493,7 +492,7 @@ static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, Prepr
 static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
-    bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
+    bool hasLibConfig = cli.FileLibraries is not null || (cli.LibMapFiles?.Count ?? 0) > 0;
     UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && cli.TimingDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
@@ -539,7 +538,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
             LibraryDirs = cli.LibraryDirs.Count > 0 ? cli.LibraryDirs : null,
             LibraryFiles = cli.LibraryFiles?.Count > 0 ? cli.LibraryFiles : null,
-            SourceLibraries = cli.FileLibraries?.Count > 0 ? cli.FileLibraries : null,
+            UnitLibraries = cli.FileLibraries,
             LibMapFiles = cli.LibMapFiles?.Count > 0 ? cli.LibMapFiles : null,
             LibraryExtensions = cli.LibraryExtensions.Count > 0 ? cli.LibraryExtensions : null,
             IncludeDirs = cli.IncludeDirs.Count > 0 ? cli.IncludeDirs : null,
@@ -549,6 +548,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
         {
             foreach (int value in db.ConstantDisplays)
                 Console.Error.WriteLine(FormattableString.Invariant($"-Info: \"{value,11}\""));
+            foreach (string message in db.ElaborationMessages)
+                Console.Error.WriteLine(message);
             if (cli.UhdmDump) Console.Write(db.DumpSummary());
         })
         .Bind(db => cli.UhdmOut is not null
@@ -589,7 +590,7 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
     List<SyntaxTree> trees = [with(capacity: cli.Files.Count)];
     bool hadErrors = false;
 
-    bool separateForLibs = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
+    bool separateForLibs = cli.FileLibraries is not null || (cli.LibMapFiles?.Count ?? 0) > 0;
     if (cli.SingleUnit && !separateForLibs && cli.Files.Count > 1)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
@@ -814,7 +815,7 @@ internal sealed record CliOptions(
     int? ConstraintArrayLimit = null,
     bool ProtectIds = false,
     List<string>? LibraryFiles = null,
-    Dictionary<string, string>? FileLibraries = null,
+    List<string?>? FileLibraries = null,
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,

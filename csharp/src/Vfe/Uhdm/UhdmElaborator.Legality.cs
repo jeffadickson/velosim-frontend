@@ -245,15 +245,23 @@ public sealed partial class UhdmElaborator
             // The first argument of $fatal is an optional finish number.
             if (fatal && operands.Count > 0 && EvalConstString(operands[0], scope, frame, depth) == null) operands.RemoveAt(0);
             if (operands.Count == 0) return string.Empty;
-            return FormatConstText(operands, scope, frame, depth) ?? string.Join(", ", operands.Select(x => x.ToSourceString().Trim()));
+            return FormatConstText(operands, scope, frame, depth, scopeNames: frame == null) ?? string.Join(", ", operands.Select(x => x.ToSourceString().Trim()));
         }
 
         // IEEE 1800-2023 20.11: $fatal and $error in a generate context stop elaboration.
+        // $info and $warning only print, with the place and the scope of the task.
         private void ElaborateSeverityTask(ElabSystemTaskSyntax task, ScopeContext scope, SourceManager sm)
         {
             string name = task.Name.ValueText;
-            if (name is not ("$fatal" or "$error")) return;
             string text = SeverityText(task.Arguments, name == "$fatal", scope, null, 0);
+            if (name is "$info" or "$warning")
+            {
+                string severity = name == "$info" ? "-Info" : "%Warning";
+                string place = $"{sm.GetFileName(task.Name.Location)}:{sm.GetLineNumber(task.Name.Location)}";
+                db.SeverityMessages.Add($"{severity}: {place}: {scope.HierPath}{(text.Length > 0 ? ": " + text : "")}");
+                return;
+            }
+            if (name is not ("$fatal" or "$error")) return;
             ReportIllegal("VFE_USER_ERROR", task.Name, sm, text.Length > 0 ? $"{name}: {text}" : name);
         }
 

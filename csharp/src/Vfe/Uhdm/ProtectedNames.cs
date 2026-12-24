@@ -67,6 +67,8 @@ internal sealed class ProtectedNames
             }
             if (node.Name=="vfe.random_fields" && (field=="VpiName" ||
                 field=="VpiValue" && value.All(char.IsAsciiDigit))) return value;
+            // The number of a block without a name says nothing about the source.
+            if (node.Name=="vfe.unnamed_block.1" && field is ("VpiName" or "VpiValue")) return value;
             throw new InvalidDataException("Unsupported attribute in identifier-protected output");
         }
         // String literals are runtime data. Name-dependent display formats
