@@ -135,7 +135,7 @@ public sealed partial class UhdmElaborator
             {
                 // A constant declaration shadows an outer type alias.
                 if (EvalConst(id,scope)!=null) return null;
-                key=scope.LookupTypedef(id.Identifier.ValueText);
+                key=scope.LookupTypedef(id.Identifier.ValueText) ?? (id.Identifier.ValueText=="process" ? ProcessType() : null);
             }
             else if (bit.Expr is NamedTypeSyntax named)
                 key=scope.LookupTypedef(ExtractNameText(named.Name));

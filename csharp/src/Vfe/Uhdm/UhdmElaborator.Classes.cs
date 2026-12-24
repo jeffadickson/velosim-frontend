@@ -246,7 +246,7 @@ public sealed partial class UhdmElaborator
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
-                DataTypeSyntax {Kind:SyntaxKind.StringType or SyntaxKind.RealType or SyntaxKind.ShortRealType} scalar=>ResolveDataType(scalar,scope,scope.ScopeNode,sm),
+                DataTypeSyntax {Kind:SyntaxKind.StringType or SyntaxKind.RealType or SyntaxKind.ShortRealType or SyntaxKind.CHandleType} scalar=>ResolveDataType(scalar,scope,scope.ScopeNode,sm),
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
                     when bits.Dimensions.Count<=2 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
@@ -305,6 +305,13 @@ public sealed partial class UhdmElaborator
                 matchesDefault=template.Default?.Kind==SyntaxKind.StringType ||
                     template.Default is NamedTypeSyntax aliasName &&
                     template.Parent.LookupTypedef(ExtractNameText(aliasName.Name)) is {AliasKind:null,VarKind:UhdmObjectType.StringVar};
+            }
+            else if (ts.ObjectType==UhdmObjectType.ChandleTypespec && resolved.VarKind==UhdmObjectType.ChandleVar)
+            {
+                typeName="chandle";
+                matchesDefault=template.Default?.Kind==SyntaxKind.CHandleType ||
+                    template.Default is NamedTypeSyntax handleAlias &&
+                    template.Parent.LookupTypedef(ExtractNameText(handleAlias.Name)) is {AliasKind:null,VarKind:UhdmObjectType.ChandleVar};
             }
             else if (ts.ObjectType==UhdmObjectType.InterfaceTypespec)
             {
@@ -1431,20 +1438,7 @@ public sealed partial class UhdmElaborator
                         EmitTypeParameter(scope,cls,port.Type!,port.Name,type,false,sm);
                     else if (actual.StrValue is { } sv)
                     {
-                        var stp = CreateStringTs(cls);
-                        var p = db.Create(UhdmObjectType.Parameter);
-                        p.Parent = cls;
-                        SetLoc(p, port.Value!, sm);
-                        p.SetString("VpiName", port.Name);
-                        p.SetString("VpiFullName", name + "." + port.Name);
-                        p.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
-                        p.SetString("VpiValue", "STRING:" + sv);
-                        p.SetInt("VpiSize", sv.Length * 8);
-                        p.SetRef("Typespec", WrapRefTypespec(stp, p));
-                        cls.AddListRef("Parameters", p);
-                        scope.StringParams[port.Name] = sv;
-                        scope.DeclTypes[port.Name] = new TypeInfo { Typespec = stp, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
-                        scope.Decls[port.Name] = p;
+                        EmitTextParameter(scope,cls,port.Value!,port.Name,sv,sm);
                     }
                     else
                     {
@@ -1646,10 +1640,10 @@ public sealed partial class UhdmElaborator
             // Verilator permits a later class localparam to size a member.
             // Bind these before property layouts, then resolve constraints
             // after all property and method signatures. Each pass is stable.
+            // A parameter and a type can each be built from the one declared before it.
             foreach (var member in syntax.Items.Items.OrderBy(item=>item switch
             {
-                ParameterDeclarationStatementSyntax=>0,
-                TypedefDeclarationSyntax=>1,
+                ParameterDeclarationStatementSyntax or TypedefDeclarationSyntax=>0,
                 ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>3,
                 _=>2
             }))
@@ -1679,6 +1673,15 @@ public sealed partial class UhdmElaborator
                             EmitParameter(scope,cls,p.Type,decl,decl.Name.ValueText,value,true,false,sm);
                         else complete=false;
                     }
+                    continue;
+                }
+                // In a class body `parameter` means the same as `localparam` (6.20.4).
+                if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax constants })
+                {
+                    ElaborateParameters(constants,scope,cls,sm);
+                    foreach (var decl in constants.Declarators.Nodes)
+                        if (constants.Type.Kind==SyntaxKind.StringType && scope.StringParams.TryGetValue(decl.Name.ValueText,out var text))
+                            EmitTextParameter(scope,cls,decl,decl.Name.ValueText,text,sm);
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax alias && alias.Dimensions.Count==1 &&
@@ -2923,6 +2926,24 @@ public sealed partial class UhdmElaborator
             var type=cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec");
             if (type?.ObjectType==UhdmObjectType.RefTypespec) type=type.GetFieldRef("Actual_typespec");
             return type?.GetFieldRef("Class_defn");
+        }
+
+        private void EmitTextParameter(ScopeContext scope,UhdmNode cls,SyntaxNode source,string name,string value,SourceManager sm)
+        {
+            var type=CreateStringTs(cls);
+            var parameter=db.Create(UhdmObjectType.Parameter);
+            parameter.Parent=cls;
+            SetLoc(parameter,source,sm);
+            parameter.SetString("VpiName",name);
+            parameter.SetString("VpiFullName",cls.Name+"."+name);
+            parameter.SetInt("VpiConstType",UhdmVpi.VpiStringConst);
+            parameter.SetString("VpiValue","STRING:"+value);
+            parameter.SetInt("VpiSize",value.Length*8);
+            parameter.SetRef("Typespec",WrapRefTypespec(type,parameter));
+            cls.AddListRef("Parameters",parameter);
+            scope.StringParams[name]=value;
+            scope.DeclTypes[name]=new TypeInfo {Typespec=type,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
+            scope.Decls[name]=parameter;
         }
 
         // A call statement normally leaves its target to a lookup by name. This returns the method when a function
