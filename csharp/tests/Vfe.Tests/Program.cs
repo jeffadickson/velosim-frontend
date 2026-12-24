@@ -17063,6 +17063,7 @@ RunTest("packed_structure_arrays_name_their_element_type", () =>
     var pairs = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name.EndsWith('t')).GetFieldList("Variables").Single(v => v.Name == "pairs");
     var element = pairs.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!;
     AssertEq(string.Join(",", element.GetFieldList("Members").Select(m => m.Name)), "hi,lo");
+});
 
 RunTest("shortreal_as_real_is_opt_in", () =>
 {
