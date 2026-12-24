@@ -2282,6 +2282,7 @@ public sealed partial class UhdmElaborator
                 pscope.WideParams[ename] = einfo.Bits;
             }
 
+            DeclareRemainingParameters(pscope, pnode, def.Syntax.Members.Items, null, def.Sm);
             pkgParams[pkgName] = pscope.Params;
             pkgWideParams[pkgName] = pscope.WideParams;
             pkgStringParams[pkgName] = pscope.StringParams;
