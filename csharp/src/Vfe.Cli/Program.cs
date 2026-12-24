@@ -62,6 +62,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     string? uhdmOut = null;
     string? metacommentsOut = null;
     bool unroundedTimes = false;
+    var formatArguments = new HashSet<(string, string)>();
     string topModule = string.Empty;
     bool uhdmDump = false;
     bool protectIds = false;
@@ -281,6 +282,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case "--unrounded-time-literals":
                 unroundedTimes = true;
                 break;
+            case "--format-argument":
+                if (++i >= args.Length || args[i].Split('.') is not [{ Length: > 0 } subroutine, { Length: > 0 } formal])
+                    return new VfeError.InvalidOption("--format-argument", i < args.Length ? args[i] : "",
+                        "--format-argument requires <subroutine>.<formal>");
+                formatArguments.Add((subroutine, formal));
+                break;
             case "--metacomments":
                 if (++i >= args.Length)
                     return new VfeError.InvalidOption("--metacomments", "", "--metacomments requires an argument");
@@ -354,7 +361,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming, metacommentsOut, unroundedTimes, lint, caseDirectives.Count > 0 ? caseDirectives : null);
+        replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null,
+        metacommentsOut, unroundedTimes, formatArguments);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -485,7 +493,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
     UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
-        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
+        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
             cli.ParseOptions.ExtensionLanguages)
@@ -518,6 +526,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             TopModule = cli.TopModule,
             DeclareAllParameters = cli.MetacommentsOut is not null,
             UnroundedTimeLiterals = cli.UnroundedTimes,
+            FormatArguments = cli.FormatArguments ?? new HashSet<(string, string)>(),
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
             CaseDirectives = cli.CaseDirectives,
@@ -761,6 +770,7 @@ static void PrintUsage()
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --no-timing              Refuse waits, forks and other constructs that suspend a process
+          --format-argument <subroutine>.<formal>  Take a format and its values in the last argument, like /*verilator sformat*/
           --unrounded-time-literals  Keep all digits of 1.2345ns, as Verilator does, instead of rounding to the time precision
           --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
           --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
@@ -805,7 +815,8 @@ internal sealed record CliOptions(
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,
+    bool Lint = false,
+    List<CaseDirective>? CaseDirectives = null,
     string? MetacommentsOut = null,
     bool UnroundedTimes = false,
-    bool Lint = false,
-    List<CaseDirective>? CaseDirectives = null);
+    IReadOnlySet<(string Subroutine, string Formal)>? FormatArguments = null);

@@ -17136,6 +17136,39 @@ RunTest("all_parameters_and_packages_are_declared_on_request", () =>
     AssertTrue(!Names(tree, false).Contains("DEPTH") && !Names(tree, false).Contains("net"), "nothing is added unless asked for");
 });
 
+RunTest("last_argument_takes_a_format_and_its_values", () =>
+{
+    const string marked = "/*verilator sformat*/";
+    static SyntaxTree Source(string mark, string call) => SyntaxTree.FromText($$"""
+        import "DPI-C" context function void note(input int level, input string text {{mark}});
+        module t; int a; initial {{call}}; endmodule
+        """, "format.sv");
+    static string Text(SyntaxTree tree, params (string, string)[] asked)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", FormatArguments = asked.ToHashSet() });
+        if (!elaborated.Ok) return string.Join("|", elaborated.Errors);
+        var call = elaborated.Database.GetFactory(UhdmObjectType.TaskCall).Concat(elaborated.Database.GetFactory(UhdmObjectType.FuncCall)).Single();
+        var last = call.GetFieldList("Tf_call_args")[^1];
+        return $"{call.GetFieldList("Tf_call_args").Count}:{last.Name}:{last.GetFieldList("Tf_call_args").Count}";
+    }
+    AssertEq(Text(Source(marked, "note(1, \"%d %m %x\", a, a)")), "2:$sformatf:3");
+    AssertEq(Text(Source(marked, "note(1, \"%m\")")), "2:$sformatf:1");
+    AssertEq(Text(Source("", "note(1, \"%m\")"), ("note", "text")), "2:$sformatf:1");
+    AssertEq(Text(Source("", "note(1, \"%m\")"), ("note", "level")), "2::0");
+    AssertTrue(Text(Source("/* sformat */", "note(1, \"%d\", a)")).Contains("too many arguments"), "only the marked formal takes more");
+});
+
+RunTest("begin_keywords_accepts_verilog_ams", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `begin_keywords "1800+VAMS"
+        module t(in, out); input in; wreal in; output out; wreal out; assign out = in + 0.5; endmodule
+        `end_keywords
+        """, "ams.sv");
+    AssertTrue(tree.Diagnostics.Count == 0, "no diagnostics");
+    AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+});
+
 RunTest("shortreal_as_real_is_opt_in", () =>
 {
     static UhdmObjectType VariableType(bool asReal)
