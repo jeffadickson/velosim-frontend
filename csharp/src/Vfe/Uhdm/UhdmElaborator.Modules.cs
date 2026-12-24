@@ -109,7 +109,7 @@ public sealed partial class UhdmElaborator
             }
 
             var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
-                Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword,
+                Instance = instName, Definition = defName, Caller = callerScope, Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword,
                 AutomaticUnit = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
             {
                 bool hdrTracingOff = false;

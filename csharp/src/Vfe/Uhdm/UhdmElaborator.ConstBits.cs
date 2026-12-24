@@ -832,6 +832,15 @@ public sealed partial class UhdmElaborator
             return cnt;
         }
 
+        // $clog2 reads its argument as unsigned, at its full width (IEEE 1800-2023 20.8.1).
+        public readonly long Clog2()
+        {
+            for (int word=(int)NumWords(Width)-1;word>=0;word--)
+                if (GetWord((uint)word) is not 0 and var bits)
+                    return 64L*word+63-BitOperations.LeadingZeroCount(bits)+(PopCount()>1 ? 1 : 0);
+            return 0;
+        }
+
         public readonly string ToHexString()
         {
             uint w = Width;

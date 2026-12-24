@@ -313,6 +313,24 @@ public sealed partial class UhdmElaborator
         public ScopeContext? LookupChildScope(string name) =>
             _childScopes.Find(name,out var child) ? child :
                 _decls.Has(name) ? null : Parent?.LookupChildScope(name);
+        // Set on the scope of a module instance.
+        public string? Instance, Definition;
+        public ScopeContext? Caller;
+        // A name that is not found inside this module may name an enclosing instance, its module,
+        // or a scope beside one of them (IEEE 1800-2023 23.8).
+        public ScopeContext? LookupInstanceScope(string name)
+        {
+            for (var from=this;from!=null;)
+            {
+                if (from.LookupChildScope(name) is { } child) return child;
+                var unit=from;
+                while (unit!=null && unit.Instance==null) unit=unit.Parent;
+                if (unit==null || from.LookupDecl(name)!=null) return null;
+                if (unit.Instance==name || unit.Definition==name) return unit;
+                from=unit.Caller;
+            }
+            return null;
+        }
         private HashSet<string>? _checkers;
         public HashSet<string> Checkers => _checkers ??= new(StringComparer.Ordinal);
         private ScopeMap<(string IfaceName, InterfaceShape Shape)>? _ifaceArrays;

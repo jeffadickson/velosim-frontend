@@ -216,7 +216,8 @@ public sealed partial class UhdmElaborator
                     var arg0 = inv.Arguments?.Parameters.FirstNode;
                     var inner0 = arg0 is OrderedArgumentSyntax oa ? UnwrapPropExpr(oa.Expr) : null;
                     if (fn == "$clog2" && inner0 is not null)
-                        return EvalConst(inner0, scope) is long cv2 ? EvalClog2(cv2) : null;
+                        return TryEvalConstBits(inner0, scope, null, 0, out var logOf) ? logOf.Clog2() :
+                            EvalConst(inner0, scope) is long cv2 ? EvalClog2(cv2) : null;
                     if (fn == "$bits" && inner0 is not null)
                         return EvalBitsOfExpr(inner0, scope);
                     if (fn is "$left" or "$right" or "$high" or "$low" or "$size" or "$increment" or "$dimensions" or "$unpacked_dimensions"
@@ -1969,7 +1970,7 @@ public sealed partial class UhdmElaborator
             int bracket=name.IndexOf('[');
             if (bracket>=0) name=name[..bracket];
             if (prefixLength==0) return scope.LookupIfaceArray(name)!=null || scope.HasModuleArray(name);
-            var receiver=scope.LookupChildScope(parts[0]) ?? scope.LookupBinding(parts[0])?.Instance;
+            var receiver=scope.LookupChildScope(parts[0]) ?? scope.LookupBinding(parts[0])?.Instance ?? scope.LookupInstanceScope(parts[0]);
             for (int i=1;receiver!=null && i<prefixLength;i++)
                 receiver=receiver.ChildScopes.GetValueOrDefault(parts[i]);
             return receiver!=null && (receiver.IfaceArrays.ContainsKey(name) || receiver.ModuleArrays.Contains(name) ||
@@ -3745,7 +3746,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (sfn == "$clog2" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var cv))
                             {
-                                result = ConstBits.FromI64(EvalClog2(cv.ToI64()), 32, true);
+                                result = ConstBits.FromI64(cv.Clog2(), 32, true);
                                 return true;
                             }
                             // Truncation toward zero (20.5), unlike a cast or an assignment, which round.

@@ -18079,6 +18079,28 @@ RunTest("large_design_constants_have_values", () =>
         """, "11 4 10");
 });
 
+RunTest("wide_logarithms_and_upward_names", () =>
+{
+    void Check(string source, string expected)
+    {
+        var message = UhdmElaborator.Elaborate(SyntaxTree.FromText(source, "names.sv"), new ElaborationOptions { TopModule = "t" }).Database.ElaborationMessages.Single();
+        AssertTrue(message.Contains(expected), message);
+    }
+    Check("""
+        `define K ({32'h1004_0000, 32'h1001_1000, 32'h0} ^ {32'h1004_FFFF, 32'h1001_1FFF, 32'h7FFF})
+        module t; localparam W = $clog2((`K >> 32) & {32{1'b1}}), V = $clog2(200'h1 << 130), U = $clog2((200'h1 << 130) + 1); $info("%0d %0d %0d", W, V, U); endmodule
+        """, "12 130 131");
+    ElabOk("""
+        package p; typedef struct packed {logic [8:0] next; logic we;} d_t; typedef struct packed {d_t [3:0] K;} in_t; endpackage
+        interface bus; logic [31:0] addr; endinterface
+        module kv; p::in_t hi; endmodule
+        module top; kv k(); bus b[4](); endmodule
+        module mon; int s; wire [8:0] w = t.d.k.hi.K[s].next;
+          for (genvar i = 0; i < 4; i++) begin initial $display("%h %h", t.d.b[i].addr[7:0], w); end endmodule
+        module t; top d(); mon m(); endmodule
+        """, "names.sv");
+});
+
 RunTest("macro_paste_beside_white_space", () =>
 {
     ElabOk("""
