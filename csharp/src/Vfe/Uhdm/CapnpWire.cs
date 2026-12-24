@@ -15,7 +15,16 @@ namespace Vfe.Uhdm;
 /// </summary>
 public static class CapnpPackedStream
 {
+    /// <summary>Size that every message may unpack to, however small it is packed.</summary>
     public const int DefaultMaxUnpackedBytes = 128 * 1024 * 1024;
+
+    // Two packed bytes can stand for 2 KB of zeros, so a small damaged file could ask for any amount of memory. A real
+    // graph unpacks to between 2 and 8 times its packed size.
+    private const int MaxExpansion = 32;
+
+    /// <summary>The limit used when the caller names none. It grows with the packed size, because large designs need it.</summary>
+    public static long MaxUnpackedBytesFor(long packedBytes) =>
+        Math.Clamp(packedBytes * MaxExpansion, DefaultMaxUnpackedBytes, Array.MaxLength & ~7L);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static byte ComputeTag(ReadOnlySpan<byte> word)
@@ -68,14 +77,15 @@ public static class CapnpPackedStream
     /// <summary>
     /// Unpacks a Cap'n Proto packed byte stream without throwing exceptions on malformed or oversized input.
     /// </summary>
-    public static Result<byte[], VfeError> TryUnpack(ReadOnlySpan<byte> packed, int maxUnpackedBytes = DefaultMaxUnpackedBytes)
+    public static Result<byte[], VfeError> TryUnpack(ReadOnlySpan<byte> packed, long? maxUnpackedBytes = null)
     {
-        if (maxUnpackedBytes <= 0 || maxUnpackedBytes > 512 * 1024 * 1024)
-            return new VfeError.InvalidOption(nameof(maxUnpackedBytes), maxUnpackedBytes.ToString(), "maxUnpackedBytes must be in (0, 512 MiB].");
+        long limit = maxUnpackedBytes ?? MaxUnpackedBytesFor(packed.Length);
+        if (limit <= 0 || limit > Array.MaxLength)
+            return new VfeError.InvalidOption(nameof(maxUnpackedBytes), limit.ToString(), $"maxUnpackedBytes must be in (0, {Array.MaxLength}].");
         if (packed.Length == 0)
             return new VfeError.CapnpFormat("Empty Cap'n Proto packed stream.");
 
-        int initCap = Math.Min(Math.Max(packed.Length * 2, 64), maxUnpackedBytes);
+        int initCap = (int)Math.Min(Math.Max(packed.Length * 2L, 64), limit);
         byte[] output = new byte[initCap];
         int outLen = 0;
         int i = 0;
@@ -89,7 +99,7 @@ public static class CapnpPackedStream
                     return new VfeError.CapnpFormat("Truncated Cap'n Proto zero-word run count.");
                 int zeroWords = packed[i++] + 1;
                 long addBytes = (long)zeroWords * 8;
-                if ((long)outLen + addBytes > maxUnpackedBytes)
+                if ((long)outLen + addBytes > limit)
                     return new VfeError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 int nextLen = outLen + (int)addBytes;
                 EnsureCapacity(ref output, nextLen);
@@ -100,13 +110,13 @@ public static class CapnpPackedStream
             {
                 if (i + 8 >= packed.Length)
                     return new VfeError.CapnpFormat("Truncated Cap'n Proto verbatim word or count.");
-                if ((long)outLen + 8 > maxUnpackedBytes)
+                if ((long)outLen + 8 > limit)
                     return new VfeError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 int extraWords = packed[i + 8];
                 long totalCopy = 8L + (long)extraWords * 8;
                 if (i + 9L + (long)extraWords * 8 > packed.Length)
                     return new VfeError.CapnpFormat("Truncated Cap'n Proto verbatim run payload.");
-                if ((long)outLen + totalCopy > maxUnpackedBytes)
+                if ((long)outLen + totalCopy > limit)
                     return new VfeError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 EnsureCapacity(ref output, outLen + (int)totalCopy);
                 packed.Slice(i, 8).CopyTo(output.AsSpan(outLen, 8));
@@ -122,7 +132,7 @@ public static class CapnpPackedStream
             }
             else
             {
-                if ((long)outLen + 8 > maxUnpackedBytes)
+                if ((long)outLen + 8 > limit)
                     return new VfeError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 EnsureCapacity(ref output, outLen + 8);
                 var dst = output.AsSpan(outLen, 8);
@@ -148,7 +158,7 @@ public static class CapnpPackedStream
         return result;
     }
 
-    public static byte[] Unpack(ReadOnlySpan<byte> packed, int maxUnpackedBytes = DefaultMaxUnpackedBytes) =>
+    public static byte[] Unpack(ReadOnlySpan<byte> packed, long? maxUnpackedBytes = null) =>
         TryUnpack(packed, maxUnpackedBytes).OrThrow(static err => err is VfeError.InvalidOption opt
             ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
             : new InvalidDataException(err.Message));
@@ -228,81 +238,68 @@ public static class CapnpPackedStream
     public static byte[] Pack(ReadOnlySpan<byte> unpacked) =>
         TryPack(unpacked).OrThrow(static err => new ArgumentException(err.Message, nameof(unpacked)));
 
-    /// <summary>Measures first, so the result is the only buffer: a large graph packs to many megabytes.</summary>
-    internal static byte[] PackSingleSegmentWords(ReadOnlySpan<ulong> words)
+    /// <summary>
+    /// Packs a single-segment message into a stream, piece by piece. <paramref name="pages"/> hold the segment's words,
+    /// all of them full except the last.
+    /// </summary>
+    internal static void PackSegment(List<ulong[]> pages, int pageBits, int wordCount, Stream output)
     {
-        byte[] packed = GC.AllocateUninitializedArray<byte>(PackWords(words, [], write: false));
-        PackWords(words, packed, write: true);
-        return packed;
-    }
-
-    /// <summary>Packs into <paramref name="output"/>, or only counts the bytes. Returns the packed length.</summary>
-    private static int PackWords(ReadOnlySpan<ulong> words, Span<byte> output, bool write)
-    {
-        int totalWords = 1 + words.Length;
-        ulong headerWord = (ulong)(uint)words.Length << 32;
-
-        int outLen = 0;
-        int w = 0;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static ulong GetWord(ulong hdr, ReadOnlySpan<ulong> ws, int idx) => idx == 0 ? hdr : ws[idx - 1];
-
-        Span<byte> scratch = stackalloc byte[8];
-        while (w < totalWords)
+        const int MaxRecord = 10 + 255 * 8;
+        byte[] buffer = GC.AllocateUninitializedArray<byte>(1 << 16);
+        int used = 0;
+        int pageMask = (1 << pageBits) - 1;
+        // Word 0 is the segment table: one segment, and its length.
+        ulong header = (ulong)(uint)wordCount << 32;
+        long total = 1L + wordCount;
+        ulong[] page = [];
+        int pageIndex = -1;
+        ulong Word(long at)
         {
-            ulong cur = GetWord(headerWord, words, w);
-            byte tag = ComputeTagWord(cur);
-            if (write) output[outLen] = tag;
-            outLen = checked(outLen + 1);
+            if (at == 0) return header;
+            int word = (int)(at - 1);
+            if (word >> pageBits != pageIndex) page = pages[pageIndex = word >> pageBits];
+            return page[word & pageMask];
+        }
 
+        Span<byte> bytes = stackalloc byte[8];
+        for (long w = 0; w < total;)
+        {
+            if (used + MaxRecord > buffer.Length)
+            {
+                output.Write(buffer, 0, used);
+                used = 0;
+            }
+            ulong cur = Word(w++);
+            byte tag = ComputeTagWord(cur);
+            buffer[used++] = tag;
             if (tag == 0x00)
             {
                 int run = 0;
-                w++;
-                while (w < totalWords && run < 255 && GetWord(headerWord, words, w) == 0UL)
-                {
-                    run++;
-                    w++;
-                }
-                if (write) output[outLen] = (byte)run;
-                outLen++;
+                while (w < total && run < 255 && Word(w) == 0UL) { run++; w++; }
+                buffer[used++] = (byte)run;
             }
             else if (tag == 0xFF)
             {
-                if (write) BinaryPrimitives.WriteUInt64LittleEndian(output.Slice(outLen, 8), cur);
-                outLen += 8;
-                w++;
-                int start = w;
+                BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(used, 8), cur);
+                used += 8;
+                int count = used++;
                 int run = 0;
-                while (w < totalWords && run < 255 && BitOperations.PopCount(ComputeTagWord(GetWord(headerWord, words, w))) >= 6)
+                while (w < total && run < 255 && Word(w) is var next && BitOperations.PopCount(ComputeTagWord(next)) >= 6)
                 {
+                    BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(used, 8), next);
+                    used += 8;
                     run++;
                     w++;
                 }
-                if (write) output[outLen] = (byte)run;
-                outLen++;
-                if (write && BitConverter.IsLittleEndian)
-                    MemoryMarshal.AsBytes(words.Slice(start - 1, run)).CopyTo(output[outLen..]);
-                else if (write)
-                    for (int k = 0; k < run; k++)
-                        BinaryPrimitives.WriteUInt64LittleEndian(output.Slice(outLen + (k << 3), 8), words[start - 1 + k]);
-                outLen = checked(outLen + (run << 3));
+                buffer[count] = (byte)run;
             }
             else
             {
-                if (write)
-                {
-                    BinaryPrimitives.WriteUInt64LittleEndian(scratch, cur);
-                    int at = outLen;
-                    for (uint m = tag; m != 0; m &= m - 1) output[at++] = scratch[BitOperations.TrailingZeroCount(m)];
-                }
-                outLen += BitOperations.PopCount(tag);
-                w++;
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes, cur);
+                for (uint m = tag; m != 0; m &= m - 1) buffer[used++] = bytes[BitOperations.TrailingZeroCount(m)];
             }
         }
-
-        return outLen;
+        output.Write(buffer, 0, used);
     }
 }
 
@@ -311,6 +308,7 @@ public static class CapnpPackedStream
 /// </summary>
 public sealed class CapnpMessageReader
 {
+    /// <summary>Words that may be read from any message. A larger message may be read twice over.</summary>
     public const long DefaultTraversalLimitWords = 64L * 1024 * 1024;
     public const int DefaultNestingLimit = 128;
 
@@ -332,14 +330,14 @@ public sealed class CapnpMessageReader
     /// <summary>
     /// Unpacks and parses a Cap'n Proto packed stream without throwing exceptions on invalid input.
     /// </summary>
-    public static Result<CapnpMessageReader, VfeError> TryFromPacked(ReadOnlySpan<byte> packed, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
+    public static Result<CapnpMessageReader, VfeError> TryFromPacked(ReadOnlySpan<byte> packed, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = DefaultNestingLimit) =>
         CapnpPackedStream.TryUnpack(packed, maxUnpackedBytes)
             .Bind((traversalLimitWords, nestingLimit), static (unpacked, state) =>
                 TryFromUnpacked(unpacked, state.traversalLimitWords, state.nestingLimit));
 
-    public static CapnpMessageReader FromPacked(ReadOnlySpan<byte> packed, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
+    public static CapnpMessageReader FromPacked(ReadOnlySpan<byte> packed, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = DefaultNestingLimit) =>
         TryFromPacked(packed, maxUnpackedBytes, traversalLimitWords, nestingLimit).OrThrow(static err => err is VfeError.InvalidOption opt
             ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
             : new InvalidDataException(err.Message));
@@ -347,11 +345,12 @@ public sealed class CapnpMessageReader
     /// <summary>
     /// Parses an unpacked Cap'n Proto message buffer without throwing exceptions on malformed segment tables.
     /// </summary>
-    public static Result<CapnpMessageReader, VfeError> TryFromUnpacked(byte[] unpacked, long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit)
+    public static Result<CapnpMessageReader, VfeError> TryFromUnpacked(byte[] unpacked, long? traversalLimitWords = null, int nestingLimit = DefaultNestingLimit)
     {
         ArgumentNullException.ThrowIfNull(unpacked);
-        if (traversalLimitWords <= 0)
-            return new VfeError.InvalidOption(nameof(traversalLimitWords), traversalLimitWords.ToString(), "traversalLimitWords must be positive.");
+        long traversalLimit = traversalLimitWords ?? Math.Max(DefaultTraversalLimitWords, unpacked.LongLength / 8 * 2);
+        if (traversalLimit <= 0)
+            return new VfeError.InvalidOption(nameof(traversalLimitWords), traversalLimit.ToString(), "traversalLimitWords must be positive.");
         if (nestingLimit is <= 0 or > 1024)
             return new VfeError.InvalidOption(nameof(nestingLimit), nestingLimit.ToString(), "nestingLimit must be in [1, 1024].");
         if (unpacked.Length < 8 || (unpacked.Length & 7) != 0)
@@ -384,10 +383,10 @@ public sealed class CapnpMessageReader
         if (segmentCount == 0 || wordLengths[0] < 1)
             return new VfeError.CapnpFormat("Cap'n Proto root segment is empty.");
 
-        return new CapnpMessageReader(unpacked, offsets, wordLengths, traversalLimitWords, nestingLimit);
+        return new CapnpMessageReader(unpacked, offsets, wordLengths, traversalLimit, nestingLimit);
     }
 
-    public static CapnpMessageReader FromUnpacked(byte[] unpacked, long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
+    public static CapnpMessageReader FromUnpacked(byte[] unpacked, long? traversalLimitWords = null, int nestingLimit = DefaultNestingLimit) =>
         TryFromUnpacked(unpacked, traversalLimitWords, nestingLimit).OrThrow(static err => err is VfeError.InvalidOption opt
             ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
             : new InvalidDataException(err.Message));
@@ -512,7 +511,8 @@ public sealed class CapnpMessageReader
             long firstElementWord = targetWord + 1;
             if (firstElementWord < 0 || firstElementWord + wordsRequired > segmentWordLengths[seg])
                 throw new InvalidDataException("Cap'n Proto composite list exceeds segment bounds.");
-            AccountWords(1 + wordsRequired);
+            // Elements without words cost nothing to store, so they are charged by number.
+            AccountWords(1 + Math.Max(wordsRequired, count));
             return new CapnpList(this, seg, (int)firstElementWord, elementSize, count, dataWords, pointerCount, depth + 1);
         }
 
@@ -528,7 +528,7 @@ public sealed class CapnpMessageReader
         };
         if (targetWord < 0 || targetWord + listWords > segmentWordLengths[seg])
             throw new InvalidDataException("Cap'n Proto list exceeds segment bounds.");
-        AccountWords(listWords);
+        AccountWords(elementSize == 0 ? elementCount : listWords);
         return new CapnpList(this, seg, (int)targetWord, elementSize, elementCount, 0, 0, depth + 1);
     }
 }
@@ -672,34 +672,31 @@ public readonly struct CapnpList
 
 /// <summary>
 /// Pure .NET 11 single-segment Cap'n Proto binary message writer for serializing UHDM databases.
-/// Uses CollectionsMarshal.SetCount + MemoryMarshal for zero-intermediate-copy packing.
+/// The words live in pages, so a large message never has to be copied to a larger buffer.
 /// </summary>
 public sealed class CapnpMessageWriter
 {
-    private readonly List<ulong> words;
+    private const int PageBits = 13; // 64 KB, which stays out of the large object heap
+    private const int PageWords = 1 << PageBits;
+    private readonly List<ulong[]> pages = [];
+    private int wordCount;
 
-    public CapnpMessageWriter(int initialWordCapacity = 4096)
-    {
-        words = [with(capacity: Math.Max(initialWordCapacity, 16)), 0UL];
-    }
+    public CapnpMessageWriter() => AllocZeroWords(1);
 
-    /// <summary>Makes room for this many more words, so that writing them does not resize the buffer.</summary>
-    public void Reserve(long more)
-    {
-        long needed = Math.Min(words.Count + more, Array.MaxLength);
-        if (needed > words.Capacity) words.Capacity = (int)needed;
-    }
-
-    /// <summary>Words that <see cref="WriteText"/> uses for this text, with its terminating zero.</summary>
-    public static int TextWords(ReadOnlySpan<char> text) => (checked(Encoding.UTF8.GetByteCount(text) + 1) + 7) >> 3;
+    /// <summary>Words written so far.</summary>
+    public int WordCount => wordCount;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref ulong At(int word) => ref pages[word >> PageBits][word & (PageWords - 1)];
+
     private int AllocZeroWords(int count)
     {
-        int start = words.Count;
-        int next = checked(start + count);
-        CollectionsMarshal.SetCount(words, next);
-        CollectionsMarshal.AsSpan(words).Slice(start, count).Clear();
+        int start = wordCount;
+        // Pointers reach 2^29 words, so a longer segment could not be read back.
+        if (start + (long)count > 1L << 29)
+            throw new InvalidOperationException("The design is too large for one UHDM file (more than 4 GB unpacked).");
+        wordCount = start + count;
+        while ((long)pages.Count << PageBits < wordCount) pages.Add(new ulong[PageWords]);
         return start;
     }
 
@@ -712,28 +709,27 @@ public sealed class CapnpMessageWriter
 
     public int AllocateCompositeStructList(int pointerWordIndex, int count, int dataWords, int pointerCount)
     {
-        if (count == 0) { words[pointerWordIndex] = 0UL; return -1; }
+        if (count == 0) { At(pointerWordIndex) = 0UL; return -1; }
         int totalElementWords = checked(count * (dataWords + pointerCount));
         int tagWordIndex = AllocZeroWords(1 + totalElementWords);
         ulong tag = ((ulong)(uint)count << 2) | ((ulong)(ushort)dataWords << 32) | ((ulong)(ushort)pointerCount << 48);
-        words[tagWordIndex] = tag;
+        At(tagWordIndex) = tag;
         WriteListPointer(pointerWordIndex, tagWordIndex, 7, totalElementWords);
         return tagWordIndex + 1;
     }
 
     public int AllocateUInt64List(int pointerWordIndex, ReadOnlySpan<ulong> values)
     {
-        if (values.Length == 0) { words[pointerWordIndex] = 0UL; return -1; }
-        int startWord = words.Count;
-        CollectionsMarshal.SetCount(words, checked(startWord + values.Length));
-        values.CopyTo(CollectionsMarshal.AsSpan(words).Slice(startWord, values.Length));
+        if (values.Length == 0) { At(pointerWordIndex) = 0UL; return -1; }
+        int startWord = AllocZeroWords(values.Length);
+        for (int i = 0; i < values.Length; i++) At(startWord + i) = values[i];
         WriteListPointer(pointerWordIndex, startWord, 5, values.Length);
         return startWord;
     }
 
     public int AllocatePointerList(int pointerWordIndex, int count)
     {
-        if (count == 0) { words[pointerWordIndex] = 0UL; return -1; }
+        if (count == 0) { At(pointerWordIndex) = 0UL; return -1; }
         int startWord = AllocZeroWords(count);
         WriteListPointer(pointerWordIndex, startWord, 6, count);
         return startWord;
@@ -745,28 +741,20 @@ public sealed class CapnpMessageWriter
         int byteCount = checked(utf8Len + 1);
         int wordCount = (byteCount + 7) >> 3;
         int startWord = AllocZeroWords(wordCount);
-        if (utf8Len > 0)
+        byte[]? rented = utf8Len <= 256 ? null : new byte[utf8Len];
+        Span<byte> utf8 = rented ?? stackalloc byte[utf8Len];
+        Encoding.UTF8.GetBytes(text, utf8);
+        Span<byte> last = stackalloc byte[8];
+        for (int w = 0; w < wordCount; w++)
         {
-            if (BitConverter.IsLittleEndian)
+            var part = utf8[Math.Min(w << 3, utf8Len)..];
+            if (part.Length < 8)
             {
-                var dstBytes = MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(words).Slice(startWord, wordCount));
-                Encoding.UTF8.GetBytes(text, dstBytes);
+                last.Clear();
+                part.CopyTo(last);
+                part = last;
             }
-            else
-            {
-                byte[] utf8 = utf8Len <= 256 ? [] : new byte[utf8Len];
-                Span<byte> buf = utf8Len <= 256 ? stackalloc byte[utf8Len] : utf8;
-                Encoding.UTF8.GetBytes(text, buf);
-                Span<byte> wbuf = stackalloc byte[8];
-                for (int w = 0; w < wordCount; w++)
-                {
-                    wbuf.Clear();
-                    int srcOffset = w << 3;
-                    int copy = Math.Clamp(utf8Len - srcOffset, 0, 8);
-                    if (copy > 0) buf.Slice(srcOffset, copy).CopyTo(wbuf);
-                    words[startWord + w] = BinaryPrimitives.ReadUInt64LittleEndian(wbuf);
-                }
-            }
+            At(startWord + w) = BinaryPrimitives.ReadUInt64LittleEndian(part);
         }
         WriteListPointer(pointerWordIndex, startWord, 2, byteCount);
     }
@@ -776,7 +764,7 @@ public sealed class CapnpMessageWriter
     {
         if (!value) return;
         int wordIdx = structDataWordStart + (bitOffset >> 6);
-        words[wordIdx] |= 1UL << (bitOffset & 63);
+        At(wordIdx) |= 1UL << (bitOffset & 63);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -784,7 +772,7 @@ public sealed class CapnpMessageWriter
     {
         int wordIdx = structDataWordStart + (byteOffset >> 3);
         int shift = (byteOffset & 7) << 3;
-        words[wordIdx] = (words[wordIdx] & ~(0xFFFFUL << shift)) | ((ulong)value << shift);
+        At(wordIdx) = (At(wordIdx) & ~(0xFFFFUL << shift)) | ((ulong)value << shift);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -792,12 +780,12 @@ public sealed class CapnpMessageWriter
     {
         int wordIdx = structDataWordStart + (byteOffset >> 3);
         int shift = (byteOffset & 7) << 3;
-        words[wordIdx] = (words[wordIdx] & ~(0xFFFFFFFFUL << shift)) | ((ulong)value << shift);
+        At(wordIdx) = (At(wordIdx) & ~(0xFFFFFFFFUL << shift)) | ((ulong)value << shift);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetUInt64(int structDataWordStart, int byteOffset, ulong value) =>
-        words[structDataWordStart + (byteOffset >> 3)] = value;
+        At(structDataWordStart + (byteOffset >> 3)) = value;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetInt64(int structDataWordStart, int byteOffset, long value) =>
@@ -809,7 +797,7 @@ public sealed class CapnpMessageWriter
         if (offset < -(1L << 29) || offset >= (1L << 29))
             throw new InvalidOperationException("Cap'n Proto struct pointer offset exceeds 30-bit signed range.");
         ulong low = unchecked((uint)(int)offset << 2);
-        words[pointerWordIndex] = low | ((ulong)(ushort)dataWords << 32) | ((ulong)(ushort)pointerCount << 48);
+        At(pointerWordIndex) = low | ((ulong)(ushort)dataWords << 32) | ((ulong)(ushort)pointerCount << 48);
     }
 
     private void WriteListPointer(int pointerWordIndex, int targetWord, int elementSize, int elementCount)
@@ -820,27 +808,26 @@ public sealed class CapnpMessageWriter
         if ((uint)elementCount >= (1u << 29))
             throw new InvalidOperationException("Cap'n Proto list element count exceeds 29-bit limit.");
         ulong low = 1UL | unchecked((uint)(int)offset << 2);
-        words[pointerWordIndex] = low | ((ulong)(uint)elementSize << 32) | ((ulong)(uint)elementCount << 35);
+        At(pointerWordIndex) = low | ((ulong)(uint)elementSize << 32) | ((ulong)(uint)elementCount << 35);
     }
 
     public byte[] ToUnpackedBytes()
     {
-        byte[] result = GC.AllocateUninitializedArray<byte>((1 + words.Count) * 8);
+        byte[] result = GC.AllocateUninitializedArray<byte>(checked((1 + wordCount) * 8));
         BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0, 4), 0U);
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4, 4), (uint)words.Count);
-        var span = CollectionsMarshal.AsSpan(words);
-        if (BitConverter.IsLittleEndian)
-        {
-            MemoryMarshal.AsBytes(span).CopyTo(result.AsSpan(8));
-        }
-        else
-        {
-            for (int i = 0; i < span.Length; i++)
-                BinaryPrimitives.WriteUInt64LittleEndian(result.AsSpan((1 + i) * 8, 8), span[i]);
-        }
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4, 4), (uint)wordCount);
+        for (int i = 0; i < wordCount; i++)
+            BinaryPrimitives.WriteUInt64LittleEndian(result.AsSpan((1 + i) * 8, 8), At(i));
         return result;
     }
 
-    public byte[] ToPackedBytes() =>
-        CapnpPackedStream.PackSingleSegmentWords(CollectionsMarshal.AsSpan(words));
+    public byte[] ToPackedBytes()
+    {
+        using var output = new MemoryStream();
+        WritePacked(output);
+        return output.ToArray();
+    }
+
+    /// <summary>Writes the packed message without holding a packed copy in memory.</summary>
+    public void WritePacked(Stream output) => CapnpPackedStream.PackSegment(pages, PageBits, wordCount, output);
 }
