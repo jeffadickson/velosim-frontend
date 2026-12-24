@@ -28,6 +28,11 @@ public sealed record ElaborationOptions
     /// <summary>Optional compatibility formatter. Exceeding the limit always fails elaboration.</summary>
     public Func<ReductionLimitDiagnostic,string>? FormatReductionLimit { get; init; }
     public string TopModule { get; init; } = string.Empty;
+    /// <summary>
+    /// Also declare parameters that the design uses only as folded constants (text, arrays) and packages that nothing uses,
+    /// for a reader that lets VPI applications look them up.
+    /// </summary>
+    public bool DeclareAllParameters { get; init; }
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
@@ -1624,6 +1629,7 @@ public sealed partial class UhdmElaborator
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             CheckProceduralAssigns();
+            DeclareAllPackages(design);
             PublishClasses(design);
             if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
                 string.IsNullOrEmpty(options.TopModule) &&

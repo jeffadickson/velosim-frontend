@@ -13,6 +13,8 @@ public sealed class PreprocessorOptions
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
     public KeywordVersion? InitialKeywordVersion { get; init; }
     public LexerOptions LexerOptions { get; init; } = new();
+    /// <summary>Receives Verilator's public comments and `systemc_* blocks. Null leaves those directives unknown.</summary>
+    public VerilatorMetacomments? Metacomments { get; init; }
 }
 
 public sealed record FormalMacroArg(string Name, IReadOnlyList<Token>? DefaultTokens);
@@ -22,7 +24,8 @@ public sealed record MacroDefinition(
     IReadOnlyList<FormalMacroArg>? FormalArgs,
     IReadOnlyList<Token> Body,
     SourceLocation Location,
-    bool IsIntrinsic = false);
+    bool IsIntrinsic = false,
+    IReadOnlyList<string>? TrailingComments = null);
 
 /// <summary>SystemVerilog preprocessor yielding lossless tokens with directive trivia.</summary>
 public sealed class Preprocessor
@@ -35,8 +38,9 @@ public sealed class Preprocessor
         public SourceLocation Location { get; } = location;
     }
 
-    private sealed class ExpansionFrame(string macroName, IReadOnlyList<Token> tokens)
+    private sealed class ExpansionFrame(string macroName, IReadOnlyList<Token> tokens, IReadOnlyList<string>? trailingComments = null)
     {
+        public IReadOnlyList<string>? TrailingComments { get; } = trailingComments;
         public string MacroName { get; } = macroName;
         public IReadOnlyList<Token> Tokens { get; } = tokens;
         public int Index { get; set; }
@@ -48,6 +52,7 @@ public sealed class Preprocessor
     private readonly Dictionary<string, MacroDefinition> _macros = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _activeMacros = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, IReadOnlyList<Token>> _macroArgs = [with(StringComparer.Ordinal)];
+    private readonly VerilatorMetacomments.Scanner? _metacomments;
     private readonly Stack<Lexer> _lexerStack = [];
     private readonly Stack<ExpansionFrame> _expansionStack = [];
     private readonly Stack<BranchEntry> _branchStack = [];
@@ -74,6 +79,8 @@ public sealed class Preprocessor
         _sourceManager = sourceManager;
         _diagnostics = diagnostics;
         _options = options ?? new PreprocessorOptions();
+        if (_options.Metacomments is { } sink)
+            _metacomments = new VerilatorMetacomments.Scanner(sink, sourceManager);
         _keywordVersionStack.Push(_options.InitialKeywordVersion ?? LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion));
 
         RegisterIntrinsics();
@@ -147,6 +154,7 @@ public sealed class Preprocessor
             if (_scratchTokens.Count > 0)
             {
                 var scratch = _scratchTokens.Pop();
+                _metacomments?.Token(scratch);
                 if (scratch.Kind == TokenKind.Directive)
                 {
                     HandleDirective(scratch);
@@ -156,6 +164,7 @@ public sealed class Preprocessor
             }
             if (NextFromExpansion() is Token expTok)
             {
+                _metacomments?.Token(expTok);
                 if (expTok.Kind == TokenKind.Directive)
                 {
                     HandleDirective(expTok);
@@ -165,6 +174,7 @@ public sealed class Preprocessor
             }
 
             var raw = NextRawToken();
+            _metacomments?.Token(raw);
             switch (raw.Kind)
             {
                 case TokenKind.EndOfFile:
@@ -204,6 +214,10 @@ public sealed class Preprocessor
             if (!string.IsNullOrEmpty(frame.MacroName))
                 _activeMacros.Remove(frame.MacroName);
             _expansionStack.Pop();
+            if (frame.TrailingComments is { } comments)
+            {
+                foreach (var c in comments) _metacomments?.Comment(c);
+            }
         }
         return null;
     }
@@ -559,7 +573,16 @@ public sealed class Preprocessor
             body.Add(tok);
         }
 
-        _macros[macroName] = new MacroDefinition(macroName, formalDefs, bodyForDef, nameTok.Location);
+        // The comments after a body's last token are lexed as trivia of whatever follows the definition.
+        IReadOnlyList<string>? trailing = null;
+        if (_metacomments is not null && _scratchTokens.Count == 0 && PeekExpansionToken() is null
+            && _lexerStack.TryPeek(out var lexer))
+        {
+            trailing = lexer.PeekCommentsOnLine();
+            _metacomments.SkipComments(trailing.Count);
+        }
+        _macros[macroName] = new MacroDefinition(macroName, formalDefs, bodyForDef, nameTok.Location,
+            TrailingComments: trailing is { Count: > 0 } ? trailing : null);
         PushDirectiveTrivia(new DefineDirectiveSyntax(directive, nameTok, formalSyntax, new TokenList(body)));
     }
 
@@ -893,12 +916,19 @@ public sealed class Preprocessor
         if (ParseTsValue(unitTok) is TimeScaleValue u && ParseTsValue(precTok) is TimeScaleValue p)
             DefaultTimeScale = new TimeScale(u, p);
 
-        PushDirectiveTrivia(new TimeScaleDirectiveSyntax(directive, unitTok, slash, precTok));
+        // The two-argument form, because a macro used above may leave its spent expansion on the stack.
+        PushDirectiveTrivia(new TimeScaleDirectiveSyntax(directive, unitTok, slash, precTok), directive);
     }
 
     private Token ParseTimeScaleToken(SourceLocation fallback)
     {
         var tok = NextRawOnSameLine();
+        // IEEE 1800-2023 22.5.1: a text macro may stand for any part of another directive.
+        while (tok is { Kind: TokenKind.Directive, DirectiveKind: SyntaxKind.MacroUsage })
+        {
+            HandleMacroUsage(tok);
+            tok = NextFromExpansion() ?? NextRawOnSameLine();
+        }
         if (tok is null) return Token.Missing(TokenKind.TimeLiteral, fallback);
         if (tok.Kind == TokenKind.TimeLiteral) return tok;
         if (tok.Kind == TokenKind.IntegerLiteral && NextRawOnSameLine() is Token next)
@@ -1022,6 +1052,7 @@ public sealed class Preprocessor
 
         if (!_macros.TryGetValue(name, out var def))
         {
+            if (HandleSystemCBlock(name)) return;
             _diagnostics.Add(DiagCode.UnknownDirective, loc).AddArg(name);
             PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
             return;
@@ -1174,11 +1205,30 @@ public sealed class Preprocessor
         {
             _activeMacros.Remove(name);
         }
-        if (expanded.Count > 0)
+        if (expanded.Count > 0 || def.TrailingComments is not null)
         {
             _activeMacros.Add(name);
-            _expansionStack.Push(new ExpansionFrame(name, expanded));
+            _expansionStack.Push(new ExpansionFrame(name, expanded, def.TrailingComments));
         }
+    }
+
+    /// <summary>
+    /// Keeps the C++ between a `systemc_* directive and the `verilog that ends it. The block is
+    /// opaque, so nothing in it is lexed or expanded.
+    /// </summary>
+    private bool HandleSystemCBlock(string name)
+    {
+        if (_options.Metacomments is not { } sink || _scratchTokens.Count > 0 || PeekExpansionToken() is not null
+            || !_lexerStack.TryPeek(out var lexer))
+            return false;
+        if (name == "verilog") return true;
+        if (name is not ("systemc_header" or "systemc_header_post" or "systemc_interface" or "systemc_implementation"
+            or "systemc_imp_header" or "systemc_ctor" or "systemc_dtor"))
+            return false;
+        string text = lexer.LexRawUntilDirective("verilog");
+        sink.Add(name["systemc_".Length..], text);
+        _pendingTrivia.Add(Trivia.FromText(TriviaKind.DisabledText, "`" + name + text));
+        return true;
     }
 
     private Token NextTokenForMacroCall()

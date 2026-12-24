@@ -60,6 +60,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> langExtMap = new(StringComparer.Ordinal);
     string? cstJsonOut = null;
     string? uhdmOut = null;
+    string? metacommentsOut = null;
     string topModule = string.Empty;
     bool uhdmDump = false;
     bool protectIds = false;
@@ -260,6 +261,11 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case var s when s.StartsWith("-libmap=", StringComparison.Ordinal):
                 libMapFiles.Add(s["-libmap=".Length..]);
                 break;
+            case "--metacomments":
+                if (++i >= args.Length)
+                    return new VfeError.InvalidOption("--metacomments", "", "--metacomments requires an argument");
+                metacommentsOut = args[i];
+                break;
             case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
                 uhdmOut = s["--uhdm=".Length..];
                 break;
@@ -305,6 +311,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             LexerOptions = baseOpts.Preprocessor.LexerOptions,
             Predefines = predefines,
             Undefines = undefines,
+            Metacomments = metacommentsOut is null ? null : new VerilatorMetacomments(),
         },
         Parser = baseOpts.Parser,
     };
@@ -315,7 +322,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit);
+        replicationLimit, metacommentsOut);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -446,7 +453,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
     UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
-        && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
+        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
             cli.ParseOptions.ExtensionLanguages)
@@ -477,6 +484,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
         var elabRes = UhdmElaborator.ElaborateResult(trees, new ElaborationOptions
         {
             TopModule = cli.TopModule,
+            DeclareAllParameters = cli.MetacommentsOut is not null,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
@@ -510,6 +518,15 @@ static Result<VfeError> RunCompile(CliOptions cli)
 
         if (depHashTask is not null && !hadParseErrors)
             UhdmBuildCache.SaveManifest(cli.UhdmOut!, cacheKey!, depHashTask);
+    }
+
+    // Library files are parsed during elaboration, so their marks are only complete here.
+    if (cli.MetacommentsOut is not null)
+    {
+        var markRes = Result.Try(
+            () => File.WriteAllText(cli.MetacommentsOut, cli.ParseOptions.Preprocessor.Metacomments!.Serialize()),
+            ex => (VfeError)new VfeError.IoWrite(cli.MetacommentsOut, ex.Message, ex.GetType().Name));
+        if (markRes.IsError) return markRes;
     }
 
     return hadParseErrors
@@ -697,6 +714,7 @@ static void PrintUsage()
           --cst-json <path>        Write CST JSON to <path> ('-' for stdout)
           --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
           --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>
+          --metacomments <path>    Write Verilator public/forceable comments and `systemc_* blocks to <path>
           --top, --top-module <m>  Top module name for UHDM elaboration
           -G, --param <NAME>=<VAL> Override top-module integer parameter
           --single-unit            Compile all input files as a single compilation unit
@@ -740,4 +758,5 @@ internal sealed record CliOptions(
     List<string>? LibraryFiles = null,
     Dictionary<string, string>? FileLibraries = null,
     List<string>? LibMapFiles = null,
-    int? ReplicationLimit = null);
+    int? ReplicationLimit = null,
+    string? MetacommentsOut = null);
