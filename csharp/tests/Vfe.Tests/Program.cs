@@ -5103,10 +5103,11 @@ RunTest("class_vector_formal_is_the_associative_index", () =>
         var pKey=pCls.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec");
         AssertTrue(ReferenceEquals(pKey,pCls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),supported+" key detached");
     }
-    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0][1:0]","chandle"})
+    // A chandle is a type argument like any other, but not yet an associative index.
+    foreach(var (invalid,code) in new[]{("bit [missing:0]","VFE_UNSUPPORTED_CLASS_ARGUMENT"),("logic [3:0][1:0][1:0]","VFE_UNSUPPORTED_CLASS_ARGUMENT"),("chandle","VFE_UNSUPPORTED_ARRAY_SHAPE")})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("logic [64:0]",invalid))],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),invalid);
+        AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains(code),invalid);
     }
 });
 
@@ -7708,12 +7709,15 @@ RunTest("type_parameterized_base_preserves_specialization", () =>
     AssertTrue(ReferenceEquals(types["p::Item"],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
         .GetFieldRef("Class_defn")),"wrong actual handle");
     AssertEq(parent.GetFieldList("Parameters").Single().Name,"T");
-    var suRes=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Base #(Item)","Base #(shortint unsigned)",StringComparison.Ordinal))],new ElaborationOptions {TopModule="t"});
-    AssertTrue(suRes.TryGetValue(out var suDb,out var suErr),suErr?.Message ?? "shortint unsigned base");
-    var suTypes=UhdmDatabase.Load(suDb!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
-    var suParent=suTypes["p::A"].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
-    AssertEq(suParent.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.ShortIntTypespec);
-    foreach (var invalid in new[]{"Missing","4","chandle",".BAD(Item)","Item,int"})
+    foreach (var (actual,kind) in new[]{("shortint unsigned",UhdmObjectType.ShortIntTypespec),("chandle",UhdmObjectType.ChandleTypespec)})
+    {
+        var suRes=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Base #(Item)","Base #("+actual+")",StringComparison.Ordinal))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(suRes.TryGetValue(out var suDb,out var suErr),suErr?.Message ?? actual+" base");
+        var suTypes=UhdmDatabase.Load(suDb!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+        var suParent=suTypes["p::A"].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+        AssertEq(suParent.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,kind);
+    }
+    foreach (var invalid in new[]{"Missing","4",".BAD(Item)","Item,int"})
     {
         var tree=SyntaxTree.FromText(source.Replace("Base #(Item)","Base #("+invalid+")",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
@@ -17684,6 +17688,62 @@ RunTest("nested_array_queries_describe_the_selected_dimension", () =>
     AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int d[$][$]; int x; initial x = $size(d, 2); endmodule", "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any(), "a row length needs a row");
 });
 
+RunTest("class_constants_of_any_type_have_values", () =>
+{
+    var rt = ElabOk("""
+        package p;
+          typedef enum {LOW, HIGH} level_e;
+          class c; localparam string TAG = {"a", "b"}; localparam level_e L = HIGH; localparam int unsigned N = '1; typedef bit [3:0] w_t; localparam w_t W = 5; endclass
+          class d extends c; localparam string M = {"x", TAG, c::TAG}; localparam p::level_e K = p::HIGH; endclass
+          class g #(string S = "z"); string s = S; endclass
+        endpackage
+        module t; import p::*; localparam string Q = {c::TAG, "q"}; g #(c::TAG) o; string s; int n;
+          initial begin
+            s = d::M;
+            s = d::TAG;
+            s = Q;
+            n = c::N;
+            n = c::W + d::K;
+          end
+        endmodule
+        """, "constants.sv");
+    string Assigned(int line)
+    {
+        var value = rt.GetFactory(UhdmObjectType.Assignment).Single(a => a.LineNo == line).GetFieldRef("Rhs")!;
+        return (value.GetFieldRef("Actual_group") ?? value).GetFieldString("VpiValue");
+    }
+    AssertEq(string.Join(' ', Assigned(9), Assigned(10), Assigned(11)), "STRING:xabab STRING:ab STRING:abq");
+});
+
+RunTest("methods_return_arrays_of_any_element", () =>
+{
+    var rt = ElabOk("""
+        package p;
+          typedef enum {A, B} e_t; typedef struct {int x; string s;} r_t;
+          class c #(type T = int); typedef T list_t[$]; T kept; function list_t get(bit one); if (one) return '{kept}; return '{}; endfunction
+            function list_t pick(bit one); return one ? '{kept} : '{}; endfunction endclass
+        endpackage
+        module t; import p::*; c #(chandle) a; c #(e_t) b; c #(real) d; c #(r_t) e; c #(string) f; initial begin a = new; b = new; d = new; e = new; f = new; end endmodule
+        """, "results.sv");
+    var getters = rt.GetFactory(UhdmObjectType.Function).Where(f => f.Name is "get" or "pick").ToArray();
+    AssertTrue(getters.Length >= 10 && getters.All(f => UnwrapTs(f.GetFieldRef("Return")!.GetFieldRef("Typespec")) is { ObjectType: UhdmObjectType.ArrayTypespec }), "each result is a queue");
+    foreach (var result in rt.GetFactory(UhdmObjectType.ReturnStmt).Select(r => r.GetFieldRef("VpiCondition")!))
+    {
+        var values = result.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp ? result.GetFieldList("Operands").Skip(1) : [result];
+        AssertTrue(values.All(v => v.ObjectType == UhdmObjectType.Operation && v.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp), "a pattern stays a list of elements");
+    }
+    static UhdmNode? UnwrapTs(UhdmNode? node) => node is { ObjectType: UhdmObjectType.RefTypespec } ? node.GetFieldRef("Actual_typespec") : node;
+});
+
+RunTest("process_handles_are_map_keys", () =>
+{
+    ElabOk("""
+        module t; class c; bit running[process]; string names[process];
+          task go(); process p = process::self(); running[p] = 1; names[p] = "me"; if (running.exists(p)) running.delete(p); endtask endclass
+          c o; initial begin o = new; o.go(); end endmodule
+        """, "processes.sv");
+});
+
 RunTest("illegal_library_calls_stay_refused", () =>
 {
     static bool Refused(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any();
@@ -17691,6 +17751,10 @@ RunTest("illegal_library_calls_stay_refused", () =>
     AssertTrue(Refused("module t; int d[]; assign d[0] = 1; endmodule"), "continuous write of a dynamic array element");
     AssertTrue(Refused("module t; class c; int x; endclass c o; assign o.x = 1; endmodule"), "continuous write of a member");
     AssertTrue(!Refused("module t; int q[$], e[$]; logic [3:0] a[2]; initial begin q <= e; a[1] <= 1; end endmodule"), "whole arrays and fixed elements");
+    const string pair = "module t; typedef struct {string a, b;} r; r x, q[$]; function void f(r v); endfunction initial ";
+    foreach (var use in new[] { "x = {\"a\", \"b\"};", "q.push_back({\"a\", \"b\"});", "f({\"a\", \"b\"});", "q = '{{\"a\", \"b\"}};" })
+        AssertTrue(Refused(pair + use + " endmodule"), "a concatenation is not a structure: " + use);
+    AssertTrue(!Refused(pair + "begin x = '{\"a\", \"b\"}; q = {q, x}; q.push_back('{\"a\", \"b\"}); end endmodule"), "patterns and queue concatenations");
     AssertTrue(Refused("module t; task tk(); endtask initial if (tk() == 1) $stop; endmodule"), "a task has no value");
     AssertTrue(Refused("module t; class c extends nothing; endclass c o; initial o = new; endmodule"), "unknown base");
     AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");

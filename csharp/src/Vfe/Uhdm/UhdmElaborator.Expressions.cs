@@ -2380,6 +2380,7 @@ public sealed partial class UhdmElaborator
                         return typed;
                     if (ape.Type is null && patternTypes.TryGetValue(ape, out var context) && RecordPattern(ape, context, scope, parent, sm) is { } placed)
                         return placed;
+                    if (sequencePatterns.Contains(ape)) return RowPattern(ape, scope, parent, sm);
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                     {
                         if (ape.Type is not null && sp.Items.Count == 1 &&

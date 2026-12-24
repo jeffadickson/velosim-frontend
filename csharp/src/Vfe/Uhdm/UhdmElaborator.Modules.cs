@@ -1968,7 +1968,9 @@ public sealed partial class UhdmElaborator
                     rti.FixedRow==null && rti.Typespec!=null &&
                     tf.Parent?.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.ClassDefn or UhdmObjectType.Package or UhdmObjectType.InterfaceInst or UhdmObjectType.GenScope &&
                     rti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or
-                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar)
+                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar or
+                        UhdmObjectType.EnumVar or UhdmObjectType.StructVar or UhdmObjectType.UnionVar or UhdmObjectType.ChandleVar or
+                        UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.VirtualInterfaceVar)
                 {
                     // The unpacked dimension belongs to the result. Keep it
                     // separate from any packed ranges on the element.
@@ -2542,84 +2544,85 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Parameters of a generate block or a class. Nothing can override them.
+        private void ElaborateParameters(ParameterDeclarationSyntax pd, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
+            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+            foreach (var d in pd.Declarators.Nodes)
+            {
+                string pname = d.Name.ValueText;
+                if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
+                    scope.ParamPackedDims[pname] = eti2.PackedDims;
+                if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
+                {
+                    scope.ConstArrays[pname] = carr;
+                    continue;
+                }
+                if (TryEvalConstFormatParam(pd, d, scope) is string gfmt)
+                {
+                    scope.FormatParams[pname] = gfmt;
+                    if (!HasPackedParamValue(d, pd.Type, scope)) continue;
+                }
+                if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                {
+                    double rval = d.Initializer?.Expr is { } rie
+                        ? (EvalConstReal(rie, scope) ?? (EvalConst(rie, scope) is long rli ? (double)rli : 0.0))
+                        : 0.0;
+                    EmitRealParameter(scope, owner, pd.Type, d, pname, rval, isLocal, false, sm);
+                    continue;
+                }
+                if (d.Initializer?.Expr is { } ie)
+                {
+                    if (IsUnboundedExpr(ie, scope))
+                    {
+                        scope.UnboundedParams.Add(pname);
+                        ConstBits? cbOpt = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU)
+                            : explicitWs is (null, bool esU2) ? ConstBits.FromI64(0, 32, esU2) : null;
+                        EmitParameter(scope, owner, pd.Type, d, pname, 0, isLocal, false, sm, cbOpt);
+                        continue;
+                    }
+                    if (EvalParamText(ie, scope, owner, sm) is string sv) { BindTextParameter(scope,owner,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
+                    if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(ie, scope) is double irv)
+                    {
+                        EmitRealParameter(scope, owner, pd.Type, d, pname, irv, isLocal, false, sm);
+                        continue;
+                    }
+                    if (explicitWs is not null && EvalConstReal(ie, scope) is double irvInt && double.IsFinite(irvInt))
+                    {
+                        long riv = (long)Math.Round(irvInt, MidpointRounding.AwayFromZero);
+                        var cb = CoerceParamBits(ie, ConstBits.FromI64(riv, 64, true), explicitWs);
+                        EmitParameter(scope, owner, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
+                        continue;
+                    }
+                    if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
+                    {
+                        EmitParameter(scope, owner, pd.Type, d, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);
+                        foreach (var (fname, fb) in stVal.Fields)
+                        {
+                            string fk = $"{pname}.{fname}";
+                            scope.Params[fk] = fb.ToI64();
+                            scope.WideParams[fk] = fb;
+                        }
+                        continue;
+                    }
+                    if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
+                    {
+                        var cb = CoerceParamBits(ie, bv, explicitWs);
+                        EmitParameter(scope, owner, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
+                        continue;
+                    }
+                }
+                long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? ReportUnresolvedParameter(d, pname, sm) : 0;
+                ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
+                    : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
+                EmitParameter(scope, owner, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);
+            }
+        }
+
         private void ElaborateGenerateMember(MemberSyntax mem, ScopeContext scope, UhdmNode gs, SourceManager sm, int depth)
         {
-            void ElaborateGenParam(ParameterDeclarationSyntax pd)
-            {
-                bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
-                var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
-                (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
-                foreach (var d in pd.Declarators.Nodes)
-                {
-                    string pname = d.Name.ValueText;
-                    if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
-                        scope.ParamPackedDims[pname] = eti2.PackedDims;
-                    if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
-                    {
-                        scope.ConstArrays[pname] = carr;
-                        continue;
-                    }
-                    if (TryEvalConstFormatParam(pd, d, scope) is string gfmt)
-                    {
-                        scope.FormatParams[pname] = gfmt;
-                        if (!HasPackedParamValue(d, pd.Type, scope)) continue;
-                    }
-                    if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
-                    {
-                        double rval = d.Initializer?.Expr is { } rie
-                            ? (EvalConstReal(rie, scope) ?? (EvalConst(rie, scope) is long rli ? (double)rli : 0.0))
-                            : 0.0;
-                        EmitRealParameter(scope, gs, pd.Type, d, pname, rval, isLocal, false, sm);
-                        continue;
-                    }
-                    if (d.Initializer?.Expr is { } ie)
-                    {
-                        if (IsUnboundedExpr(ie, scope))
-                        {
-                            scope.UnboundedParams.Add(pname);
-                            ConstBits? cbOpt = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU)
-                                : explicitWs is (null, bool esU2) ? ConstBits.FromI64(0, 32, esU2) : null;
-                            EmitParameter(scope, gs, pd.Type, d, pname, 0, isLocal, false, sm, cbOpt);
-                            continue;
-                        }
-                        if (EvalParamText(ie, scope, gs, sm) is string sv) { BindTextParameter(scope,gs,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
-                        if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(ie, scope) is double irv)
-                        {
-                            EmitRealParameter(scope, gs, pd.Type, d, pname, irv, isLocal, false, sm);
-                            continue;
-                        }
-                        if (explicitWs is not null && EvalConstReal(ie, scope) is double irvInt && double.IsFinite(irvInt))
-                        {
-                            long riv = (long)Math.Round(irvInt, MidpointRounding.AwayFromZero);
-                            var cb = CoerceParamBits(ie, ConstBits.FromI64(riv, 64, true), explicitWs);
-                            EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
-                            continue;
-                        }
-                        if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
-                        {
-                            EmitParameter(scope, gs, pd.Type, d, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);
-                            foreach (var (fname, fb) in stVal.Fields)
-                            {
-                                string fk = $"{pname}.{fname}";
-                                scope.Params[fk] = fb.ToI64();
-                                scope.WideParams[fk] = fb;
-                            }
-                            continue;
-                        }
-                        if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
-                        {
-                            var cb = CoerceParamBits(ie, bv, explicitWs);
-                            EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
-                            continue;
-                        }
-                    }
-                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? ReportUnresolvedParameter(d, pname, sm) : 0;
-                    ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
-                        : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
-                    EmitParameter(scope, gs, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);
-                }
-            }
-
             void ElaborateGenData(DataDeclarationSyntax dd)
             {
                 var ti = ResolveDataType(dd.Type, scope, gs, sm);
@@ -2669,7 +2672,7 @@ public sealed partial class UhdmElaborator
                     }
                     else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                     {
-                        ElaborateGenParam(pd);
+                        ElaborateParameters(pd, scope, gs, sm);
                     }
                     else if (m is DPIImportSyntax dpiImp)
                     {
@@ -2771,7 +2774,7 @@ public sealed partial class UhdmElaborator
             }
             else if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
             {
-                ElaborateGenParam(pd);
+                ElaborateParameters(pd, scope, gs, sm);
             }
             else if (mem is ClassDeclarationSyntax clsMem)
             {

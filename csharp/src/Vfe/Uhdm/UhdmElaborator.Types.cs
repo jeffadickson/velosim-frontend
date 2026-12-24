@@ -1567,6 +1567,8 @@ public sealed partial class UhdmElaborator
                         if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
                             return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
                     }
+                    if (QualifiedText(sc, scope, sm) is not null)
+                        return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
                     if (TryEvalConstBits(sc, scope, null, 0, out var scb) && scb.Width > 0)
                         return MakeVecType(scb.Width, scb.IsSigned, true, owner);
                     return null;
@@ -2029,6 +2031,25 @@ public sealed partial class UhdmElaborator
             var deferredData = new List<DataDeclarationSyntax>();
             var deferredNets = new List<NetDeclarationSyntax>();
 
+            // The tables fill as the package is read, so that its own members can also name it: pkg::item.
+            pkgParams[pkgName] = pscope.Params;
+            pkgWideParams[pkgName] = pscope.WideParams;
+            pkgStringParams[pkgName] = pscope.StringParams;
+            pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
+            pkgConstArrays[pkgName] = pscope.ConstArrays;
+            pkgTypedefs[pkgName] = pscope.Typedefs;
+            pkgDecls[pkgName] = pscope.Decls;
+            pkgDeclTypes[pkgName] = pscope.DeclTypes;
+            pkgArrayDims[pkgName] = pscope.ArrayDims;
+            pkgEnums[pkgName] = pscope.Enums;
+            pkgFuncDecls[pkgName] = pfuncs;
+            pkgFunctions[pkgName] = pfuncNodes;
+            pkgPropDecls[pkgName] = pprops;
+            pkgSeqDecls[pkgName] = pseqs;
+            pkgLetDecls[pkgName] = plets;
+            pkgCheckers[pkgName] = pcheckers;
+            pkgUnboundedParams[pkgName] = pscope.UnboundedParams;
+
             foreach (var imp in def.Syntax.Header.Imports.Items)
                 foreach (var item in imp.Items.Nodes)
                     ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
@@ -2304,23 +2325,6 @@ public sealed partial class UhdmElaborator
             }
 
             DeclareRemainingParameters(pscope, pnode, def.Syntax.Members.Items, null, def.Sm);
-            pkgParams[pkgName] = pscope.Params;
-            pkgWideParams[pkgName] = pscope.WideParams;
-            pkgStringParams[pkgName] = pscope.StringParams;
-            pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
-            pkgConstArrays[pkgName] = pscope.ConstArrays;
-            pkgTypedefs[pkgName] = pscope.Typedefs;
-            pkgDecls[pkgName] = pscope.Decls;
-            pkgDeclTypes[pkgName] = pscope.DeclTypes;
-            pkgArrayDims[pkgName] = pscope.ArrayDims;
-            pkgEnums[pkgName] = pscope.Enums;
-            pkgFuncDecls[pkgName] = pfuncs;
-            pkgFunctions[pkgName] = pfuncNodes;
-            pkgPropDecls[pkgName] = pprops;
-            pkgSeqDecls[pkgName] = pseqs;
-            pkgLetDecls[pkgName] = plets;
-            pkgCheckers[pkgName] = pcheckers;
-            pkgUnboundedParams[pkgName] = pscope.UnboundedParams;
         }
 
         private void ImportPackageInto(string pkgName, string itemName, ScopeContext target)
