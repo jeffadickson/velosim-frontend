@@ -8,6 +8,9 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Type is null for one lane of a packed vector.
+        private readonly record struct PatternLeaf(ExpressionSyntax Value, UhdmNode? Type, long Width);
+
         private readonly Dictionary<UhdmNode, bool> flatRecords = new(ReferenceEqualityComparer.Instance);
 
         private static bool IsIntegralTypespec(UhdmNode type) => type.ObjectType is UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec or
@@ -39,27 +42,126 @@ public sealed partial class UhdmElaborator
         {
             target = StripParens(target);
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
-            if (name is null) return ResolveMemberTypespec(target, scope);
+            if (PackedElementRecord(target, scope) is { } packedElement) return packedElement;
+            if (name is null) return ResolveMemberTypespec(target, scope) ?? ClassFieldRecord(target, scope) ?? MemberTarget(target, scope, 0);
             if (scope.LookupDeclType(name) is not { } type) return null;
-            bool array = scope.LookupDecl(name)?.ObjectType == UhdmObjectType.ArrayVar;
-            if (target is IdentifierSelectNameSyntax { Selectors: { Count: 1 } only } && only.Items[0].Selector is BitSelectSyntax &&
-                ElementRecord(new IdentifierNameSyntax(((IdentifierSelectNameSyntax)target).Identifier), scope) is { } record) return record;
+            var variable = scope.LookupDecl(name);
+            bool array = variable?.ObjectType == UhdmObjectType.ArrayVar;
+            // A queue, dynamic or associative array has one select for each element.
+            if (array && target is IdentifierSelectNameSyntax { Selectors.Count: 1 } one && one.Selectors[0].Selector is BitSelectSyntax &&
+                !IsFixedArray(variable!) && !sequenceAxes.ContainsKey(variable!) && scope.LookupArrayDims(name) is null) return RecordOf(type.Typespec);
             bool element = target is IdentifierSelectNameSyntax select && scope.LookupArrayDims(name) is { } shape &&
                 select.Selectors.Count == shape.Dims.Length && select.Selectors.Items.All(s => s.Selector is BitSelectSyntax);
             return array == element && (element || type.AliasKind is null) ? UnwrapRefTypespec(type.Typespec) : null;
         }
 
-        // The record held by each element of a dynamic array, queue or associative array.
-        private UhdmNode? ElementRecord(ExpressionSyntax container, ScopeContext scope) =>
-            StripParens(container) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
-            scope.LookupDecl(name) is { ObjectType: UhdmObjectType.ArrayVar } variable && scope.LookupArrayDims(name) is null &&
-            variable.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray or UhdmVpi.VpiAssocArray &&
-            !sequenceAxes.ContainsKey(variable)
-                ? ResolveExprStructTypespec(container, scope) : null;
+        // The type of a path through structure members, some of which may be fixed arrays.
+        private UhdmNode? MemberTarget(ExpressionSyntax target, ScopeContext scope, int depth)
+        {
+            target = StripParens(target);
+            if (depth > 64) return null;
+            switch (target)
+            {
+                case ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } element:
+                    return Element(MemberTarget(element.Left, scope, depth + 1));
+                case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax select } path when
+                    select.Selectors.Items.All(s => s.Selector is BitSelectSyntax):
+                    var type = Member(path.Left, select.Identifier.ValueText);
+                    foreach (var _ in select.Selectors.Items) type = Element(type);
+                    return type;
+                case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax member } path:
+                    return Member(path.Left, member.Identifier.ValueText) ?? ClassFieldRecord(target, scope);
+                case MemberAccessExpressionSyntax access:
+                    return Member(access.Left, access.Name.ValueText) ?? ClassFieldRecord(target, scope);
+                case IdentifierNameSyntax or IdentifierSelectNameSyntax:
+                    return RecordTarget(target, scope);
+                default:
+                    return null;
+            }
 
-        private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
-            StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed
-                ? typed : LowerExpr(value, scope, parent, sm);
+            UhdmNode? Member(ExpressionSyntax owner, string name) =>
+                (MemberTarget(owner, scope, depth + 1) ?? ClassFieldRecord(owner, scope)) is { ObjectType: UhdmObjectType.StructTypespec } record
+                    ? UnwrapRefTypespec(FindStructMemberTypespec(record, name)) : null;
+            static UhdmNode? Element(UhdmNode? array) => array?.ObjectType == UhdmObjectType.ArrayTypespec ? UnwrapRefTypespec(array.GetFieldRef("Elem_typespec")) : null;
+        }
+
+        // A structure held by a class property, or one element of a property that is an array.
+        private UhdmNode? ClassFieldRecord(ExpressionSyntax target, ScopeContext scope)
+        {
+            if (LookupContainer(target, scope) is { ObjectType: not UhdmObjectType.ArrayVar } field) return RecordOf(field.GetFieldRef("Typespec"));
+            var (owner, select) = target switch
+            {
+                ScopedNameSyntax { Right: IdentifierSelectNameSyntax { Selectors.Count: 1 } member } path =>
+                    ((ExpressionSyntax)new ScopedNameSyntax(path.Left, path.Separator, new IdentifierNameSyntax(member.Identifier)), member.Selectors[0]),
+                ElementSelectExpressionSyntax element => (element.Left, element.Select),
+                _ => (null, null),
+            };
+            return owner is not null && select?.Selector is BitSelectSyntax && LookupContainer(owner, scope) is { ObjectType: UhdmObjectType.ArrayVar } array &&
+                !sequenceAxes.ContainsKey(array) && array.GetFieldList("Ranges").Count <= 1 ? ElementRecord(array) : null;
+        }
+
+        // An element of a packed array of structs, such as the target of a[i] = '{...}.
+        private UhdmNode? PackedElementRecord(ExpressionSyntax target, ScopeContext scope)
+        {
+            int selects = 0;
+            while (true)
+            {
+                target = StripParens(target);
+                if (target is IdentifierSelectNameSyntax named)
+                {
+                    if (!named.Selectors.Items.All(s => s.Selector is BitSelectSyntax)) return null;
+                    selects += named.Selectors.Count;
+                    break;
+                }
+                if (target is ScopedNameSyntax { Right: IdentifierSelectNameSyntax member })
+                {
+                    if (!member.Selectors.Items.All(s => s.Selector is BitSelectSyntax)) return null;
+                    selects += member.Selectors.Count;
+                    break;
+                }
+                if (target is not ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } element) break;
+                selects++;
+                target = element.Left;
+            }
+            if (selects == 0 || TypeOfOperand(target, scope) is not { } operand || operand.Type.ElemStructTs is not { } record) return null;
+            int unpacked = target is IdentifierSelectNameSyntax variable ? scope.LookupArrayDims(variable.Identifier.ValueText)?.Dims.Length ?? 0
+                : UnpackedAxes(target, scope);
+            return unpacked >= 0 && selects > unpacked && PackedRecordAxes(operand.Type) == selects - unpacked ? record : null;
+        }
+
+        private int UnpackedAxes(ExpressionSyntax target, ScopeContext scope)
+        {
+            var (owner, name) = target switch
+            {
+                ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } scoped => ((ExpressionSyntax)scoped.Left, member.Identifier.ValueText),
+                ScopedNameSyntax { Right: IdentifierNameSyntax member } scoped => (scoped.Left, member.Identifier.ValueText),
+                MemberAccessExpressionSyntax access => (access.Left, access.Name.ValueText),
+                _ => (null, ""),
+            };
+            return owner is not null && TypeOfMember(owner, name, scope, 0) is { } type ? type.Declarator?.Dimensions.Count ?? 0 : -1;
+        }
+
+        // How many packed dimensions enclose the struct. The recorded dimensions end with
+        // the struct's own bits.
+        private static int PackedRecordAxes(in TypeInfo type)
+        {
+            if (type.ElemStructTs is null || type.PackedDims is not { } axes) return 0;
+            long record = TypespecWidth(type.ElemStructTs), width = type.Width;
+            for (int i = 0; i < axes.Length; i++)
+            {
+                width /= Math.Abs(axes[i].Left - axes[i].Right) + 1;
+                if (width == record) return i + 1;
+            }
+            return 0;
+        }
+
+        private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed)
+                return typed;
+            if (UnwrapRefTypespec(type) is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0);
+            return LowerExpr(value, scope, parent, sm);
+        }
 
         // IEEE 1800-2023 10.9: each item is assigned to its member or element, so it has
         // that width and position whatever the order in the source. Returns null for types
@@ -67,16 +169,16 @@ public sealed partial class UhdmElaborator
         private UhdmNode? RecordPattern(AssignmentPatternExpressionSyntax pattern, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             type = UnwrapRefTypespec(type);
-            if (type is not { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.ArrayTypespec } || !IsFlatRecord(type)) return null;
-            List<(ExpressionSyntax Value, UhdmNode Type)> leaves = [];
+            if (type is not { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.ArrayTypespec }) return null;
+            if (!IsFlatRecord(type)) return type.ObjectType == UhdmObjectType.StructTypespec ? MixedRecordPattern(pattern, type, scope, parent, sm) : null;
+            List<PatternLeaf> leaves = [];
             if (!PlaceItems(pattern, type, false, scope, leaves)) return null;
             var result = db.Create(UhdmObjectType.Operation);
             result.Parent = parent;
             SetLoc(result, pattern, sm);
             result.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-            foreach (var (value, leaf) in leaves)
+            foreach (var (value, leaf, width) in leaves)
             {
-                long width = TypespecWidth(leaf);
                 if (StripParens(value) is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText) is { } variable &&
                     variable.ObjectType != UhdmObjectType.ArrayVar && scope.LookupDeclType(id.Identifier.ValueText) is { AliasKind: null, Typespec: { } own } known &&
                     known.Width == width && IsFlatRecord(own))
@@ -84,9 +186,9 @@ public sealed partial class UhdmElaborator
                     result.AddListRef("Operands", LowerExpr(value, scope, result, sm));
                     continue;
                 }
-                if (IsIntegralTypespec(leaf) && EvalConstBits(value, scope, null, 0, (uint)width) is { } bits)
+                if ((leaf is null || IsIntegralTypespec(leaf)) && EvalConstBits(value, scope, null, 0, (uint)width) is { } bits)
                 {
-                    var constant = MakeBitsConst(CoerceParamBits(value, bits, ((uint)width, leaf.GetFieldBool("VpiSigned"))));
+                    var constant = MakeBitsConst(CoerceParamBits(value, bits, ((uint)width, leaf is not null && leaf.GetFieldBool("VpiSigned"))));
                     constant.Parent = result;
                     SetLoc(constant, value, sm);
                     result.AddListRef("Operands", constant);
@@ -103,16 +205,23 @@ public sealed partial class UhdmElaborator
             return result;
         }
 
-        private bool PlaceItems(ExpressionSyntax value, UhdmNode type, bool isDefault, ScopeContext scope, List<(ExpressionSyntax, UhdmNode)> leaves)
+        private bool PlaceItems(ExpressionSyntax value, UhdmNode type, bool isDefault, ScopeContext scope, List<PatternLeaf> leaves)
         {
             const int maxLeaves = 4096;
             bool isStruct = type.ObjectType == UhdmObjectType.StructTypespec, isArray = type.ObjectType == UhdmObjectType.ArrayTypespec;
             var pattern = StripParens(value) as AssignmentPatternExpressionSyntax;
             if (!isStruct && !isArray || pattern is null && !isDefault)
             {
-                // A pattern for a packed vector, or a whole array, has its own lowering.
+                if (pattern is { Type: null } && packedDimsByTs.TryGetValue(type, out var axes))
+                {
+                    var record = elemStructTsByTs.GetValueOrDefault(type);
+                    long width = TypespecWidth(type);
+                    return PlaceLanes(pattern, axes, 0, record is null ? 0 : PackedRecordAxes(new TypeInfo { ElemStructTs = record, PackedDims = axes, Width = width }),
+                        width, record, scope, leaves);
+                }
+                // A pattern for a plain vector, or a whole array, has its own lowering.
                 if (pattern is not null || isArray || leaves.Count >= maxLeaves) return false;
-                leaves.Add((value, type));
+                leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
                 return true;
             }
             var members = isStruct ? type.GetFieldList("Members") : null;
@@ -128,7 +237,7 @@ public sealed partial class UhdmElaborator
                 if (isStruct && TypeOfOperand(value, scope) is { Declarator: null or { Dimensions.Count: 0 } } whole &&
                     ReferenceEquals(UnwrapToStructTypespec(whole.Type.Typespec), type))
                 {
-                    leaves.Add((value, type));
+                    leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
                     return true;
                 }
                 fallback = value;
@@ -136,7 +245,7 @@ public sealed partial class UhdmElaborator
             else if (pattern.Type is not null)
             {
                 if (isArray) return false;
-                leaves.Add((value, type));
+                leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
                 return true;
             }
             else if (pattern.Pattern is SimpleAssignmentPatternSyntax simple)
@@ -173,6 +282,60 @@ public sealed partial class UhdmElaborator
                 var slot = slots[i] ?? fallback;
                 var inner = UnwrapRefTypespec(isStruct ? members![i].GetFieldRef("Typespec") : type.GetFieldRef("Elem_typespec"));
                 if (slot is null || inner is null || !PlaceItems(slot, inner, slots[i] is null, scope, leaves)) return false;
+            }
+            return true;
+        }
+
+        // Places the items of a pattern over the dimensions of a packed array. When the
+        // elements are structs, recordAxes dimensions enclose them.
+        private bool PlaceLanes(AssignmentPatternExpressionSyntax pattern, (long Left, long Right)[] axes, int depth, int recordAxes, long width,
+            UhdmNode? record, ScopeContext scope, List<PatternLeaf> leaves)
+        {
+            const int maxLanes = 4096;
+            if (record is not null && depth == recordAxes) return PlaceItems(pattern, record, false, scope, leaves);
+            if (depth >= axes.Length) return false;
+            var (left, right) = axes[depth];
+            long count = Math.Abs(left - right) + 1;
+            if (count > maxLanes || width % count != 0) return false;
+            var slots = new ExpressionSyntax?[count];
+            ExpressionSyntax? fallback = null;
+            switch (pattern.Pattern)
+            {
+                case SimpleAssignmentPatternSyntax simple:
+                {
+                    List<ExpressionSyntax> items = [];
+                    if (!ExpandPatternItems(simple.Items.Nodes, scope, items, count) || items.Count != count) return false;
+                    items.CopyTo(slots!);
+                    break;
+                }
+                case ReplicatedAssignmentPatternSyntax repeated:
+                {
+                    var items = repeated.Items.Nodes.ToArray();
+                    if (items.Length == 0 || EvalConst(repeated.CountExpr, scope) is not long times || times < 1 || times > count || times * items.Length != count) return false;
+                    for (int i = 0; i < slots.Length; i++) slots[i] = items[i % items.Length];
+                    break;
+                }
+                case StructuredAssignmentPatternSyntax keyed:
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression) fallback = item.Expr;
+                        else if (EvalConst(item.Key, scope) is long key && key >= Math.Min(left, right) && key <= Math.Max(left, right))
+                            slots[Math.Abs(key - left)] = item.Expr;
+                        else return false;
+                    }
+                    break;
+                default:
+                    return false;
+            }
+            foreach (var slot in slots)
+            {
+                if ((slot ?? fallback) is not { } value) return false;
+                if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } nested)
+                {
+                    if (!PlaceLanes(nested, axes, depth + 1, recordAxes, width / count, record, scope, leaves)) return false;
+                }
+                else if (leaves.Count >= maxLanes) return false;
+                else leaves.Add(new PatternLeaf(value, record is not null && depth + 1 == recordAxes ? record : null, width / count));
             }
             return true;
         }

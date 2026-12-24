@@ -2901,14 +2901,62 @@ public sealed partial class UhdmElaborator
                 case UhdmObjectType.MethodFuncCall:
                     return UnwrapClassTypespec(expr.GetFieldRef("Function")?.GetFieldRef("Return")?.GetFieldRef("Typespec"), false);
                 case UhdmObjectType.HierPath:
-                    return UnwrapClassTypespec(expr.GetFieldList("Path_elems").LastOrDefault()?.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), false);
+                    return expr.GetFieldList("Path_elems").LastOrDefault() is not { } last ? null :
+                        last.ObjectType is UhdmObjectType.BitSelect or UhdmObjectType.VarSelect ? InferReceiverClass(last, scope) :
+                        UnwrapClassTypespec(last.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), false);
                 case UhdmObjectType.IndexedPartSelect:
                 case UhdmObjectType.BitSelect:
                 case UhdmObjectType.VarSelect:
-                    return UnwrapClassTypespec(expr.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), true);
+                {
+                    var selected = expr.GetFieldRef("Actual_group");
+                    while (selected?.ObjectType == UhdmObjectType.ArrayVar) selected = selected.GetFieldList("Variables").FirstOrDefault();
+                    return UnwrapClassTypespec(selected?.GetFieldRef("Typespec"), true);
+                }
                 default:
                     return null;
             }
+        }
+
+        // The steps of a member path carry no declaration, so follow the classes in the source.
+        private UhdmNode? ReceiverClass(ExpressionSyntax expr, ScopeContext scope)
+        {
+            expr = StripParens(expr);
+            if (expr.Kind == SyntaxKind.ThisHandle || expr is IdentifierNameSyntax { Identifier.ValueText: "this" })
+            {
+                for (var s = scope; s != null; s = s.Parent)
+                    if (s.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn) return s.ScopeNode;
+                return null;
+            }
+            var (declaration, selects) = ReceiverStep(expr, scope);
+            for (; selects > 0 && declaration?.ObjectType == UhdmObjectType.ArrayVar; selects--)
+                declaration = declaration.GetFieldList("Variables").FirstOrDefault();
+            return selects <= 0 && declaration?.ObjectType != UhdmObjectType.ArrayVar &&
+                UnwrapRefTypespec(declaration?.GetFieldRef("Typespec")) is { ObjectType: UhdmObjectType.ClassTypespec } type ? type.GetFieldRef("Class_defn") : null;
+        }
+
+        private (UhdmNode? Declaration, int Selects) ReceiverStep(ExpressionSyntax expr, ScopeContext scope)
+        {
+            expr = StripParens(expr);
+            UhdmNode? Member(ExpressionSyntax owner, string name) =>
+                ReceiverClass(owner, scope) is { } cls && classEnvironments.TryGetValue(cls, out var environment) ? environment.LookupDecl(name) : null;
+            switch (expr)
+            {
+                case IdentifierNameSyntax id: return (scope.LookupDecl(id.Identifier.ValueText), 0);
+                case IdentifierSelectNameSyntax select: return (scope.LookupDecl(select.Identifier.ValueText), AxesOf(select.Selectors.Count));
+                case MemberAccessExpressionSyntax access: return (Member(access.Left, access.Name.ValueText), 0);
+                case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax member } path: return (Member(path.Left, member.Identifier.ValueText), 0);
+                case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax member } path:
+                    return (Member(path.Left, member.Identifier.ValueText), AxesOf(member.Selectors.Count));
+                case ElementSelectExpressionSyntax element:
+                {
+                    var (declaration, selects) = ReceiverStep(element.Left, scope);
+                    return (declaration, Math.Max(selects, 1));
+                }
+                default: return (null, 0);
+            }
+
+            // One declaration level can hold several fixed dimensions.
+            static int AxesOf(int selectors) => Math.Min(selectors, 1);
         }
 
         private UhdmNode? FindHierarchicalScopeFn(ExpressionSyntax? targetExpr, string methodName, ScopeContext scope)
@@ -2969,7 +3017,7 @@ public sealed partial class UhdmElaborator
             if (method != null && call.Name is not ("randomize" or "srandom" or "get_randstate" or "set_randstate" or
                 "rand_mode" or "constraint_mode" or "pre_randomize" or "post_randomize"))
             {
-                var recvCls = InferReceiverClass(call.GetFieldRef("Prefix"), scope);
+                var recvCls = InferReceiverClass(call.GetFieldRef("Prefix"), scope) ?? ReceiverClass(method.Left, scope);
                 targetMethod = recvCls != null
                     ? FindClassMethod(recvCls, call.Name)
                     : FindHierarchicalScopeFn(method.Left, call.Name, scope);
@@ -3014,13 +3062,15 @@ public sealed partial class UhdmElaborator
                             call.GetFieldRef("Prefix") is {ObjectType:UhdmObjectType.RefObj} prefix &&
                             prefix.GetFieldRef("Actual_group") is { } queue && sequenceAxes.ContainsKey(queue))
                             call.AddListRef("Tf_call_args",SequenceRow(value,queue,scope,call,sm));
-                        else if (call.Name is "push_back" or "push_front" && method is not null && value is AssignmentPatternExpressionSyntax {Type:null} item &&
-                            ElementRecord(method.Left,scope) is { } layout && RecordPattern(item,layout,scope,call,sm) is { } record)
-                            call.AddListRef("Tf_call_args",record);
                         else if (call.Name is "exists" or "delete")
                             call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
                         else
+                        {
+                            if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
+                                TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
+                                    ? own : LookupContainer(method.Left,scope)),0);
                             call.AddListRef("Tf_call_args",LowerMethodActual(value));
+                        }
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
             return call;
