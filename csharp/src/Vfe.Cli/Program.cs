@@ -69,6 +69,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     int? replicationLimit = null;
     bool noTiming = false;
     bool shortrealAsReal = false;
+    bool lint = false;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -98,6 +99,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--shortreal-as-real":
                 shortrealAsReal = true;
+                break;
+            case "--lint":
+                lint = true;
                 break;
             case "--constraint-array-limit":
                 if (arrayLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
@@ -326,7 +330,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming);
+        replicationLimit, noTiming, lint);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -456,7 +460,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -490,6 +494,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             TopModule = cli.TopModule,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
+            Lint = cli.Lint,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
@@ -648,6 +653,7 @@ static void ReportError(VfeError error)
             {
                 if (!err.StartsWith("%Warning-CONSTRAINTIGN: ",StringComparison.Ordinal))
                 {
+                    if (err.StartsWith("%Warning-",StringComparison.Ordinal)) { Console.Error.WriteLine(err); continue; }
                     Console.Error.WriteLine($"elaboration error: {err}");
                     // Also give the text of a $fatal in the form Verilator users search for.
                     if (err.StartsWith("VFE_USER_FATAL ",StringComparison.Ordinal) && err.IndexOf('"') is > 0 and int text)
@@ -719,6 +725,8 @@ static void PrintUsage()
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --no-timing              Refuse waits, forks and other constructs that suspend a process
           --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
+          --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
+                                   STMTDLY and ASSIGNDLY with --no-timing
           --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
@@ -758,4 +766,5 @@ internal sealed record CliOptions(
     Dictionary<string, string>? FileLibraries = null,
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
-    bool NoTiming = false);
+    bool NoTiming = false,
+    bool Lint = false);
