@@ -53,6 +53,7 @@ public sealed class ParseOptions
                     LanguageVersion = mapped.Lang,
                     EnableLegacyProtect = Preprocessor.LexerOptions.EnableLegacyProtect,
                     AllowMacroTrailingSpace = Preprocessor.LexerOptions.AllowMacroTrailingSpace,
+                    ShortrealAsReal = Preprocessor.LexerOptions.ShortrealAsReal,
                 },
             },
             Parser = new ParserOptions
