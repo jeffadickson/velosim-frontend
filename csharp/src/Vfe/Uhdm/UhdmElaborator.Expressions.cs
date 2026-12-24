@@ -1501,6 +1501,7 @@ public sealed partial class UhdmElaborator
                         TryLowerConstArraySelect(instanceArray,selectedParam.Selectors.Items,sc,scope,parent,sm) is { } selectedValue)
                         return selectedValue;
                     if (ClassLabel(sc,scope,parent,sm) is { } scopedLabel) return scopedLabel;
+                    if (IndexedRecordPath(sc, scope, parent, sm) is { } indexedPath) return indexedPath;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -1740,6 +1741,7 @@ public sealed partial class UhdmElaborator
                 case MemberAccessExpressionSyntax mae:
                 {
                     if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
+                    if (IndexedRecordPath(mae, scope, parent, sm) is { } indexed) return indexed;
                     if (mae.Name.ValueText == "triggered" &&
                         TryLowerTriggered(mae.Left, mae, scope, parent, sm) is { } triggeredOp)
                         return triggeredOp;
@@ -3330,17 +3332,26 @@ public sealed partial class UhdmElaborator
             return acc;
         }
 
-        private static bool StructHasStringMember(UhdmNode? ts, int depth = 0)
+        // An unpacked structure that holds a string, class handle, real or resizable array has no
+        // flat bit layout, so its members are reached by name. The reader applies the same rule.
+        private static bool HasNoBitLayout(UhdmNode? ts, int depth = 0)
         {
-            if (ts is null || depth > 16) return false;
-            while (ts is not null && ts.ObjectType == UhdmObjectType.RefTypespec)
-                ts = ts.GetFieldRef("Actual_typespec");
-            if (ts is null) return false;
-            if (ts.ObjectType == UhdmObjectType.StringTypespec) return true;
-            if (ts.ObjectType is not (UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec)) return false;
-            foreach (var m in ts.GetFieldList("Members"))
-                if (StructHasStringMember(m.GetFieldRef("Typespec"), depth + 1)) return true;
-            return false;
+            while (ts is { ObjectType: UhdmObjectType.RefTypespec }) ts = ts.GetFieldRef("Actual_typespec");
+            if (ts is null || depth > 32) return false;
+            return ts.ObjectType switch
+            {
+                UhdmObjectType.StringTypespec or UhdmObjectType.ClassTypespec or
+                    UhdmObjectType.RealTypespec or UhdmObjectType.ShortRealTypespec => true,
+                UhdmObjectType.ArrayTypespec => ts.GetFieldInt("VpiArrayType") switch
+                {
+                    UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray => true,
+                    0 or UhdmVpi.VpiStaticArray => HasNoBitLayout(ts.GetFieldRef("Elem_typespec"), depth + 1),
+                    _ => false,
+                },
+                UhdmObjectType.StructTypespec => !ts.GetFieldBool("VpiPacked") &&
+                    ts.GetFieldList("Members").Any(m => HasNoBitLayout(m.GetFieldRef("Typespec"), depth + 1)),
+                _ => false,
+            };
         }
 
         private static UhdmNode? FindStructMemberTypespec(UhdmNode tsNode, string field)
@@ -3355,7 +3366,7 @@ public sealed partial class UhdmElaborator
 
         private static (uint Hi, uint Lo, UhdmNode? MemberTs)? FindStructMemberRange(UhdmNode tsNode, string field)
         {
-            if (!tsNode.GetFieldBool("VpiPacked") && StructHasStringMember(tsNode))
+            if (HasNoBitLayout(tsNode))
                 return null;
             bool isUnion = tsNode.ObjectType == UhdmObjectType.UnionTypespec;
             var members = tsNode.GetFieldList("Members");
