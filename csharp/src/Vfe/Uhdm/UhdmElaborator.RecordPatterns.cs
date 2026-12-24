@@ -163,6 +163,66 @@ public sealed partial class UhdmElaborator
             return LowerExpr(value, scope, parent, sm);
         }
 
+        // Selected rows or a slice of an array whose elements are packed-word records. Without the element type each
+        // nested pattern would become a plain concatenation of self-determined items.
+        private UhdmNode? RecordElements(ExpressionSyntax target, ExpressionSyntax value, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            target = StripParens(target);
+            string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
+            if (name is null || scope.LookupDecl(name) is not { ObjectType: UhdmObjectType.ArrayVar } array ||
+                array.GetFieldInt("VpiArrayType") != UhdmVpi.VpiStaticArray || scope.LookupArrayDims(name) is not { } shape) return null;
+            var axes = shape.Dims;
+            if (target is IdentifierSelectNameSyntax select)
+            {
+                var selectors = select.Selectors.Items;
+                int rows = selectors.TakeWhile(s => s.Selector is BitSelectSyntax).Count();
+                if (rows >= axes.Length || selectors.Length > rows + 1) return null;
+                axes = axes[rows..];
+                if (selectors.Length > rows)
+                {
+                    if (selectors[rows].Selector is not RangeSelectSyntax range || RecordSlice(axes[0], range, scope) is not { } slice) return null;
+                    axes = [slice, .. axes[1..]];
+                }
+            }
+            return RecordElements(name, axes, value, scope, parent, sm);
+        }
+
+        private UhdmNode? RecordElements(string name, ArrayDim[] axes, ExpressionSyntax value, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (UnwrapRefTypespec(scope.LookupDeclType(name)?.Typespec) is not { ObjectType: UhdmObjectType.StructTypespec } record || !IsFlatRecord(record)) return null;
+            return Build(value, 0, parent);
+
+            UhdmNode? Build(ExpressionSyntax item, int level, UhdmNode owner)
+            {
+                if (level == axes.Length) return LowerTyped(item, record, scope, owner, sm);
+                var axis = axes[level];
+                if (axis.Length > 4096 || StripParens(item) is not AssignmentPatternExpressionSyntax { Type: null } pattern) return null;
+                List<ExpressionSyntax> items = [];
+                switch (pattern.Pattern)
+                {
+                    case SimpleAssignmentPatternSyntax simple:
+                        if (!ExpandPatternItems(simple.Items.Nodes, scope, items, axis.Length)) return null;
+                        break;
+                    case ReplicatedAssignmentPatternSyntax repeated:
+                        if (EvalConst(repeated.CountExpr, scope) is not long times || times < 1 || times * repeated.Items.Count != axis.Length) return null;
+                        for (long i = 0; i < times; i++) items.AddRange(repeated.Items.Nodes);
+                        break;
+                    default: return null;
+                }
+                if (items.Count != axis.Length) return null;
+                var result = db.Create(UhdmObjectType.Operation);
+                result.Parent = owner;
+                SetLoc(result, pattern, sm);
+                result.SetInt("VpiOpType", UhdmVpi.VpiAssignmentPatternOp);
+                foreach (var inner in items)
+                {
+                    if (Build(inner, level + 1, result) is not { } lowered) return null;
+                    result.AddListRef("Operands", lowered);
+                }
+                return result;
+            }
+        }
+
         // IEEE 1800-2023 10.9: each item is assigned to its member or element, so it has
         // that width and position whatever the order in the source. Returns null for types
         // and patterns the caller has to lower another way.
@@ -203,6 +263,24 @@ public sealed partial class UhdmElaborator
                 result.AddListRef("Operands", cast);
             }
             return result;
+        }
+
+        // IEEE 1800-2023 10.9.2: a member without a key of its own takes the value of its
+        // type key or the default. A nested record applies those same keys to its members.
+        private bool PlaceNested(StructuredAssignmentPatternSyntax pattern, UhdmNode record, ScopeContext scope, List<PatternLeaf> leaves)
+        {
+            Dictionary<string, ExpressionSyntax> fields = new(StringComparer.Ordinal);
+            if (!BindAtomKeys(pattern, record, scope, fields, out var fallback, out _, nested: true)) return false;
+            foreach (var member in record.GetFieldList("Members"))
+            {
+                if (UnwrapRefTypespec(member.GetFieldRef("Typespec")) is not { } inner) return false;
+                if (!fields.TryGetValue(member.Name, out var value) && inner.ObjectType == UhdmObjectType.StructTypespec)
+                {
+                    if (!PlaceNested(pattern, inner, scope, leaves)) return false;
+                }
+                else if ((value ?? fallback) is not { } chosen || !PlaceItems(chosen, inner, true, scope, leaves)) return false;
+            }
+            return true;
         }
 
         private bool PlaceItems(ExpressionSyntax value, UhdmNode type, bool isDefault, ScopeContext scope, List<PatternLeaf> leaves)
@@ -281,10 +359,20 @@ public sealed partial class UhdmElaborator
             {
                 var slot = slots[i] ?? fallback;
                 var inner = UnwrapRefTypespec(isStruct ? members![i].GetFieldRef("Typespec") : type.GetFieldRef("Elem_typespec"));
+                if (slots[i] is null && isStruct && inner?.ObjectType == UhdmObjectType.StructTypespec &&
+                    pattern?.Pattern is StructuredAssignmentPatternSyntax { Items: var keys } outer && keys.Nodes.Any(k => IsTypeKey(k.Key, type, scope)))
+                {
+                    if (!PlaceNested(outer, inner, scope, leaves)) return false;
+                    continue;
+                }
                 if (slot is null || inner is null || !PlaceItems(slot, inner, slots[i] is null, scope, leaves)) return false;
             }
             return true;
         }
+
+        private static bool IsTypeKey(ExpressionSyntax key, UhdmNode record, ScopeContext scope) => key is IntegerTypeSyntax ||
+            key is IdentifierNameSyntax name && !record.GetFieldList("Members").Any(m => m.Name == name.Identifier.ValueText) &&
+            scope.LookupTypedef(name.Identifier.ValueText) is not null;
 
         // Places the items of a pattern over the dimensions of a packed array. When the
         // elements are structs, recordAxes dimensions enclose them.

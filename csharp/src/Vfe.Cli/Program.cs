@@ -52,6 +52,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     List<string> libraryFiles = [];
     List<string> libraryExtensions = [];
     List<string> libMapFiles = [];
+    List<string> timingControlFiles = [];
     Dictionary<string, string> fileLibraries = new(StringComparer.Ordinal);
     string currentWorkLib = "work";
     List<string> predefines = [];
@@ -161,6 +162,11 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]))
                     return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires a libmap path");
                 libMapFiles.Add(args[i]);
+                break;
+            case "--timing-control":
+                if (++i >= args.Length || !File.Exists(args[i]))
+                    return new VfeError.InvalidOption(args[i - 1], i < args.Length ? args[i] : "", $"{args[i - 1]} requires an existing file");
+                timingControlFiles.Add(args[i]);
                 break;
             case "-G" or "--param":
                 if (++i >= args.Length || !TryParseParamOverride(args[i], paramOverrides))
@@ -326,7 +332,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming, lint);
+        replicationLimit, noTiming,
+        timingControlFiles.Count > 0 ? timingControlFiles : null, lint);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -456,7 +463,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && cli.TimingControlFiles is null && !cli.Lint && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -490,6 +497,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             TopModule = cli.TopModule,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
+            TimingControlFiles = cli.TimingControlFiles,
             Lint = cli.Lint,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
@@ -719,6 +727,7 @@ static void PrintUsage()
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
+          --timing-control <file>  Apply the timing_off and timing_on lines of a Verilator control file
           --no-timing              Refuse waits, forks and other constructs that suspend a process
           --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
                                    STMTDLY and ASSIGNDLY with --no-timing
@@ -762,4 +771,5 @@ internal sealed record CliOptions(
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,
+    List<string>? TimingControlFiles = null,
     bool Lint = false);

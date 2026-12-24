@@ -1041,8 +1041,10 @@ public sealed class Preprocessor
             Token tok;
             if (name == "__FILE__")
             {
+                // The path becomes a string literal, so its backslashes need escaping.
                 string fname = _sourceManager.GetFileName(inputLoc);
-                tok = new Token(TokenKind.StringLiteral, $"\"{fname}\"", expLoc, [], value: new TextTokenValue(fname));
+                string literal = fname.Replace("\\", "\\\\");
+                tok = new Token(TokenKind.StringLiteral, $"\"{literal}\"", expLoc, [], value: new TextTokenValue(fname));
             }
             else
             {
