@@ -54,37 +54,68 @@ public sealed partial class UhdmElaborator
             var (width,signed)=ResolveTypeWidthConst(pd.Type,target);
             if (width is 0 or >65536) return Invalid("invalid element width");
 
-            while (expr is ParenthesizedExpressionSyntax paren) expr=paren.Expression;
+            expr=SelectedArm(expr,caller);
             ConstBits[] elements;
-            if (expr is IdentifierNameSyntax source && caller.LookupConstArray(source.Identifier.ValueText) is { } actual)
+            var input=PatternSource(expr,caller,out var slice);
+            if (input!=null && slice==null)
             {
-                if (!actual.Dims.Select(axis=>axis.Length).SequenceEqual(dims.Select(axis=>axis.Length)) ||
-                    actual.Elems.Length!=count || actual.ElemStructTs!=record ||
-                    actual.ElemWidth!=width || actual.IsSigned!=signed)
+                if (CopyWholeArray(input,dims,width,signed,record) is not { } copied)
                     return Invalid("incompatible array extent or element type");
-                // The backing array follows declaration order. Do not sort
-                // it by numeric subscript when translating between ranges.
-                elements=(ConstBits[])actual.Elems.Clone();
+                elements=copied;
             }
-            else if (dims.Length==1 && PatternSource(expr,caller,out var slice) is { } input && slice!=null)
+            else if (dims.Length==1 && input!=null && slice!=null)
             {
                 elements=new ConstBits[count];
                 if (!CopyArraySlice(input,slice,caller,width,signed,record,elements))
                     return Invalid("incompatible slice bounds, extent or element type");
             }
-            else if (record==null && expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
+            else if (expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
             {
                 elements=new ConstBits[count];
-                if (!FillConstArrayPattern(pattern,width,signed,null,dims,0,0,elements,caller,exact:true))
+                if (!FillConstArrayPattern(pattern,width,signed,record,dims,0,0,elements,caller,exact:true))
                     return Invalid("expected a complete constant assignment pattern at every dimension");
             }
-            else return Invalid("expected an array parameter or assignment pattern");
+            else if (ArrayFunction(expr,caller) is var (call,function,result))
+            {
+                elements=new ConstBits[count];
+                if (!FoldArrayCall(call,function,result,new LocalConstArray(width,signed,dims,elements,record),caller))
+                    return Invalid($"cannot evaluate {ExtractNameText(function.Prototype.Name)}");
+            }
+            else return Invalid("expected an array parameter, a function that returns an array or an assignment pattern");
             target.ConstArrays[name]=new LocalConstArray(width,signed,dims,elements,record)
             {
-                IntElements=pd.Type.Kind==SyntaxKind.IntType
+                IntElements=pd.Type.Kind==SyntaxKind.IntType,
+                ElemDims=record==null ? SelectAxes(pd.Type,target) : null
             };
             return true;
         }
+
+        // A whole array has no bit value, so a constant condition ? a : b picks the expression to read.
+        private ExpressionSyntax SelectedArm(ExpressionSyntax expr,ScopeContext scope)
+        {
+            while (true)
+            {
+                if (expr is ParenthesizedExpressionSyntax paren) expr=paren.Expression;
+                else if (expr is ConditionalExpressionSyntax choice && choice.Predicate.Conditions.Count==1 &&
+                    choice.Predicate.Conditions.FirstNode is { MatchesClause:null } test && EvalConst(test.Expr,scope) is long selected)
+                    expr=selected!=0 ? choice.Left : choice.Right;
+                else return expr;
+            }
+        }
+
+        // Finds the called function when its result is a one-dimensional unpacked array.
+        private (InvocationExpressionSyntax Call,FunctionDeclarationSyntax Function,TypeInfo Result)? ArrayFunction(
+            ExpressionSyntax expr,ScopeContext scope) =>
+            expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
+            scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
+            function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
+            scope.LookupTypedef(alias.Identifier.ValueText) is {AliasRange:not null} result ? (call,function,result) : null;
+
+        // The backing array follows declaration order. Do not sort it by numeric
+        // subscript when translating between ranges.
+        private static ConstBits[]? CopyWholeArray(LocalConstArray source,ArrayDim[] dims,uint width,bool signed,UhdmNode? record) =>
+            source.Dims.Select(axis=>axis.Length).SequenceEqual(dims.Select(axis=>axis.Length)) && source.ElemStructTs==record &&
+            source.ElemWidth==width && source.IsSigned==signed ? (ConstBits[])source.Elems.Clone() : null;
 
         // A slice assignment copies words in declaration order. Pattern
         // splices use a separate extension with numeric index ordering.

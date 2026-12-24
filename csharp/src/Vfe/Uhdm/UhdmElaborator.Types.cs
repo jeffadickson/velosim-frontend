@@ -205,7 +205,7 @@ public sealed partial class UhdmElaborator
                             memberTypes[tm] = new MemberType(mti, decl);
                             // A field's packed dimensions are independent of
                             // the flattened bit offsets in its enclosing record.
-                            if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && mti.HasExplicitRange)
+                            if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && (mti.HasExplicitRange || mti.PackedDims is {Length:>0}))
                                 packedFieldAxes[tm]=mti.PackedDims ?? [(mti.Left,mti.Right)];
                             // Preserve qualifiers even if a future consumer
                             // must reject the full layout.
@@ -741,6 +741,7 @@ public sealed partial class UhdmElaborator
                 info.Width = Math.Abs(dims[0].Left - dims[0].Right) + 1;
                 ts.SetBool("VpiVector", true);
                 ts.AddListRef("Ranges", MakeRange(dims[0].Left, dims[0].Right, ts));
+                if (dims[0].Right != 0) shiftedAxisByTs[ts] = [dims[0]];
             }
             else
             {
@@ -1248,6 +1249,26 @@ public sealed partial class UhdmElaborator
                 parameter.GetFieldRef("Expr") is { ObjectType: UhdmObjectType.Constant } value && value.GetFieldString("VpiValue") is { } text &&
                 text.StartsWith("BIN:", StringComparison.Ordinal) && text.AsSpan(4).IndexOfAny('x', 'z') >= 0 && text.Length - 4 == value.GetFieldInt("VpiSize"))
                 return (text[4..], true, parameter.GetFieldBool("VpiSigned"), false);
+
+            if (expr is CastExpressionSyntax cast)
+            {
+                bool? isSigned = null;
+                long? size;
+                if (cast.Left is DataTypeSyntax type)
+                {
+                    // Other types are two-state or have a layout of their own.
+                    if (type.Kind is not (SyntaxKind.LogicType or SyntaxKind.RegType or SyntaxKind.IntegerType)) return null;
+                    (size, isSigned) = ResolveTypeWidthConst(type, scope);
+                }
+                else size = EvalConst(cast.Left, scope);
+                if (size is not (> 0 and <= 65536) || TryEvalFourStatePart(cast.Right.Expression, scope, (int)size) is not { } operand ||
+                    TryEvalFourStateEnumInit(cast.Right.Expression, scope, (int)size) is not { } resized) return null;
+                return (resized, true, isSigned ?? operand.IsSigned, false);
+            }
+
+            if (expr is SignedCastExpressionSyntax reinterpreted)
+                return TryEvalFourStatePart(reinterpreted.Inner.Expression, scope, null) is { } bits
+                    ? (bits.Bin, bits.HasXZ, reinterpreted.Signing.Kind == TokenKind.SignedKeyword, false) : null;
 
             // A four-state function that never assigns its result returns X.
             if (expr is InvocationExpressionSyntax { Left: IdentifierNameSyntax callee } &&
@@ -2062,6 +2083,10 @@ public sealed partial class UhdmElaborator
             foreach (var method in def.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>())
                 if (method.Prototype.Name is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} path)
                     RegisterExternal(pkgName+"::",path,method,def.Sm);
+            // A constant function can be called before its declaration (IEEE 1800-2023 13.4.3).
+            foreach (var function in def.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>())
+                if (function.Prototype.Name is not ScopedNameSyntax && ExtractNameText(function.Prototype.Name) is { Length: > 0 } functionName)
+                    pfuncs[functionName] = pscope.FuncDecls[functionName] = function;
             foreach (var m in def.Syntax.Members.Items)
             {
                 switch (m)
@@ -2148,7 +2173,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalParamBits(ie, pscope, explicitTypeInfo) is ConstBits bv)
+                                if (EvalParamBits(ie, pscope, explicitTypeInfo, pd.Type) is ConstBits bv)
                                 {
                                     if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
                                     {
@@ -2167,7 +2192,14 @@ public sealed partial class UhdmElaborator
                                 if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
                                     pscope.DeclTypes[pname] = pti;
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? ReportUnresolvedParameter(decl, pname, def.Sm) : 0;
+                            long? known = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) : null;
+                            if (known is null && decl.Initializer?.Expr is { } wildcard &&
+                                TryLowerFourStateParamConst(wildcard, pscope, pnode, explicitWs, def.Sm) is { } raw)
+                            {
+                                EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, null, raw);
+                                continue;
+                            }
+                            long val = known ?? (decl.Initializer?.Expr is null ? 0 : ReportUnresolvedParameter(decl, pname, def.Sm));
                             ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
                                 : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                             EmitParameter(pscope, pnode, pd.Type, decl, pname, val, isLocal, false, def.Sm, cbOpt);
@@ -2311,7 +2343,7 @@ public sealed partial class UhdmElaborator
                 CopyDriveStrength(pni.NetNode, ca);
                 SetLoc(ca, pni.RhsExpr, pni.Sm);
                 ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
-                ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, pscope, ca, pni.Sm));
+                ca.SetRef("Rhs", NetValue(pni.RhsExpr, pni.NetNode, pscope, ca, pni.Sm));
                 pnode.AddListRef("Instance_items", ca);
             }
             pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, pnode));

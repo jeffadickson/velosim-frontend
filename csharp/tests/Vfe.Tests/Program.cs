@@ -5706,10 +5706,11 @@ RunTest("new_array_initializers_are_never_silently_resized", () =>
     var calls=graph.GetFactory(UhdmObjectType.FuncCall).Where(c=>c.Name=="__new_array__").ToArray();
     AssertEq(calls.Length,3);
     AssertTrue(calls.Any(c=>c.GetFieldList("Tf_call_args")[1].GetFieldRef("Actual_group")==a),"copy receiver");
-    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("'{5}","'{default:5}"),"new.sv")],
+    var filled=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("'{5}","'{default:5}"),"new.sv")],
         new ElaborationOptions {TopModule="t"});
-    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER new.sv:2"),
-        "unsupported pattern");
+    AssertTrue(filled.TryGetValue(out db,out why),why?.Message ?? "default");
+    a=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
+    AssertTrue(a.GetFieldRef("Expr")!.GetFieldList("Tf_call_args")[1].GetFieldList("Attributes").Any(x=>x.Name=="vfe.pattern.default.1"),"the value fills every element");
 });
 
 RunTest("selected_row_queries_retain_keys_and_replication", () =>
@@ -18047,6 +18048,63 @@ RunTest("dpi_functions_of_unused_packages_are_kept", () =>
     var names = rt.GetFactory(UhdmObjectType.Function).Select(f => f.Name).ToArray();
     AssertTrue(names.Contains("from_c") && names.Contains("to_c"), "C code sees them");
     AssertTrue(!names.Contains("plain"), "nothing sees this one");
+});
+
+RunTest("large_design_constants_have_values", () =>
+{
+    static void Check(string text, string expected)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "designs.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!result.Errors.Any(), string.Join(' ', result.Errors));
+        string message = string.Join('|', result.Database.ElaborationMessages);
+        AssertTrue(message.Contains(expected), $"expected '{expected}' in '{message}'");
+    }
+    Check("""
+        package p; typedef enum logic [1:0] {A, B, C} u_t; typedef u_t [0:4] f_t; typedef f_t [0:3] o_t;
+          typedef struct packed { o_t u; logic [0:3][0:4][31:0] r; logic w; } i_t;
+          localparam i_t I = '{u: '{'{default: B}, '{default: C}, '{default: B}, '{A, C, C, B, C}}, r: '{default: 7}, w: 1}; endpackage
+        module s #(parameter p::f_t U = '{default: p::B}); if (U == 10'b0010100110) $info("units"); endmodule
+        module t; $info("%0d %0d", p::I.r[3][4], p::I.w); s #(.U(p::I.u[3])) u(); endmodule
+        """, "units");
+    Check("""
+        package p; typedef struct packed {int a; logic [3:0] w;} c_t; localparam c_t D = '{a: 5, w: 1}, E = '{a: 9, w: 3}; parameter c_t [3:0] all = {E, D, E, D}; endpackage
+        module t import p::*; #(parameter int s = 3, localparam c_t P = all[s], localparam X = P.a); $info("%0d", X); endmodule
+        """, "9");
+    Check("module t; function automatic logic [7:0] f(logic x); logic [7:0] r; r = '{default: x}; return r; endfunction localparam logic [7:0] K = f(1); $info(\"%0d\", K); endmodule", "255");
+    Check("package p; localparam w = 12; localparam M = w'('h0_1??); endpackage module t; import p::*; logic [11:0] a; wire h = a ==? M; $info(\"elaborated\"); endmodule", "elaborated");
+    Check("package p; typedef enum int {red = 1, green = 5} c_t; endpackage module t #(parameter p::c_t c = p::green); if (c.name() == \"green\") $info(\"named\"); endmodule", "named");
+    Check("""
+        package p; typedef struct packed { logic [7:0] a; logic [2:0] b; } r_t; typedef r_t [3:0] a_t; endpackage
+        module t; $info("%0d %0d %0d", $size(p::r_t), $size(p::a_t), $high(p::r_t)); endmodule
+        """, "11 4 10");
+});
+
+RunTest("macro_paste_beside_white_space", () =>
+{
+    ElabOk("""
+        `define cast(s, p) \
+          s ``p``_cast_i;    \
+          assign ``p``_cast_i = ``p``_i
+        `define st(sig, h = hw)\
+        assign ``h.``sig``_rd.a = ``sig``_error;
+        module t(input logic e_i);
+          typedef logic lt;
+          typedef struct packed {logic a; logic b;} s_t;
+          struct packed {s_t k_rd;} hwx;
+          logic k_error;
+          `cast(lt, e);
+          `st(k, hwx)
+        endmodule
+        """, "paste.sv");
+});
+
+RunTest("vector_pattern_errors_name_the_reason", () =>
+{
+    foreach (var (pattern, why) in new[] { ("'{1, 0}", "wrong item count"), ("'{4: 1, default: 0}", "duplicate or out-of-range key"), ("'{1: 1}", "missing key") })
+    {
+        var errors = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; wire [3:0] w; assign w = {pattern}; endmodule", "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors;
+        AssertTrue(errors.Any(e => e.Contains("VFE_PACKED_PATTERN") && e.Contains(why)), why + ": " + string.Join(' ', errors));
+    }
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

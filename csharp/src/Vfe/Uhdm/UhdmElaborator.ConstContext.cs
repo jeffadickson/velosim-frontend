@@ -367,17 +367,27 @@ public sealed partial class UhdmElaborator
         // An assignment pattern has no type of its own, so a parameter initializer
         // needs the declared packed dimensions and not only the total width.
         private ConstBits? EvalParamBits(ExpressionSyntax expr, ScopeContext scope,
-            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? type)
+            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? type, DataTypeSyntax? declared = null)
         {
             if (StripParens(expr) is AssignmentPatternExpressionSyntax pattern)
             {
                 if (pattern.Type is not null)
                 {
                     if (EvalConstStructParam(pattern.Type, pattern, scope) is { } record) return record.Full;
+                    declared = pattern.Type;
                     type = ResolveExplicitParamType(pattern.Type, scope);
                 }
-                return type is (uint width, bool signed, var dims) &&
-                    TryEvalPackedPattern(pattern, width, dims, 0, scope, null, 0, out var value) ? value.Resize(width, signed) : null;
+                if (type is not (uint width, bool signed, var dims)) return null;
+                // A type name can stand for a packed array of structures.
+                var element = declared switch
+                {
+                    NamedTypeSyntax { Name: ScopedNameSyntax { Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax name } } =>
+                        PackageTypedef(package.Identifier.ValueText, name.Identifier.ValueText)?.ElemStructTs,
+                    NamedTypeSyntax { Name: IdentifierNameSyntax name } => scope.LookupTypedef(name.Identifier.ValueText)?.ElemStructTs,
+                    _ => null,
+                };
+                int recordAxes = element is null ? 0 : PackedRecordAxes(new TypeInfo { ElemStructTs = element, PackedDims = dims, Width = width });
+                return TryEvalPackedPattern(pattern, width, dims, 0, scope, null, 0, out var value, element, recordAxes) ? value.Resize(width, signed) : null;
             }
             return EvalConstBits(expr, scope, null, 0, type?.Width ?? 0);
         }
@@ -390,8 +400,9 @@ public sealed partial class UhdmElaborator
 
         // IEEE 1800-2023 10.9.1. Items fill the outermost remaining dimension from its
         // left bound. A vector without written dimensions is indexed [width-1:0].
+        // The items of dimension recordAxes are values of the structure record.
         private bool TryEvalPackedPattern(AssignmentPatternExpressionSyntax pattern, uint width, (long Left, long Right)[] dims, int dim,
-            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
+            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, UhdmNode? record = null, int recordAxes = 0)
         {
             result = default;
             if (depth > 256 || width is 0 or > 65536) return false;
@@ -404,8 +415,15 @@ public sealed partial class UhdmElaborator
 
             bool Lane(ExpressionSyntax expr, out ConstBits lane)
             {
+                if (record is not null && dim + 1 == recordAxes && StripParens(expr) is AssignmentPatternExpressionSyntax)
+                {
+                    lane = default;
+                    if (EvalConstStructByTs(record, expr, scope, 0) is not { } fields) return false;
+                    lane = fields.Full.Resize(laneWidth, false);
+                    return true;
+                }
                 if (StripParens(expr) is AssignmentPatternExpressionSyntax { Type: null } nested)
-                    return TryEvalPackedPattern(nested, laneWidth, dims, dim + 1, scope, frame, depth + 1, out lane);
+                    return TryEvalPackedPattern(nested, laneWidth, dims, dim + 1, scope, frame, depth + 1, out lane, record, recordAxes);
                 if (!TryEvalConstBits(expr, scope, frame, depth + 1, out lane, laneWidth)) return false;
                 lane = CoerceParamBits(expr, lane, (laneWidth, false));
                 return true;
@@ -505,7 +523,7 @@ public sealed partial class UhdmElaborator
                     return true;
                 }
             }
-            else if (EvalParamBits(actual, caller, typeInfo) is ConstBits value)
+            else if (EvalParamBits(actual, caller, typeInfo, type) is ConstBits value)
             {
                 value = CoerceParamBits(actual, value, target);
                 EmitParameter(scope, inst, type, decl, name, value.ToI64(), false, true, sm, value);
