@@ -813,7 +813,12 @@ public sealed partial class UhdmElaborator
             }
             wrapped.PackedLevelSigned = pls;
             packedSignsByTs[pts] = pls;
-            if (wrapped.ElemStructTs is not null) elemStructTsByTs[pts] = wrapped.ElemStructTs;
+            if (wrapped.ElemStructTs is not null)
+            {
+                elemStructTsByTs[pts] = wrapped.ElemStructTs;
+                // The last range covers the bits of one element. Its members are only known from the type.
+                pts.SetRef("Elem_typespec", WrapRefTypespec(wrapped.ElemStructTs, pts));
+            }
             if (wrapped.PackedDims.Length >= 2 || (wrapped.ElemStructTs is not null && wrapped.PackedDims.Length >= 1))
                 packedDimsByTs[pts] = wrapped.PackedDims;
             return wrapped;

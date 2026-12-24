@@ -199,6 +199,8 @@ public sealed partial class UhdmElaborator
             }
             node.Parent = parent;
             SetLoc(node, locSyn, sm);
+            // A sequence is covered once for each of its matches, a property once for each attempt.
+            if (cas.Kind == SyntaxKind.CoverSequenceStatement) node.SetBool("VpiIsCoverSequence", true);
             if (cas.Label is not null && !cas.Label.Name.IsEmpty)
                 node.SetString("VpiName", cas.Label.Name.ValueText);
             if (outerAttrs is { } oa)
