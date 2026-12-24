@@ -1293,6 +1293,7 @@ public sealed partial class UhdmElaborator
             if (callerScope!=null) callerScope.ChildScopes[instName]=scope;
             else topScopes[instName]=scope;
 
+            DeclareRemainingParameters(scope, inst, def.Syntax.Members.Items, def.Syntax.Header.Parameters, sm);
             if (mod.Kind == SyntaxKind.InterfaceDeclaration) CheckModportNames(mod, scope, sm);
             return inst;
         }
@@ -2871,6 +2872,7 @@ public sealed partial class UhdmElaborator
             parent.ChildScopes[bname]=child;
             PrepareGenerateDefParams(parentNode, bname, gb, child, gs, sm);
             ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
+            DeclareRemainingParameters(child, gs, gb.Members.Items, null, sm);
             // Verilator exposes the named loop in a bare, unnamed wrapper.
             // Preserve the actual generated scope. Only add a lookup alias
             // for an otherwise unambiguous single-loop wrapper.
@@ -2937,7 +2939,10 @@ public sealed partial class UhdmElaborator
 
                 PrepareGenerateDefParams(parentNode, scName, lg.Block, iterScope, gs, sm);
                 if (lg.Block is not null)
+                {
                     ElaborateGenerateMember(lg.Block, iterScope, gs, sm, depth + 1);
+                    if (lg.Block is GenerateBlockSyntax body) DeclareRemainingParameters(iterScope, gs, body.Members.Items, null, sm);
+                }
 
                 long? next = lg.IterationExpr switch
                 {
@@ -4697,6 +4702,7 @@ public sealed partial class UhdmElaborator
                     }
                     else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
                 }
+                if (isNet) MarkNetArray(arr);
                 // No declaration may lose its initial value.
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package &&
                     IsSequence(arr) && arr.GetFieldRef("Expr")==null && decl.Initializer?.Expr is { } remaining && remaining is not InvocationExpressionSyntax)
