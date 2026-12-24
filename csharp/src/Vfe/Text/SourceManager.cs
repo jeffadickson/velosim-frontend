@@ -57,6 +57,14 @@ public sealed class SourceManager
     /// <summary>Canonical paths of every source file and transitively included header read so far.</summary>
     public IReadOnlyCollection<string> LoadedFilePaths => _fileCache.Keys;
 
+    /// <summary>True when the text of some loaded file contains <paramref name="text"/>.</summary>
+    public bool AnySourceContains(string text)
+    {
+        foreach (var entry in _buffers)
+            if (entry is FileBufferInfo file && file.Data.Contains(text, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     public void AddUserDirectory(string path) => _includeDirs.Add(path);
     public void AddSystemDirectory(string path) => _systemIncludeDirs.Add(path);
 

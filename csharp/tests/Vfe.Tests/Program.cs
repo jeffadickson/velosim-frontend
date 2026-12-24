@@ -17151,6 +17151,45 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
 });
 
+RunTest("coverage_controls_keep_their_place_in_the_source", () =>
+{
+    var rt = ElabOk("""
+        module t(input logic clk);
+          logic s /*verilator fsm_state*/;
+          // verilator coverage_off
+          always_ff @(posedge clk) begin
+            // verilator coverage_block_off
+            s <= !s;
+          end
+          // verilator coverage_on
+          // verilator coverage_offline is not a control, and neither is coverage_off
+        endmodule
+        """, "coverage_controls.sv");
+    AssertEq(string.Join(" ", rt.GetFactory(UhdmObjectType.Attribute).Where(a => a.Name.StartsWith("vfe.pragma.", StringComparison.Ordinal))
+            .OrderBy(a => a.LineNo).Select(a => $"{a.Name["vfe.pragma.".Length..]}@{a.LineNo}:{a.ColumnNo}")),
+        "fsm_state@2:11 coverage_off@3:3 coverage_block_off@5:5 coverage_on@8:3");
+});
+
+RunTest("covered_sequences_differ_from_covered_properties", () =>
+{
+    var rt = ElabOk("""
+        module t(input logic clk, a);
+          p: cover property (@(posedge clk) a ##[1:2] a);
+          s: cover sequence (@(posedge clk) a ##[1:2] a);
+        endmodule
+        """, "cover_sequence.sv");
+    AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.Cover).OrderBy(c => c.Name, StringComparer.Ordinal)
+        .Select(c => $"{c.Name}={c.GetFieldBool("VpiIsCoverSequence")}")), "p=False,s=True");
+});
+
+RunTest("packed_structure_arrays_name_their_element_type", () =>
+{
+    var rt = ElabOk("module t; typedef struct packed {logic hi; logic [1:0] lo;} pair_t; pair_t [1:0] pairs; endmodule", "packed_pairs.sv");
+    var pairs = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name.EndsWith('t')).GetFieldList("Variables").Single(v => v.Name == "pairs");
+    var element = pairs.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(string.Join(",", element.GetFieldList("Members").Select(m => m.Name)), "hi,lo");
+});
+
 RunTest("unnamed_blocks_with_declarations_are_numbered_in_source_order", () =>
 {
     var tree = SyntaxTree.FromText("""
