@@ -47,7 +47,9 @@ public sealed partial class UhdmElaborator
                 count*=length;
             }
             var record=ResolveStructTypespecNode(pd.Type,target);
-            if (pd.Type is not IntegerTypeSyntax && record?.GetFieldBool("VpiPacked")!=true)
+            bool integral=pd.Type is IntegerTypeSyntax || pd.Type is NamedTypeSyntax && record==null &&
+                ResolveDataType(pd.Type,target,null,sm) is {AliasKind:null,ElemStructTs:null,Typespec:{ } element} && IsIntegralTypespec(element);
+            if (!integral && record?.GetFieldBool("VpiPacked")!=true)
                 return Invalid("unsupported element type");
             var (width,signed)=ResolveTypeWidthConst(pd.Type,target);
             if (width is 0 or >65536) return Invalid("invalid element width");

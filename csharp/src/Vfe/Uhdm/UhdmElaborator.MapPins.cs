@@ -1,3 +1,4 @@
+using Vfe.Parsing;
 using Vfe.Syntax;
 using Vfe.Text;
 
@@ -20,6 +21,9 @@ public sealed partial class UhdmElaborator
                 element.Width is <1 or >32 || element.AliasRange!=null) return false;
             long Width(VariableDimensionSyntax axis)
             {
+                if (axis.Specifier is RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax {Expr:IntegerTypeSyntax
+                    {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.LongIntType} fixedType}})
+                    return ResolveDataType(fixedType,scope,map,sm).Width;
                 if (axis.Specifier is not RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax
                     {Expr:IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.LogicType} bits}} ||
                     bits.Dimensions.Count!=1 || bits.Dimensions.Items.Any(d=>EvalDimRange(d,scope,false)==null)) return 0;
@@ -68,6 +72,22 @@ public sealed partial class UhdmElaborator
             if (convertIndex && width is >=1 and <=65536)
                 return value.ResizeWithExt((uint)width,value.IsSigned,false);
             return value.Width==width ? value : null;
+        }
+
+        // Convert each runtime index to its own axis before joining them.
+        private UhdmNode? RuntimePairKey(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (!pairedKeys.TryGetValue(map,out var axes) || axes.Outer==0 || axes.Outer+axes.Inner>64 ||
+                sparseRows.Contains(map) || fixedMapRows.ContainsKey(map) || indices.Count!=2 ||
+                indices[0].Selector is not BitSelectSyntax outer || indices[1].Selector is not BitSelectSyntax inner) return null;
+            var location=indices[0].OpenBracket.Location;
+            ExpressionSyntax Convert(ExpressionSyntax index,long width) => new CastExpressionSyntax(MakeInteger(width,location),
+                MakeToken(TokenKind.Apostrophe,"'",location),new ParenthesizedExpressionSyntax(
+                    MakeToken(TokenKind.OpenParenthesis,"(",location),index,MakeToken(TokenKind.CloseParenthesis,")",location)));
+            return LowerExpr(new ConcatenationExpressionSyntax(MakeToken(TokenKind.OpenBrace,"{",location),
+                new SeparatedSyntaxList<ExpressionSyntax>([Convert(outer.Expr,axes.Outer),MakeToken(TokenKind.Comma,",",location),
+                    Convert(inner.Expr,axes.Inner)]),MakeToken(TokenKind.CloseBrace,"}",location)),scope,parent,sm);
         }
 
         private UhdmNode? LiteralKey(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,

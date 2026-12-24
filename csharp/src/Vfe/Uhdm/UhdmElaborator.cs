@@ -563,6 +563,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, SourceManager Sm)> portDefaults = [];
         private readonly Dictionary<UhdmNode, ScopeContext> preBuiltFnScopes = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (FunctionDeclarationSyntax Fd, ScopeContext Scope, SourceManager Sm)> pendingFuncSigs = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, (DPIImportSyntax Dpi, ScopeContext Scope, SourceManager Sm)> pendingDpiSigs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, ScopeContext DefScope, SourceManager Sm)> formalDefaultAst = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> sequenceFormals = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
@@ -1346,7 +1347,7 @@ public sealed partial class UhdmElaborator
                                         }
                                         continue;
                                     }
-                                    if (EvalConstBits(ie, rootScope, null, 0) is ConstBits bv)
+                                    if (EvalParamBits(ie, rootScope, explicitTypeInfo) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         rootScope.Params[pname] = cb.ToI64();
@@ -1354,7 +1355,7 @@ public sealed partial class UhdmElaborator
                                         continue;
                                     }
                                 }
-                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? 0 : 0;
+                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? ReportUnresolvedParameter(decl, pname, sm) : 0;
                                 rootScope.Params[pname] = val;
                                 if (explicitWs is (uint ew, bool es))
                                     rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
@@ -1608,6 +1609,7 @@ public sealed partial class UhdmElaborator
             foreach (var (unbound,source) in externalMembers)
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
+            CheckProceduralAssigns();
             PublishClasses(design);
             if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
                 string.IsNullOrEmpty(options.TopModule) &&
@@ -1823,7 +1825,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (m is DPIImportSyntax dpiImp)
                 {
-                    ElaborateDpiImport(dpiImp, scope, proto, ifcName + ".", sm);
+                    ElaborateDpiImport(dpiImp, scope, proto, ifcName + ".", sm, deferSignature: true);
                 }
                 else if (m is DPIExportSyntax dpiExp)
                 {
@@ -1979,6 +1981,8 @@ public sealed partial class UhdmElaborator
 
             foreach (var fd in protoFuncs)
                 PreElaborateFunctionSignature(fd, scope, sm);
+            foreach (var dpi in flatMembers.OfType<DPIImportSyntax>())
+                EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
             foreach (var fd in protoFuncs)
                 ElaborateFunctionBody(fd, scope, sm);
 

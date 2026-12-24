@@ -9787,13 +9787,13 @@ RunTest("unsupported_procedural_statements_fail_cleanly", () =>
 {
     var cases = new (string Stmt, string ExpectedCode)[]
     {
-        ("assign a = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
-        ("deassign a;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("assign a[0] = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("deassign a[0];", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
         ("force a;", "VFE_MALFORMED_FORCE"),
     };
     foreach (var (stmt, expectedCode) in cases)
     {
-        string src = $"module t; event ev1, ev2; logic a, b; initial begin {stmt} end endmodule";
+        string src = $"module t; event ev1, ev2; logic [1:0] a; logic b; initial begin {stmt} end endmodule";
         var tree = SyntaxTree.FromText(src);
         AssertTrue(tree.Diagnostics.Count == 0, $"parse failed for {stmt}");
         var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
@@ -16279,6 +16279,60 @@ RunTest("dpi_open_array_formals_named_on_function", () =>
     AssertEq(Open("h"), "d1:1");
 });
 
+RunTest("dpi_formals_resolve_named_types", () =>
+{
+    // Subroutines are collected before typedefs and parameters are elaborated.
+    const string src = """
+        package p;
+          typedef struct packed { byte hi; byte lo; } pair_t;
+          typedef logic [69:0] wide_t;
+          import "DPI-C" function chandle p_imp(input pair_t s, output wide_t w);
+          class user;
+            int got;
+            function new(int v); got = twice(v); endfunction
+          endclass
+          function automatic int twice(int v); return v * 2; endfunction
+        endpackage
+        module leaf #(parameter int N = 3);
+          typedef bit [15:0] half_t;
+          import "DPI-C" function void m_imp(input half_t v[N]);
+        endmodule
+        module t;
+          import p::*;
+          leaf #(.N(5)) x();
+          user u;
+          initial u = new(4);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_named.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_named");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    UhdmNode[] Formals(string name) => rt.GetFactory(UhdmObjectType.Function).First(n => n.Name == name).GetFieldList("Io_decls").ToArray();
+    var imp = Formals("p_imp");
+    AssertEq(string.Join(",", imp.Select(f => f.GetFieldInt("VpiSize"))), "16,70");
+    AssertEq(Formals("m_imp").Length, 1);
+    var type = Formals("m_imp")[0].GetFieldRef("Typespec");
+    if (type?.ObjectType == UhdmObjectType.RefTypespec) type = type.GetFieldRef("Actual_typespec");
+    AssertEq(type!.ObjectType, UhdmObjectType.ArrayTypespec);
+});
+
+RunTest("dpi_system_style_names_call_the_import", () =>
+{
+    const string src = """
+        import "DPI-C" c_task = function void \$c_task (int i);
+        import "DPI-C" c_func = function int \$c_func (int i);
+        module t;
+          int r;
+          initial begin $c_task(1); r = $c_func(2); end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_dollar.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_dollar");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.FuncCall).Count(n => n.Name is "$c_task" or "$c_func"), 2);
+    AssertEq(rt.GetFactory(UhdmObjectType.SysFuncCall).Count(n => n.Name.StartsWith("$c_")), 0);
+});
+
 RunTest("string_params_fold_typename_and_pattern_format", () =>
 {
     const string src = """
@@ -16297,6 +16351,359 @@ RunTest("string_params_fold_typename_and_pattern_format", () =>
     var texts = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToList();
     AssertTrue(texts.Any(v => v.Contains("[string]", StringComparison.Ordinal)), "folded $typename text");
     AssertTrue(texts.Any(v => v.Contains("'{f:10, s:20}", StringComparison.Ordinal)), "folded %p text");
+});
+
+static (Dictionary<string, string> Params, string Errors) ElabParams(string src, string file)
+{
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, file)], new ElaborationOptions { TopModule = "t" });
+    if (!res.TryGetValue(out var db, out var err)) return ([], err?.Message ?? "failed");
+    var values = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var p in UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Parameter))
+        values[p.Name] = $"{p.GetFieldString("VpiValue")}/{p.GetFieldInt("VpiSize")}";
+    return (values, string.Empty);
+}
+
+static void AssertParams(string src, string file, params (string Name, string Value)[] expected)
+{
+    var (values, errors) = ElabParams(src, file);
+    AssertEq(errors, string.Empty);
+    foreach (var (name, value) in expected) AssertEq(values.GetValueOrDefault(name), value, $"{name}: expected {value}, got {values.GetValueOrDefault(name)}");
+}
+
+// Expected values were checked with slang 12.2 and Verilator.
+RunTest("constant_expression_uses_assignment_context", () => AssertParams("""
+    module t;
+      localparam logic [7:0] S = 200;
+      localparam logic [39:0] A = 195 << 35;
+      localparam int C = S + S;
+      localparam logic signed [7:0] N = -8'sd100;
+      localparam int CC = N + N;
+      localparam logic [15:0] M1 = {1'b1 ? 4'hf : 8'h1, 1'b1} + S;
+      localparam logic [99:0] D = 100'hfffffffffffffffffffffffff / 100'd3;
+      localparam int F = 32'd4294967295 % 7;
+      localparam int IN = 3 inside {[1:4], 9};
+      localparam int CB = $countbits(8'b0001_0110, '1);
+    endmodule
+    """, "const_context.sv",
+    ("A", "HEX:1800000000/40"), ("C", "INT:400/32"), ("CC", "INT:-200/32"), ("M1", "HEX:e7/16"),
+    ("D", "HEX:5555555555555555555555555/100"), ("F", "INT:3/32"), ("IN", "INT:1/32"), ("CB", "INT:3/32")));
+
+RunTest("packed_assignment_pattern_parameters", () => AssertParams("""
+    package pk;
+      typedef enum logic [1:0] { DIS, PAR, MRG } u_t;
+      typedef u_t [0:2] f_t;
+      typedef logic [3:0][7:0] b4_t;
+    endpackage
+    module sub #(parameter pk::b4_t OVR = '{default: 0}, parameter logic [7:0] BITS = 0)(); endmodule
+    module t;
+      parameter pk::f_t IDX = '{default: pk::PAR, 1: pk::MRG};
+      parameter pk::f_t POS = '{pk::PAR, pk::DIS, pk::MRG};
+      localparam logic [3:0][7:0] KEY = '{1: 8'd20, 3: 8'd40, default: 8'd99};
+      localparam logic [1:0][1:0][3:0] NEST = '{'{1, 2}, '{default: 7}};
+      localparam logic [3:0][3:0] REP = '{2{1, 2}};
+      localparam int TYPED = int'{default: 1};
+      typedef struct packed { logic [1:0] addr; logic sel; logic [2:0] z; } rec_t;
+      localparam rec_t REC = '{addr: '{default: '1}, sel: 1'b0, z: '{1, 0, 1}};
+      sub #(.OVR('{1, 2, 3, 4}), .BITS('{default: 1})) s();
+    endmodule
+    """, "packed_pattern_param.sv",
+    ("IDX", "HEX:19/6"), ("POS", "HEX:12/6"), ("KEY", "HEX:28631463/32"), ("NEST", "HEX:1277/16"),
+    ("REP", "HEX:1212/16"), ("TYPED", "INT:-1/32"), ("REC", "HEX:35/6"), ("OVR", "HEX:1020304/32"), ("BITS", "HEX:ff/8")));
+
+RunTest("constant_operands_keep_their_syntax_and_scope", () => AssertParams("""
+    parameter int SHARED = 42;
+    module t;
+      localparam int SHARED = 19;
+      localparam int OUTER = $unit::SHARED;
+      typedef enum int { FOO = 2, BAR = 6, BAZ } e_t;
+      localparam e_t CUR = BAR;
+      localparam e_t LOW = CUR.first;
+      localparam e_t HIGH = CUR.last();
+      localparam CAT = $unsigned(({8'h12, 8'h34}));
+      localparam PAR = $unsigned((^{8'h12, 8'h34}));
+    endmodule
+    """, "const_operands.sv",
+    ("OUTER", "INT:42/32"), ("LOW", "INT:2/32"), ("HIGH", "INT:7/32"), ("CAT", "HEX:1234/16"), ("PAR", "HEX:1/1")));
+
+RunTest("real_function_call_keeps_its_type", () =>
+{
+    const string src = """
+        module t;
+          function real fr(real x); return x; endfunction
+          initial $display("%0.1f", fr(3));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "real_call.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "real_call");
+    var call = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args")[1];
+    AssertEq(call.ObjectType, UhdmObjectType.FuncCall);
+});
+
+RunTest("unresolved_values_are_errors_not_zero", () =>
+{
+    void Rejects(string body, string code)
+    {
+        var (_, errors) = ElabParams($"module sub #(parameter int V = 5)(); endmodule\nmodule t; {body} endmodule", "unresolved.sv");
+        AssertTrue(errors.Contains(code, StringComparison.Ordinal), $"{body}: expected {code}, got '{errors}'");
+        AssertTrue(errors.Contains("unresolved.sv:2", StringComparison.Ordinal), $"{body}: expected a source line, got '{errors}'");
+    }
+    Rejects("int v; localparam int P = v;", "VFE_UNRESOLVED_PARAMETER");
+    Rejects("int v; sub #(.V(v)) s();", "VFE_UNRESOLVED_PARAMETER");
+    Rejects("typedef union tagged { void A; int B; } u_t; initial $display(\"%p\", tagged B 3);", "VFE_UNSUPPORTED_EXPR");
+    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial if (u matches tagged C .n) $finish;", "VFE_UNSUPPORTED_PATTERN");
+    Rejects("typedef struct { int m[2][3]; } r_t; r_t r; initial r.m[2][0] = 1;", "VFE_RECORD_ARRAY");
+});
+
+RunTest("if_condition_accepts_implication_and_equivalence", () =>
+{
+    const string src = """
+        module t;
+          logic a, b, c; int n;
+          always_comb begin
+            if (a -> b) n = 1; else if (a <-> b) n = 2;
+            if (a &&& b &&& c) n = 3;
+          end
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(src, "if_implies.sv");
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "if_implies");
+    var ops = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation).Select(o => o.GetFieldInt("VpiOpType")).ToList();
+    AssertEq(ops.Count(o => o == UhdmVpi.VpiLogAndOp), 2);
+    AssertEq(ops.Count(o => o != UhdmVpi.VpiLogAndOp), 2);
+});
+
+static UhdmDatabase ElabOk(string src, string file)
+{
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, file)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? file);
+    return UhdmDatabase.Load(db!.ToPackedBytes());
+}
+
+static string CastWidths(UhdmNode concat) => string.Join(",", concat.GetFieldList("Operands").Select(o => o.GetFieldInt("VpiSize")));
+
+// The names and values below were simulated end to end with VeloSim.
+RunTest("tagged_unions_lower_to_tag_and_members", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef union tagged { void None; int Num; struct { logic [3:0] x, y; } Pos; } u_t;
+          typedef union tagged packed { void None; bit [7:0] B; bit [15:0] W; } p_t;
+          u_t u; p_t p; int r;
+          initial begin
+            u = tagged Num 5;
+            u = tagged None;
+            p = tagged W 16'h1234;
+            if (u matches tagged Pos '{.x, .y} &&& x < y) r = x; else r = 1;
+            case (u) matches
+              tagged Num .n &&& n > 3: r = n;
+              tagged None: r = 2;
+              default: r = 3;
+            endcase
+            r = u matches tagged Num .n ? n : 0;
+          end
+        endmodule
+        """, "tagged.sv");
+    var tagged = rt.GetFactory(UhdmObjectType.StructTypespec).First(s => s.GetFieldList("Members").Any(m => m.Name == "__vfe_tag"));
+    AssertEq(string.Join(",", tagged.GetFieldList("Members").Select(m => m.Name)), "__vfe_tag,Num,Pos");
+    var packed = rt.GetFactory(UhdmObjectType.UnionTypespec).First(s => s.GetFieldBool("VpiTagged"));
+    AssertEq(string.Join(",", packed.GetFieldList("Members").Select(m => m.Name)), "B,W,__vfe_all");
+    var all = packed.GetFieldList("Members")[2].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(all.GetFieldList("Ranges")[0].GetFieldRef("Left_expr")!.GetFieldString("VpiValue").Split(':')[1], "17");
+    // Two matches need a flag: one has a guard and an else, the other a guarded item.
+    AssertEq(rt.GetFactory(UhdmObjectType.BitVar).Count(v => v.Name == "__vfe_hit"), 2);
+});
+
+RunTest("struct_patterns_size_each_member", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef struct { bit [4:0] a; byte b; } in_t;
+          typedef struct { in_t s; logic [39:0] w; byte v[2]; } out_t;
+          out_t o; in_t arr[2]; int x, y;
+          function automatic void f(in_t i); endfunction
+          function automatic in_t g(int p); return '{b: p, a: 1}; endfunction
+          initial begin
+            o.s = '{b: x, a: y};
+            arr[1] = '{b: x, a: y};
+            f('{b: x, a: y});
+            o = '{w: x, s: '{b: x, a: y}, v: '{default: y}};
+          end
+        endmodule
+        """, "record_pattern.sv");
+    var concats = rt.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp).ToList();
+    AssertEq(concats.Count(c => CastWidths(c) == "5,8"), 4);
+    AssertEq(concats.Count(c => CastWidths(c) == "5,8,40,8,8"), 1);
+    foreach (var c in concats.Where(c => CastWidths(c) == "5,8" && c.GetFieldList("Operands")[0].ObjectType == UhdmObjectType.Operation))
+        AssertEq(c.GetFieldList("Operands")[0].GetFieldList("Operands")[0].Name, "y");
+});
+
+RunTest("struct_member_matrix_selects_whole_elements", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef struct { int k; byte m[2][3]; } r_t;
+          r_t r; int x;
+          initial x = r.m[1][0];
+        endmodule
+        """, "record_matrix.sv");
+    AssertEq(rt.GetFactory(UhdmObjectType.BitSelect).Count, 0);
+    var element = rt.GetFactory(UhdmObjectType.PartSelect).Single(p => p.GetFieldBool("VpiStructMember"));
+    string Bound(string name) => element.GetFieldRef(name)!.GetFieldString("VpiValue").Split(':')[1];
+    AssertEq(Bound("Left_range") + ":" + Bound("Right_range"), "23:16");
+    AssertTrue(element.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldBool("VpiSigned"), "a byte element is signed");
+});
+
+RunTest("procedural_assign_overrides_like_force", () =>
+{
+    var plain = ElabOk("module t; logic [3:0] r, a, b; initial begin assign r = a; deassign r; assign {a, b} = 1; deassign {a, b}; end endmodule", "proc_assign.sv");
+    AssertEq(plain.GetFactory(UhdmObjectType.Force).Count, 2);
+    AssertEq(plain.GetFactory(UhdmObjectType.Release).Count, 2);
+
+    // With both on one variable, a release falls back to the assignment.
+    var both = ElabOk("module t; logic [3:0] r, a; initial begin assign r = a; force r = 3; release r; deassign r; end endmodule", "proc_both.sv");
+    AssertEq(string.Join(",", both.GetFactory(UhdmObjectType.Force).Select(f => $"{f.GetFieldRef("Lhs")!.Name}={f.GetFieldRef("Rhs")!.Name}").Order(StringComparer.Ordinal)),
+        "__vfe_assign_r=a,r=,r=__vfe_assign_r,r=__vfe_assign_r");
+    AssertEq(both.GetFactory(UhdmObjectType.LogicVar).Single(v => v.Name == "__vfe_assign_r").GetFieldInt("VpiSize"), 4);
+
+    // A force the shadow cannot see is an error, not a wrong value.
+    var (_, errors) = ElabParams("module s; logic r; initial assign r = 1; endmodule\nmodule t; s u(); initial force u.r = 0; endmodule", "proc_path.sv");
+    AssertTrue(errors.Contains("VFE_UNSUPPORTED_PROCEDURAL_ASSIGN", StringComparison.Ordinal), $"expected an error, got '{errors}'");
+});
+
+RunTest("external_methods_match_by_type_and_name", () =>
+{
+    var rt = ElabOk("""
+        package p; function automatic int twice(int v); return v * 2; endfunction endpackage
+        class B; virtual function int id(); return 1; endfunction endclass
+        class A extends B;
+          typedef int my_t;
+          extern function new(int x = 7, int y = 2);
+          extern virtual function int id();
+          extern local static function int stat(int a);
+          extern function int both(input int a, output int b);
+          extern function my_t alias_type(my_t z);
+          extern function automatic int omitted(int q = 9);
+          function int doubled(int v); return p::twice(v); endfunction
+        endclass
+        function A::new(int x = 7, int y = 2); endfunction
+        function int A::id(); return 2; endfunction
+        function int A::stat(int a); return a; endfunction
+        function int A::both(input int a, output int b); b = a; return a; endfunction
+        function A::my_t A::alias_type(my_t z); return z; endfunction
+        function automatic int A::omitted(int q); return q; endfunction
+        module t; A a; initial a = new; endmodule
+        """, "extern.sv");
+    var methods = rt.GetFactory(UhdmObjectType.ClassDefn).Single(c => c.Name == "A").GetFieldList("Task_funcs");
+    foreach (string name in new[] { "id", "stat", "both", "alias_type", "omitted" })
+        AssertTrue(methods.Single(m => m.Name == name).GetFieldRef("Stmt") is not null, $"{name} has its body");
+
+    foreach (string body in new[] { "function byte A::f(int a); return 1; endfunction", "function int A::f(byte a); return 1; endfunction",
+        "function int A::f(int b); return 1; endfunction", "function int A::f(int a = 3); return 1; endfunction" })
+    {
+        var (_, errors) = ElabParams($"class A; extern function int f(int a); endclass\n{body}\nmodule t; A a; endmodule", "extern_bad.sv");
+        AssertTrue(errors.Contains("VFE_INVALID_EXTERNAL_METHOD", StringComparison.Ordinal), $"{body}: '{errors}'");
+    }
+});
+
+RunTest("constructor_arguments_bind_by_name", () =>
+{
+    var rt = ElabOk("""
+        class C; int s; function new(int a = 1, int b = 2, int c = 3); s = a; endfunction endclass
+        module t; C o; initial o = new(.c(30), .a(10)); endmodule
+        """, "ctor_named.sv");
+    var call = rt.GetFactory(UhdmObjectType.FuncCall).Single(c => c.Name == "new");
+    AssertEq(string.Join(",", call.GetFieldList("Tf_call_args").Select(a => a.GetFieldString("VpiValue").Split(':')[1])), "10,2,30");
+});
+
+RunTest("local_types_and_parameters_in_function_bodies", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          function automatic int f(int d);
+            typedef struct packed { logic [7:0] r; int i; } e_t;
+            localparam e_t T[2] = '{'{r: "1", i: 5}, '{r: "2", i: 6}};
+            localparam type b_t = logic [7:0];
+            localparam b_t [2:0] P = {"9", "8", "7"};
+            localparam b_t C = "x";
+            return T[1].i + P[2] + C;
+          endfunction
+          int x;
+          initial begin
+            typedef struct packed { logic [3:0] a, b; } p_t;
+            localparam p_t Q = '{b: 3, a: 4};
+            localparam int R[2] = '{7, 8};
+            x = Q.a + R[1] + f(0);
+          end
+        endmodule
+        """, "local_params.sv");
+    var values = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToList();
+    // T[1] as a whole, P[2], C, Q.a and R[1].
+    foreach (string value in new[] { "HEX:3200000006", "HEX:39", "HEX:78", "HEX:4", "INT:8" })
+        AssertTrue(values.Contains(value), $"no constant {value} in {string.Join(" ", values)}");
+});
+
+RunTest("keyed_and_named_array_parameters", () =>
+{
+    var rt = ElabOk("""
+        module sub #(parameter type I = logic [4:0], parameter I S[3:0][1:0] = '{default: 1},
+                     parameter string N[2] = '{default: "q"}, parameter string M[3] = '{1: "mid", default: "d"})();
+          logic [4:0] v; string a, b;
+          initial begin v = S[3][1]; a = N[1]; b = M[1]; end
+        endmodule
+        module t;
+          typedef logic [4:0] id_t;
+          localparam id_t X[3:0][1:0] = '{default: '{9, 8}};
+          sub #(.S(X), .N('{2{"r"}})) u();
+        endmodule
+        """, "keyed_params.sv");
+    var values = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToList();
+    foreach (string text in new[] { "STRING:r", "STRING:mid" }) AssertTrue(values.Contains(text), $"no {text} in {string.Join(" ", values)}");
+});
+
+RunTest("interface_ports_on_instance_arrays", () =>
+{
+    var rt = ElabOk("""
+        interface bus(input int p); int data; endinterface
+        module sub(input int k, bus b); int got; always_comb got = b.data + k; endmodule
+        module t;
+          int prim[4]; int ks[2];
+          bus i[4](prim[0:3]);
+          sub s[2](ks, i[1:2]);
+        endmodule
+        """, "iface_lanes.sv");
+    string Conn(string instance, string port) =>
+        rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == instance).GetFieldList("Ports").Single(p => p.Name == port).GetFieldRef("High_conn") is { } high
+            ? high.ObjectType == UhdmObjectType.HierPath ? high.GetFieldString("VpiFullName")
+                : $"{high.Name}[{high.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue").Split(':')[1]}]" : "open";
+    AssertEq(Conn("s[0]", "b.data") + " " + Conn("s[1]", "b.data") + " " + Conn("s[1]", "k"), "i[1].data i[2].data ks[1]");
+
+    var (_, errors) = ElabParams("interface bus; int d; endinterface\nmodule sub(bus b); endmodule\nmodule t; bus i[3](); sub s[2](i); endmodule", "iface_count.sv");
+    AssertTrue(errors.Contains("VFE_INTERFACE_SHAPE", StringComparison.Ordinal), $"expected a size error, got '{errors}'");
+    (_, errors) = ElabParams("module sub(input int k); endmodule\nmodule t; int a[3]; sub s[3](a[2:0]); endmodule", "slice_order.sv");
+    AssertTrue(errors.Contains("VFE_INSTANCE_PORT_WIDTH", StringComparison.Ordinal), $"expected a slice error, got '{errors}'");
+});
+
+RunTest("modport_expression_selects_part_of_a_signal", () =>
+{
+    var rt = ElabOk("""
+        interface bus; logic [15:0] a; logic [7:0] b; modport m(input .in(a[11:4]), output .o(b[2])); endinterface
+        module sub(bus.m i); assign i.o = i.in[0]; endmodule
+        module t; bus x(); sub s(x); endmodule
+        """, "modport_part.sv");
+    var ports = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "s").GetFieldList("Ports");
+    AssertEq(string.Join(",", ports.Select(p => $"{p.Name}:{p.GetFieldInt("VpiSize")}")), "i.in:8,i.o:1");
+    var (_, errors) = ElabParams("interface bus; logic [7:0] a; modport m(input .in(a[9:2])); endinterface\nmodule sub(bus.m i); endmodule\nmodule t; bus x(); sub s(x); endmodule", "modport_range.sv");
+    AssertTrue(errors.Contains("VFE_MODPORT_ALIAS", StringComparison.Ordinal), $"expected a range error, got '{errors}'");
+});
+
+RunTest("associative_array_with_two_int_keys", () =>
+{
+    var rt = ElabOk("module t; logic [7:0] m[int][byte]; int a, b; initial begin m[-1][2] = 5; m[a][b] = 6; end endmodule", "pair_int.sv");
+    var keys = rt.GetFactory(UhdmObjectType.BitSelect).Where(s => s.Name == "m").Select(s => s.GetFieldRef("VpiIndex")!).ToList();
+    AssertEq(keys.Count, 2);
+    AssertEq(keys.Single(k => k.ObjectType == UhdmObjectType.Constant).GetFieldInt("VpiSize"), 40);
+    AssertEq(CastWidths(keys.Single(k => k.ObjectType == UhdmObjectType.Operation)), "32,8");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

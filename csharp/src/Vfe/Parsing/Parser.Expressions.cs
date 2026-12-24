@@ -33,23 +33,19 @@ public sealed partial class Parser
                 break;
             }
 
-            if (minPrec <= 3 && kind is TokenKind.Question or TokenKind.MatchesKeyword or TokenKind.TripleAnd)
+            if (kind is TokenKind.MatchesKeyword or TokenKind.TripleAnd or TokenKind.Question)
             {
+                // `matches` and `&&&` also occur in the predicate of an if statement.
+                // They belong to a conditional expression only when a `?` follows.
+                if (minPrec > 3 || kind != TokenKind.Question && !IsConditionalExpressionAhead()) break;
                 var condPred = ParseConditionalPredicateRest(left);
-                if (Base.PeekKind() == TokenKind.Question)
-                {
-                    var q = Base.Consume();
-                    var attrs = ParseAttributes();
-                    var trueExpr = ParseSubExpression(opts with { AllowMinTypMax = false }, 0);
-                    var colon = Base.Expect(TokenKind.Colon);
-                    var falseExpr = ParseSubExpression(opts, 3);
-                    left = new ConditionalExpressionSyntax(condPred, q, attrs, trueExpr, colon, falseExpr);
-                    continue;
-                }
-                left = condPred.Conditions.Elements.Length > 0 && condPred.Conditions.Elements[0] is ConditionalPatternSyntax cp
-                    ? cp.Expr
-                    : new BadExpressionSyntax(left);
-                break;
+                var q = Base.Expect(TokenKind.Question);
+                var attrs = ParseAttributes();
+                var trueExpr = ParseSubExpression(opts with { AllowMinTypMax = false }, 0);
+                var colon = Base.Expect(TokenKind.Colon);
+                var falseExpr = ParseSubExpression(opts, 3);
+                left = new ConditionalExpressionSyntax(condPred, q, attrs, trueExpr, colon, falseExpr);
+                continue;
             }
 
             if (kind == TokenKind.InsideKeyword)
@@ -590,28 +586,42 @@ public sealed partial class Parser
 
     public ConditionalPredicateSyntax ParseConditionalPredicate()
     {
-        var first = ParseSubExpression(default, 4);
-        var pred = ParseConditionalPredicateRest(first);
-        if (Base.PeekKind() == TokenKind.Question)
-        {
-            var q = Base.Consume();
-            var attrs = ParseAttributes();
-            var trueExpr = ParseSubExpression(new ExprOptions(AllowMinTypMax: false), 0);
-            var colon = Base.Expect(TokenKind.Colon);
-            var falseExpr = ParseSubExpression(default, 3);
-            var condExpr = new ConditionalExpressionSyntax(pred, q, attrs, trueExpr, colon, falseExpr);
-            return ParseConditionalPredicateRest(condExpr);
-        }
-        return pred;
+        var first = ParseSubExpression(default, 0);
+        return ParseConditionalPredicateRest(first, 0);
     }
 
-    private ConditionalPredicateSyntax ParseConditionalPredicateRest(ExpressionSyntax first)
+    // Looks for the `?` of a conditional expression whose predicate has more than
+    // one term, without leaving the enclosing parentheses or statement.
+    private bool IsConditionalExpressionAhead()
+    {
+        int depth = 0;
+        for (int i = 1; ; i++)
+        {
+            switch (Base.PeekKindAt(i))
+            {
+                case TokenKind.Question when depth == 0:
+                    return true;
+                case TokenKind.OpenParenthesis or TokenKind.OpenBrace or TokenKind.OpenBracket or TokenKind.ApostropheOpenBrace:
+                    depth++;
+                    break;
+                case TokenKind.CloseParenthesis or TokenKind.CloseBrace or TokenKind.CloseBracket:
+                    if (--depth < 0) return false;
+                    break;
+                case TokenKind.Semicolon or TokenKind.EndOfFile:
+                    return false;
+                case TokenKind.Colon or TokenKind.Comma when depth == 0:
+                    return false;
+            }
+        }
+    }
+
+    private ConditionalPredicateSyntax ParseConditionalPredicateRest(ExpressionSyntax first, int minPrec = 4)
     {
         List<SyntaxElement<ConditionalPatternSyntax>> conds = [new ConditionalPatternSyntax(first, ParseMatchesClause())];
         while (Base.ConsumeIf(TokenKind.TripleAnd) is Token amp)
         {
             conds.Add(amp);
-            conds.Add(new ConditionalPatternSyntax(ParseSubExpression(default, 4), ParseMatchesClause()));
+            conds.Add(new ConditionalPatternSyntax(ParseSubExpression(default, minPrec), ParseMatchesClause()));
         }
         return new ConditionalPredicateSyntax(new SeparatedSyntaxList<ConditionalPatternSyntax>(conds));
     }
@@ -922,7 +932,7 @@ public sealed partial class Parser
     private bool IsParenthesizedSequenceExpr()
     {
         if (Base.PeekKind() != TokenKind.OpenParenthesis) return false;
-        int depth = 0;
+        int depth = 0, braces = 0;
         bool hasSeqOp = false;
         int i = 0;
         while (true)
@@ -949,6 +959,14 @@ public sealed partial class Parser
                     return hasSeqOp;
                 }
             }
+            else if (k is TokenKind.OpenBrace or TokenKind.ApostropheOpenBrace)
+            {
+                braces++;
+            }
+            else if (k == TokenKind.CloseBrace)
+            {
+                braces--;
+            }
             else if (depth >= 1 && k == TokenKind.OpenBracket)
             {
                 var k1 = Base.PeekKindAt(i + 1);
@@ -960,7 +978,9 @@ public sealed partial class Parser
             }
             else if (depth == 1)
             {
-                if (k is TokenKind.DoubleHash or TokenKind.Comma or TokenKind.FirstMatchKeyword
+                // A comma inside braces separates concatenation items, not match items.
+                if (k == TokenKind.Comma && braces == 0
+                    || k is TokenKind.DoubleHash or TokenKind.FirstMatchKeyword
                     or TokenKind.AndKeyword or TokenKind.OrKeyword or TokenKind.IntersectKeyword
                     or TokenKind.WithinKeyword or TokenKind.ThroughoutKeyword or TokenKind.At)
                 {

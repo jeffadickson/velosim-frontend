@@ -227,14 +227,14 @@ public sealed partial class UhdmElaborator
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)bov.ToI64(), isLocal, true, sm); continue; }
-                                    var cb = CoerceParamBits(null, bov, explicitWs);
+                                    var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
                                 }
                                 if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)obov.ToI64(), isLocal, true, sm); continue; }
-                                    var cb = CoerceParamBits(null, obov, explicitWs);
+                                    var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
                                 }
@@ -255,6 +255,7 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
+                            if (!isLocal && BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, effType, explicitTypeInfo, decl, sm)) continue;
                             if (EvalConstArrayParam(pd, decl, scope, sm, effType) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
@@ -313,7 +314,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                                if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, overridden, sm, cb);
@@ -327,6 +328,7 @@ public sealed partial class UhdmElaborator
                                 EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, overridden, sm, null, raw4);
                                 continue;
                             }
+                            if (headerVal is null && decl.Initializer?.Expr is not null) ReportUnresolvedParameter(decl, pname, sm);
                             long val = headerVal ?? 0;
                             ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2)
                                 : explicitWs is (null, bool es2b) ? ConstBits.FromI64(val, 32, es2b) : null;
@@ -369,7 +371,7 @@ public sealed partial class UhdmElaborator
             {
                 if (m is DPIImportSyntax dpiImp)
                 {
-                    ElaborateDpiImport(dpiImp, scope, inst, hierPath + ".", sm);
+                    ElaborateDpiImport(dpiImp, scope, inst, hierPath + ".", sm, deferSignature: true);
                     hasTaskFuncs = true;
                     continue;
                 }
@@ -679,14 +681,14 @@ public sealed partial class UhdmElaborator
                     if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)bov.ToI64(), isLocal, true, sm); return; }
-                        var cb = CoerceParamBits(null, bov, explicitWs);
+                        var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
                     }
                     if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)obov.ToI64(), isLocal, true, sm); return; }
-                        var cb = CoerceParamBits(null, obov, explicitWs);
+                        var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
                     }
@@ -707,6 +709,7 @@ public sealed partial class UhdmElaborator
                         return;
                     }
                 }
+                if (!isLocal && BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, pd.Type, explicitTypeInfo, decl, sm)) return;
                 if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                 {
                     scope.ConstArrays[pname] = carr;
@@ -769,7 +772,7 @@ public sealed partial class UhdmElaborator
                     // manager only during parameter evaluation.
                     ConstBits? evaluated;
                     scope.ParameterSource=sm;
-                    try { evaluated=EvalConstBits(ie,scope,null); }
+                    try { evaluated=EvalParamBits(ie, scope, explicitTypeInfo); }
                     finally { scope.ParameterSource=null; }
                     if (evaluated is ConstBits bv)
                     {
@@ -793,6 +796,7 @@ public sealed partial class UhdmElaborator
                     AddError($"VFE_CONST_FOREACH {inst.File}:{sm.GetLineNumber(decl.Name.Location)} cannot evaluate {call.Identifier.ValueText} for {pname}");
                     return;
                 }
+                if (fallback is null && decl.Initializer?.Expr is not null) ReportUnresolvedParameter(decl, pname, sm);
                 long val=fallback ?? 0;
                 ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2)
                     : explicitWs is (null, bool es2b) ? ConstBits.FromI64(val, 32, es2b) : null;
@@ -1170,6 +1174,9 @@ public sealed partial class UhdmElaborator
                     case FunctionDeclarationSyntax fd:
                         EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
                         break;
+                    case DPIImportSyntax dpi:
+                        EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
+                        break;
                 }
             }
             if (deferredBodyParams.Count > 0)
@@ -1177,6 +1184,8 @@ public sealed partial class UhdmElaborator
 
             foreach (var fd in moduleFuncDecls)
                 EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
+            foreach (var dpi in flatMembers.OfType<DPIImportSyntax>())
+                EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
 
             if (scopedClasses.Count!=0) PopulateClasses(scope,scopedClasses);
             if (nonAnsiPortNames.Count > 0)
@@ -2117,7 +2126,7 @@ public sealed partial class UhdmElaborator
                 // QueueValues retains the braces of a singleton unpacked
                 // concatenation. A scalar default has a different contract.
                 io.SetRef("Expr", sequence && defaultExpr is ConcatenationExpressionSyntax values
-                    ? QueueValues(values, fnScope, io, sm) : LowerExpr(defaultExpr, fnScope, io, sm));
+                    ? QueueValues(values, fnScope, io, sm) : LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
             }
             return pti;
         }
@@ -2179,7 +2188,7 @@ public sealed partial class UhdmElaborator
         }
 
         private void ElaborateDpiImport(DPIImportSyntax dpi, ScopeContext scope, UhdmNode owner,
-            string fullNamePrefix, SourceManager sm)
+            string fullNamePrefix, SourceManager sm, bool deferSignature = false)
         {
             string fname = ExtractNameText(dpi.Method.Name);
             if (fname.Length == 0) return;
@@ -2205,7 +2214,18 @@ public sealed partial class UhdmElaborator
             cnameAttr.SetString("VpiName", "vfe.dpi_cname");
             cnameAttr.SetString("VpiValue", cname);
             tf.AddListRef("Attributes", cnameAttr);
-            ElaborateSignature(dpi.Method, !isTask, tf, fname, scope, sm);
+            // A module body registers its functions before its typedefs and
+            // parameters are bound. Wait for those, as native functions do.
+            if (deferSignature) pendingDpiSigs[tf] = (dpi, scope, sm);
+            else ElaborateDpiSignature(dpi, scope, tf, sm);
+            owner.AddListRef("Task_funcs", tf);
+            scope.Functions[fname] = tf;
+        }
+
+        private void ElaborateDpiSignature(DPIImportSyntax dpi, ScopeContext scope, UhdmNode tf, SourceManager sm)
+        {
+            bool isTask = tf.ObjectType == UhdmObjectType.Task;
+            ElaborateSignature(dpi.Method, !isTask, tf, tf.Name, scope, sm);
             if (!isTask && dpi.Method.ReturnType?.Kind == SyntaxKind.VoidType)
             {
                 tf.SetInt("VpiSize", 0);
@@ -2215,8 +2235,6 @@ public sealed partial class UhdmElaborator
                 voidAttr.SetString("VpiValue", "1");
                 tf.AddListRef("Attributes", voidAttr);
             }
-            owner.AddListRef("Task_funcs", tf);
-            scope.Functions[fname] = tf;
         }
 
         private void ApplyDpiExport(DPIExportSyntax exp, ScopeContext scope, SourceManager sm)
@@ -2243,6 +2261,8 @@ public sealed partial class UhdmElaborator
         {
             if (tf is not null && pendingFuncSigs.Remove(tf, out var info))
                 PreElaborateFunctionSignature(info.Fd, info.Scope, info.Sm);
+            else if (tf is not null && pendingDpiSigs.Remove(tf, out var import))
+                ElaborateDpiSignature(import.Dpi, import.Scope, tf, import.Sm);
         }
 
         private void PreElaborateFunctionSignature(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
@@ -2386,63 +2406,8 @@ public sealed partial class UhdmElaborator
                         }
                     }
                 }
-                else if (item is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax fpd })
-                {
-                    var explicitTypeInfo = ResolveExplicitParamType(fpd.Type, fnScope);
-                    (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
-                    foreach (var pdDecl in fpd.Declarators.Nodes)
-                    {
-                        string pname = pdDecl.Name.ValueText;
-                        if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
-                            fnScope.ParamPackedDims[pname] = eti2.PackedDims;
-                        if (EvalConstArrayParam(fpd, pdDecl, fnScope, sm) is { } fcarr)
-                        {
-                            fnScope.ConstArrays[pname] = fcarr;
-                            continue;
-                        }
-                        if (TryEvalConstFormatParam(fpd, pdDecl, fnScope) is string ffmt)
-                        {
-                            fnScope.FormatParams[pname] = ffmt;
-                            if (!HasPackedParamValue(pdDecl, fpd.Type, fnScope)) continue;
-                        }
-                        if (pdDecl.Initializer?.Expr is { } ie)
-                        {
-                            if (EvalParamText(ie, fnScope, tf, sm) is string sv)
-                                fnScope.StringParams[pname] = sv;
-                            else if (EvalConstStructParam(fpd.Type, ie, fnScope) is { } fst)
-                            {
-                                fnScope.Params[pname] = fst.Full.ToI64();
-                                fnScope.WideParams[pname] = fst.Full;
-                                foreach (var (fnm, ffb) in fst.Fields)
-                                {
-                                    string ffk = $"{pname}.{fnm}";
-                                    fnScope.Params[ffk] = ffb.ToI64();
-                                    fnScope.WideParams[ffk] = ffb;
-                                }
-                            }
-                            else if (EvalConstBits(ie, fnScope, null, 0) is ConstBits bv)
-                            {
-                                var cb = CoerceParamBits(ie, bv, explicitWs);
-                                fnScope.Params[pname] = cb.ToI64();
-                                fnScope.WideParams[pname] = cb;
-                            }
-                            else if (EvalConst(ie, fnScope) is long pv)
-                            {
-                                fnScope.Params[pname] = pv;
-                                if (explicitWs is (uint ew, bool es))
-                                    fnScope.WideParams[pname] = ConstBits.FromI64(pv, ew, es);
-                            }
-                        }
-                    }
-                }
-                else if (item is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax ftpd })
-                {
-                    foreach (var td in ftpd.Declarators.Nodes)
-                    {
-                        if (td.Assignment?.Type is { } fdt)
-                            fnScope.Typedefs[td.Name.ValueText] = ResolveDataType(fdt, fnScope, tf, sm);
-                    }
-                }
+                else if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
+                    ElaborateLocalDeclaration(item, fnScope, tf, sm);
                 else if (item is PortDeclarationSyntax)
                 {
                     // Non-ANSI ports were already added in PreElaborateFunctionSignature or above.
@@ -2453,6 +2418,83 @@ public sealed partial class UhdmElaborator
                 }
             }
             tf.SetRef("Stmt", bodyBlk);
+        }
+
+        // Types and parameters declared in a function body or a procedural block.
+        private void ElaborateLocalDeclaration(SyntaxNode item, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            if (item is TypedefDeclarationSyntax alias)
+            {
+                // Keep a class alias attached to its canonical typespec.
+                var resolved = ResolveAlias(alias, scope, owner, sm);
+                if (resolved.Typespec == null || !scope.Typedefs.TryAdd(alias.Name.ValueText, resolved))
+                    AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {owner.File}:{owner.LineNo} {alias.Name.ValueText}");
+                return;
+            }
+            if (item is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax types })
+            {
+                foreach (var type in types.Declarators.Nodes)
+                    if (type.Assignment?.Type is { } named)
+                        scope.Typedefs[type.Name.ValueText] = ResolveDataType(named, scope, owner, sm);
+                return;
+            }
+            if (item is not ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) return;
+            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
+            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+            foreach (var decl in pd.Declarators.Nodes)
+            {
+                string name = decl.Name.ValueText;
+                if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
+                    scope.ParamPackedDims[name] = eti2.PackedDims;
+                if (EvalConstArrayParam(pd, decl, scope, sm) is { } array)
+                {
+                    scope.ConstArrays[name] = array;
+                    continue;
+                }
+                if (TryEvalConstFormatParam(pd, decl, scope) is string format)
+                {
+                    scope.FormatParams[name] = format;
+                    if (!HasPackedParamValue(decl, pd.Type, scope)) continue;
+                }
+                if (decl.Initializer?.Expr is not { } value) continue;
+                if (EvalParamText(value, scope, owner, sm) is string text)
+                {
+                    if (explicitWs != null && IsPackedText(pd.Type, scope, owner, sm))
+                    {
+                        var packed = CoerceParamBits(null, StringToConstBits(text), explicitWs);
+                        scope.Params[name] = packed.ToI64();
+                        scope.WideParams[name] = packed;
+                    }
+                    else scope.StringParams[name] = text;
+                }
+                else if (EvalConstStructParam(pd.Type, value, scope) is { } record)
+                {
+                    scope.Params[name] = record.Full.ToI64();
+                    scope.WideParams[name] = record.Full;
+                    var type = ResolveDataType(pd.Type, scope, owner, sm);
+                    if (UnwrapToStructTypespec(type.Typespec) is not null) scope.DeclTypes[name] = type;
+                    foreach (var (member, bits) in record.Fields)
+                    {
+                        string key = $"{name}.{member}";
+                        scope.Params[key] = bits.ToI64();
+                        scope.WideParams[key] = bits;
+                    }
+                }
+                else if (EvalParamBits(value, scope, explicitTypeInfo) is ConstBits bits)
+                {
+                    var typed = CoerceParamBits(value, bits, explicitWs);
+                    scope.Params[name] = typed.ToI64();
+                    scope.WideParams[name] = typed;
+                }
+                else if (EvalConst(value, scope) is long number)
+                {
+                    scope.Params[name] = number;
+                    if (explicitWs is (uint width, bool signed))
+                        scope.WideParams[name] = ConstBits.FromI64(number, width, signed);
+                }
+                else if (!scope.FormatParams.ContainsKey(name))
+                    ReportUnresolvedParameter(decl, "", sm);
+            }
         }
 
         private void ElaborateGenerateMember(MemberSyntax mem, ScopeContext scope, UhdmNode gs, SourceManager sm, int depth)
@@ -2519,14 +2561,14 @@ public sealed partial class UhdmElaborator
                             }
                             continue;
                         }
-                        if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                        if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
                         {
                             var cb = CoerceParamBits(ie, bv, explicitWs);
                             EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
                             continue;
                         }
                     }
-                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? ReportUnresolvedParameter(d, pname, sm) : 0;
                     ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
                         : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                     EmitParameter(scope, gs, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);
@@ -3449,6 +3491,9 @@ public sealed partial class UhdmElaborator
             foreach (var instSyn in hi.Instances.Nodes)
             {
                 string instName = instSyn.Decl?.Name.ValueText ?? modType;
+                Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
+                Dictionary<string,InterfaceBinding>? bindings = null;
+                Dictionary<string,InterfaceBinding>? unrestrictedBindings = null;
                 if (instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent, parentNode, instName) is { } arrIndices)
                 {
                     if (isIface)
@@ -3460,11 +3505,6 @@ public sealed partial class UhdmElaborator
                     }
                     else
                     {
-                        if (targetIfacePorts.Any(p=>p.Item2.Length!=0))
-                        {
-                            AddError($"VFE_INSTANCE_INTERFACE_PORT {parentNode.File}:{parentNode.LineNo} {instName} requires per-element interface specialization");
-                            continue;
-                        }
                         parent.ModuleArrays.Add(instName);
                     }
                     for (int position=0;position<arrIndices.Suffixes.Length;position++)
@@ -3472,13 +3512,15 @@ public sealed partial class UhdmElaborator
                         string suffix=arrIndices.Suffixes[position];
                         string elemName = instName+suffix;
                         string ePath = parent.HierPath + "." + elemName;
+                        BindInterfacePorts(position,arrIndices.Suffixes.Length);
                         var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
                             namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                             namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
-                            null, parent, actuals:actuals,
+                            ifacePortParamOv, parent, bindings, actuals,
                             namedRealOverrides: namedRealOverrides, orderedRealOverrides: orderedRealOverrides);
                         if (subMod is not null)
                         {
+                            PublishExportedMethods(subMod);
                             parentNode.AddListRef("Modules",subMod);
                             ConnectInstancePorts(instSyn,subMod,parent,sm,position,arrIndices.Suffixes.Length);
                         }
@@ -3488,11 +3530,85 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
 
-                Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
-                Dictionary<string,InterfaceBinding>? bindings = null;
-                Dictionary<string,InterfaceBinding>? unrestrictedBindings = null;
-                if (targetIfacePorts.Count > 0)
+                BindInterfacePorts(0,0);
+                string childPath = parent.HierPath + "." + instName;
+                IReadOnlyDictionary<string, long> effNamedOv = namedOverrides;
+                IReadOnlyDictionary<string, ConstBits>? effNamedBitsOv = namedBitsOverrides;
+                IReadOnlyDictionary<string, string>? effNamedStrOv = namedStrOverrides;
+                IReadOnlyDictionary<string, double>? effNamedRealOv = namedRealOverrides;
+                List<PendingDefParam>? childDefParams = null;
+                if (pendingDefParamsByParent.TryGetValue(parentNode, out var parentDps))
                 {
+                    Dictionary<string, long>? modNum = null;
+                    Dictionary<string, ConstBits>? modBits = null;
+                    Dictionary<string, string>? modStr = null;
+                    Dictionary<string, double>? modReal = null;
+                    foreach (var dp in parentDps)
+                    {
+                        if (dp.Path.Length < 2 || dp.Path[0] != instName) continue;
+                        if (dp.Path.Length == 2)
+                        {
+                            string pName = dp.Path[1];
+                            if (EvalConstString(dp.Expr, dp.SrcScope) is string dsv)
+                            {
+                                modStr ??= namedStrOverrides != null ? new(namedStrOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+                                modStr[pName] = dsv;
+                            }
+                            else if (EvalConstReal(dp.Expr, dp.SrcScope) is double drv)
+                            {
+                                modReal ??= new(namedRealOverrides, StringComparer.Ordinal);
+                                modReal[pName] = drv;
+                            }
+                            else if (EvalConstBits(dp.Expr, dp.SrcScope, null, 0) is ConstBits dcb)
+                            {
+                                modBits ??= namedBitsOverrides != null ? new(namedBitsOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+                                modBits[pName] = dcb;
+                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
+                                modNum[pName] = dcb.ToI64();
+                            }
+                            else if (EvalConst(dp.Expr, dp.SrcScope) is long dv)
+                            {
+                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
+                                modNum[pName] = dv;
+                            }
+                        }
+                        else
+                        {
+                            childDefParams ??= [];
+                            childDefParams.Add(new PendingDefParam(dp.Path[1..], dp.Expr, dp.SrcScope, dp.SrcSm));
+                        }
+                    }
+                    if (modNum != null) effNamedOv = modNum;
+                    if (modBits != null) effNamedBitsOv = modBits;
+                    if (modStr != null) effNamedStrOv = modStr;
+                    if (modReal != null) effNamedRealOv = modReal;
+                }
+                var childDef = def;
+                var childLiblist = instLiblist;
+                if (!isIface && ResolveConfiguredModule(childPath, modType, parent, out var perInstDef, out var perInstLl))
+                {
+                    childDef = perInstDef;
+                    childLiblist = perInstLl;
+                }
+                var child = ElaborateModule(childDef, instName, childPath, isTop: false, parentNode,
+                    effNamedOv, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
+                    effNamedStrOv, orderedStrOverrides, effNamedBitsOv, orderedBitsOverrides,
+                    ifacePortParamOv, parent, bindings, actuals, childDefParams,
+                    effNamedRealOv, orderedRealOverrides, childLiblist);
+                if (child is null) continue;
+                PublishExportedMethods(child);
+                parentNode.AddListRef("Modules", child);
+
+                ConnectInstancePorts(instSyn,child,parent,sm,0,0);
+
+                // Count is zero unless this declares an array of instances. Each element
+                // of an array specializes its own interface ports.
+                void BindInterfacePorts(int position,int count)
+                {
+                    ifacePortParamOv=null;
+                    bindings=null;
+                    unrestrictedBindings=null;
+                    if (targetIfacePorts.Count==0) return;
                     // Specialize before the child expands its ports. The same definition
                     // may be instantiated with unrelated interfaces in adjacent siblings.
                     void BindPort(string port, string type, PropertyExprSyntax? expression)
@@ -3504,7 +3620,9 @@ public sealed partial class UhdmElaborator
                         // WireInterfacePortConn validates the selected shape
                         // once the formal has been specialized.
                         var view=InterfaceView(inner,parent);
-                        if (view!=null) parts.Add(view.Identifier.ValueText);
+                        if (count>0 && !HasArrayPort(def,port) &&
+                            InterfaceLane(inner,port,view,parent,position,count) is { } lane) parts.Add(lane);
+                        else if (view!=null) parts.Add(view.Identifier.ValueText);
                         else if (inner==null) parts.Add(port);
                         else if (!CollectDottedPartsEval(inner,parent,parts)) return;
                         var concrete=parent.LookupBinding(string.Join('.',parts));
@@ -3572,73 +3690,9 @@ public sealed partial class UhdmElaborator
                         foreach (var (name,type) in byPort) BindPort(name,type,null);
                 }
 
-                string childPath = parent.HierPath + "." + instName;
-                IReadOnlyDictionary<string, long> effNamedOv = namedOverrides;
-                IReadOnlyDictionary<string, ConstBits>? effNamedBitsOv = namedBitsOverrides;
-                IReadOnlyDictionary<string, string>? effNamedStrOv = namedStrOverrides;
-                IReadOnlyDictionary<string, double>? effNamedRealOv = namedRealOverrides;
-                List<PendingDefParam>? childDefParams = null;
-                if (pendingDefParamsByParent.TryGetValue(parentNode, out var parentDps))
+                void PublishExportedMethods(UhdmNode child)
                 {
-                    Dictionary<string, long>? modNum = null;
-                    Dictionary<string, ConstBits>? modBits = null;
-                    Dictionary<string, string>? modStr = null;
-                    Dictionary<string, double>? modReal = null;
-                    foreach (var dp in parentDps)
-                    {
-                        if (dp.Path.Length < 2 || dp.Path[0] != instName) continue;
-                        if (dp.Path.Length == 2)
-                        {
-                            string pName = dp.Path[1];
-                            if (EvalConstString(dp.Expr, dp.SrcScope) is string dsv)
-                            {
-                                modStr ??= namedStrOverrides != null ? new(namedStrOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
-                                modStr[pName] = dsv;
-                            }
-                            else if (EvalConstReal(dp.Expr, dp.SrcScope) is double drv)
-                            {
-                                modReal ??= new(namedRealOverrides, StringComparer.Ordinal);
-                                modReal[pName] = drv;
-                            }
-                            else if (EvalConstBits(dp.Expr, dp.SrcScope, null, 0) is ConstBits dcb)
-                            {
-                                modBits ??= namedBitsOverrides != null ? new(namedBitsOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
-                                modBits[pName] = dcb;
-                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
-                                modNum[pName] = dcb.ToI64();
-                            }
-                            else if (EvalConst(dp.Expr, dp.SrcScope) is long dv)
-                            {
-                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
-                                modNum[pName] = dv;
-                            }
-                        }
-                        else
-                        {
-                            childDefParams ??= [];
-                            childDefParams.Add(new PendingDefParam(dp.Path[1..], dp.Expr, dp.SrcScope, dp.SrcSm));
-                        }
-                    }
-                    if (modNum != null) effNamedOv = modNum;
-                    if (modBits != null) effNamedBitsOv = modBits;
-                    if (modStr != null) effNamedStrOv = modStr;
-                    if (modReal != null) effNamedRealOv = modReal;
-                }
-                var childDef = def;
-                var childLiblist = instLiblist;
-                if (!isIface && ResolveConfiguredModule(childPath, modType, parent, out var perInstDef, out var perInstLl))
-                {
-                    childDef = perInstDef;
-                    childLiblist = perInstLl;
-                }
-                var child = ElaborateModule(childDef, instName, childPath, isTop: false, parentNode,
-                    effNamedOv, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
-                    effNamedStrOv, orderedStrOverrides, effNamedBitsOv, orderedBitsOverrides,
-                    ifacePortParamOv, parent, bindings, actuals, childDefParams,
-                    effNamedRealOv, orderedRealOverrides, childLiblist);
-                if (child is null) continue;
-                if (unrestrictedBindings != null)
-                {
+                    if (unrestrictedBindings == null) return;
                     foreach (var routine in child.GetFieldList("Task_funcs"))
                     {
                         if (routine.ObjectType is not (UhdmObjectType.Task or UhdmObjectType.Function)) continue;
@@ -3652,9 +3706,6 @@ public sealed partial class UhdmElaborator
                             mutableMethods[methName] = routine;
                     }
                 }
-                parentNode.AddListRef("Modules", child);
-
-                ConnectInstancePorts(instSyn,child,parent,sm,0,1);
             }
         }
 
@@ -3680,7 +3731,7 @@ public sealed partial class UhdmElaborator
                     string pname = npc.Name.ValueText;
                     if (subIfacePorts is not null && subIfacePorts.TryGetValue(pname, out var ifEntry))
                     {
-                        WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm);
+                        WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm, position, count);
                     }
                     else if (childPortMap.TryGetValue(pname, out var port))
                     {
@@ -3704,7 +3755,7 @@ public sealed partial class UhdmElaborator
                             }
                             else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
                             {
-                                WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm);
+                                WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm, position, count);
                             }
                         }
                     }
@@ -3722,7 +3773,7 @@ public sealed partial class UhdmElaborator
                         foreach (var (pname, ifEntry) in subIfacePorts)
                         {
                             if (!explicitNames.Contains(pname) && ifEntry.Expanded.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
-                                WireInterfacePortConn(ifEntry, null, pname, parent, sm);
+                                WireInterfacePortConn(ifEntry, null, pname, parent, sm, position, count);
                         }
                     }
                     foreach (var p2 in childPorts)
@@ -3736,9 +3787,13 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            var interfaceMembers=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+            if (count>1 && subIfacePorts is not null)
+                foreach (var entry in subIfacePorts.Values) interfaceMembers.UnionWith(entry.Expanded.Select(x=>x.Port));
             foreach (var p2 in childPorts)
             {
-                if (count>1 && p2.GetFieldRef("High_conn") is { } actual)
+                // Interface members were already wired to their own element.
+                if (count>1 && !interfaceMembers.Contains(p2) && p2.GetFieldRef("High_conn") is { } actual)
                     BindInstanceLane(p2,actual,parent,position,count);
                 if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
                 {
@@ -3772,6 +3827,22 @@ public sealed partial class UhdmElaborator
             }
             if (actual.ObjectType==UhdmObjectType.Constant && direction==UhdmVpi.VpiInput &&
                 width>0 && actual.GetFieldInt("VpiSize")==width) return;
+            if (actual.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
+                parent.LookupArrayDims(actual.Name) is {Dims.Length:1} words)
+            {
+                // A slice of an unpacked array hands one whole element to each instance.
+                var bounds=words.Dims[0];
+                if (parent.LookupDecl(actual.Name) is not { } storage ||
+                    parent.LookupDeclType(actual.Name) is not {AliasKind:null} word || word.Width!=width ||
+                    direction is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) ||
+                    !SelectedRange(actual,bounds.Left,bounds.Right,out long from,out long to) || Math.Abs(to-from)+1!=count)
+                {
+                    Reject($"expected a constant slice of {count} unpacked elements of {width} bits, in declaration order");
+                    return;
+                }
+                ConnectElement(storage,from+(from<=to ? position : -position));
+                return;
+            }
             if (actual.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect ||
                 actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp)
             {
@@ -3798,15 +3869,7 @@ public sealed partial class UhdmElaborator
                     return;
                 }
                 var axis=array.Dims[0];
-                long index=axis.Left+(axis.Left<=axis.Right ? position : -position);
-                var element=db.Create(UhdmObjectType.BitSelect);
-                element.Parent=port;
-                element.SetString("VpiName",actual.Name);
-                element.SetRef("Actual_group",decl);
-                var subscript=MakeUIntConst(index,isSigned:index<0);
-                subscript.Parent=element;
-                element.SetRef("VpiIndex",subscript);
-                port.SetRef("High_conn",element);
+                ConnectElement(decl,axis.Left+(axis.Left<=axis.Right ? position : -position));
                 return;
             }
             if (decl.ObjectType==UhdmObjectType.ArrayVar)
@@ -3823,6 +3886,18 @@ public sealed partial class UhdmElaborator
             long first=shape.HasExplicitRange ? shape.Left : shape.Width-1;
             long step=shape.HasExplicitRange && shape.Left<shape.Right ? 1 : -1;
             SetPackedLane(port,actual,first,step,width,position);
+
+            void ConnectElement(UhdmNode array,long index)
+            {
+                var element=db.Create(UhdmObjectType.BitSelect);
+                element.Parent=port;
+                element.SetString("VpiName",actual.Name);
+                element.SetRef("Actual_group",array);
+                var subscript=MakeUIntConst(index,isSigned:index<0);
+                subscript.Parent=element;
+                element.SetRef("VpiIndex",subscript);
+                port.SetRef("High_conn",element);
+            }
         }
 
         // A concatenation can target several independent parent signals.
@@ -3863,6 +3938,12 @@ public sealed partial class UhdmElaborator
                 type.PackedDims is {Length:>1}) return false;
             long left=type.HasExplicitRange ? type.Left : type.Width-1;
             long right=type.HasExplicitRange ? type.Right : 0;
+            return SelectedRange(part,left,right,out first,out last);
+        }
+
+        private static bool SelectedRange(UhdmNode part,long left,long right,out long first,out long last)
+        {
+            first=last=0;
             if (left is <int.MinValue or >int.MaxValue || right is <int.MinValue or >int.MaxValue) return false;
             // LowerSelectorOn emits evaluated bounds as decimal constants.
             // Reject runtime operands rather than interpreting their spelling.
@@ -3925,6 +4006,10 @@ public sealed partial class UhdmElaborator
             _ => UhdmVpi.VpiNoDirection,
         };
 
+        private bool IsPackedText(DataTypeSyntax? type,ScopeContext scope,UhdmNode owner,SourceManager sm) =>
+            type is IntegerTypeSyntax or ImplicitTypeSyntax || type is NamedTypeSyntax &&
+                ResolveDataType(type,scope,owner,sm) is {AliasKind:null,Typespec:{ } packed} && IsIntegralTypespec(packed);
+
         // The destination decides whether a quoted initializer keeps its
         // byte count, loses NULs as a dynamic string, or resizes as bits.
         private void BindTextParameter(ScopeContext scope,UhdmNode owner,DataTypeSyntax? type,
@@ -3932,7 +4017,7 @@ public sealed partial class UhdmElaborator
             (uint? Width,bool IsSigned)? size)
         {
             string name=decl.Name.ValueText;
-            if (size!=null && (type is IntegerTypeSyntax or ImplicitTypeSyntax))
+            if (size!=null && IsPackedText(type,scope,owner,sm))
             {
                 var bits=CoerceParamBits(null,StringToConstBits(value),size);
                 EmitParameter(scope,owner,type,decl,name,bits.ToI64(),local,actual,sm,bits);
@@ -4635,7 +4720,7 @@ public sealed partial class UhdmElaborator
                 if (!isPort && !skipScalarInit && decl!=null && RecordInitialValue(ti,decl,scope,sig,sm) is { } initial)
                     sig.SetRef("Expr",initial);
                 else if (!isPort && !skipScalarInit && decl?.Initializer?.Expr is { } ie)
-                    sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
+                    sig.SetRef("Expr", LowerTyped(ie, ti.AliasKind is null ? ti.Typespec : null, scope, sig, sm));
                 owner.AddListRef("Variables", sig);
             }
             if (scope.TracingOff)
@@ -5010,13 +5095,13 @@ public sealed partial class UhdmElaborator
             {
                 if (boundExpr[i] is { } actualExpr)
                 {
-                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerExpr(actualExpr, scope, call, sm));
+                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerTyped(actualExpr, ioDecls[i].GetFieldRef("Typespec"), scope, call, sm));
                 }
                 else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
                 {
                     var loweredDefault = sequenceFormals.Contains(ioDecls[i]) && def.Expr is ConcatenationExpressionSyntax values
                         ? QueueValues(values, def.DefScope, call, def.Sm)
-                        : LowerExpr(def.Expr, def.DefScope, call, def.Sm);
+                        : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
                     call.AddListRef("Tf_call_args", loweredDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))
