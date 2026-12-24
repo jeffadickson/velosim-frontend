@@ -1255,7 +1255,7 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {node.File}:{node.LineNo} missing type argument for {node.Name}");
                     defaultTemplates.Remove(node);
                     if (node.Parent!=null) pending.Push(node.Parent);
-                    foreach (ref readonly var slot in node.Slots.AsSpan())
+                    foreach (ref readonly var slot in node.SetSlots)
                         if (slot.Ref is UhdmNode link) pending.Push(link);
                         else if (slot.Ref is List<UhdmNode> list)
                             foreach (var child in list) pending.Push(child);
