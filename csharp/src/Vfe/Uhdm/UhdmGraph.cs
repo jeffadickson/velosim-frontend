@@ -20,8 +20,7 @@ public union UhdmFieldValue(
     IReadOnlyList<UhdmNode>);
 
 /// <summary>
-/// Zero-boxing internal field storage slot: 16 bytes, because a node holds one slot for every field
-/// of its class, set or not. A scalar lives in <see cref="Scalar"/>, and <see cref="Ref"/> then holds
+/// Zero-boxing internal field storage slot, 16 bytes. A scalar lives in <see cref="Scalar"/>, and <see cref="Ref"/> then holds
 /// a shared marker for its type. Otherwise <see cref="Ref"/> is the value, and its type is the tag.
 /// </summary>
 internal struct UhdmSlot
@@ -73,17 +72,51 @@ internal struct UhdmSlot
 public sealed class UhdmNode
 {
     private readonly UhdmClassSpec spec;
-    private readonly UhdmSlot[] slots;
+
+    // Only fields that have been set take a slot. A class has 14 fields on average and a node
+    // sets about 3 of them. Bit i of present says field i is set, and the slots in use are in
+    // field order.
+    private static readonly UhdmSlot s_unset;
+    private UInt128 present;
+    private UhdmSlot[] slots = [];
 
     internal UhdmNode(UhdmClassSpec spec, ulong uhdmId)
     {
         this.spec = spec;
         UhdmId = uhdmId;
-        slots = spec.TotalFieldCount > 0 ? new UhdmSlot[spec.TotalFieldCount] : [];
+        if (spec.TotalFieldCount > MaxFields)
+            throw new InvalidOperationException($"{spec.Name} has {spec.TotalFieldCount} fields, more than the {MaxFields} a node can track.");
     }
 
     internal UhdmClassSpec Spec => spec;
-    internal UhdmSlot[] Slots => slots;
+
+    private const int MaxFields = 128;
+
+    /// <summary>The fields that have been set, in field order.</summary>
+    internal ReadOnlySpan<UhdmSlot> SetSlots => slots.AsSpan(0, (int)UInt128.PopCount(present));
+
+    /// <summary>The field's slot, or an empty one when the field was never set.</summary>
+    internal ref readonly UhdmSlot GetSlot(int field)
+    {
+        var bit = UInt128.One << field;
+        if ((present & bit) == UInt128.Zero) return ref s_unset;
+        return ref slots[(int)UInt128.PopCount(present & (bit - UInt128.One))];
+    }
+
+    /// <summary>The field's slot, added if needed. Adding another field moves the slots, so don't hold on to it.</summary>
+    internal ref UhdmSlot AddSlot(int field)
+    {
+        var bit = UInt128.One << field;
+        int at = (int)UInt128.PopCount(present & (bit - UInt128.One));
+        if ((present & bit) != UInt128.Zero) return ref slots[at];
+        int count = (int)UInt128.PopCount(present);
+        if (count == slots.Length)
+            Array.Resize(ref slots, Math.Min(count + Math.Max(count / 2, 3), spec.TotalFieldCount));
+        Array.Copy(slots, at, slots, at + 1, count - at);
+        slots[at] = default;
+        present |= bit;
+        return ref slots[at];
+    }
 
     public UhdmObjectType ObjectType => (UhdmObjectType)spec.UhdmType;
     public int VpiType => spec.VpiType;
@@ -105,7 +138,7 @@ public sealed class UhdmNode
     {
         if (vpiRelation == UhdmVpi.VpiParent) return Parent;
         if (spec.FlatVpiRelationSlot.TryGetValue(vpiRelation, out var pair) && pair.SingleSlot >= 0)
-            return slots[pair.SingleSlot].Ref as UhdmNode;
+            return GetSlot(pair.SingleSlot).Ref as UhdmNode;
         return null;
     }
 
@@ -113,7 +146,7 @@ public sealed class UhdmNode
     public IReadOnlyList<UhdmNode> Many(int vpiRelation)
     {
         if (spec.FlatVpiRelationSlot.TryGetValue(vpiRelation, out var pair) && pair.VectorSlot >= 0)
-            return slots[pair.VectorSlot].Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[];
+            return GetSlot(pair.VectorSlot).Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[];
         return [];
     }
 
@@ -135,7 +168,7 @@ public sealed class UhdmNode
             case UhdmVpi.VpiEndColumnNo: return EndColumnNo;
         }
         return spec.FlatVpiPropertySlot.TryGetValue(vpiProperty, out int slotIdx)
-            ? SlotToInt(in slots[slotIdx])
+            ? SlotToInt(in GetSlot(slotIdx))
             : 0L;
     }
 
@@ -146,7 +179,7 @@ public sealed class UhdmNode
         if (vpiProperty == UhdmVpi.VpiFile) return File;
         if (spec.FlatVpiPropertySlot.TryGetValue(vpiProperty, out int slotIdx))
         {
-            string value = slots[slotIdx].Ref as string ?? string.Empty;
+            string value = GetSlot(slotIdx).Ref as string ?? string.Empty;
             if (vpiProperty == UhdmVpi.VpiFullName)
             {
                 if (value.Length == 0) value = ComputeFullName();
@@ -161,13 +194,13 @@ public sealed class UhdmNode
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string GetFieldString(ReadOnlySpan<char> fieldName) =>
         spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
-            ? slots[slotIdx].Ref as string ?? string.Empty
+            ? GetSlot(slotIdx).Ref as string ?? string.Empty
             : string.Empty;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long GetFieldInt(ReadOnlySpan<char> fieldName) =>
         spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
-            ? SlotToInt(in slots[slotIdx])
+            ? SlotToInt(in GetSlot(slotIdx))
             : 0L;
 
     public bool GetFieldBool(ReadOnlySpan<char> fieldName) => GetFieldInt(fieldName) != 0;
@@ -175,20 +208,20 @@ public sealed class UhdmNode
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public UhdmNode? GetFieldRef(ReadOnlySpan<char> fieldName) =>
         spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
-            ? slots[slotIdx].Ref as UhdmNode
+            ? GetSlot(slotIdx).Ref as UhdmNode
             : null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IReadOnlyList<UhdmNode> GetFieldList(ReadOnlySpan<char> fieldName) =>
         spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
-            ? slots[slotIdx].Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[]
+            ? GetSlot(slotIdx).Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[]
             : [];
 
     public bool TryGetFieldValue(ReadOnlySpan<char> fieldName, out UhdmFieldValue value)
     {
         if (spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx))
         {
-            ref readonly var s = ref slots[slotIdx];
+            ref readonly var s = ref GetSlot(slotIdx);
             switch (s.Tag)
             {
                 case UhdmSlot.BoolTag: value = s.Scalar != 0; return true;
@@ -209,7 +242,7 @@ public sealed class UhdmNode
     {
         if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            ref var s = ref slots[slotIdx];
+            ref var s = ref AddSlot(slotIdx);
             s.Ref = value;
             s.Scalar = 0;
             s.Tag = UhdmSlot.StringTag;
@@ -222,7 +255,7 @@ public sealed class UhdmNode
     {
         if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            ref var s = ref slots[slotIdx];
+            ref var s = ref AddSlot(slotIdx);
             s.Ref = null;
             switch (spec.FlatFieldKinds[slotIdx])
             {
@@ -258,7 +291,7 @@ public sealed class UhdmNode
     {
         if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            ref var s = ref slots[slotIdx];
+            ref var s = ref AddSlot(slotIdx);
             s.Scalar = 0;
             if (target is null)
             {
@@ -280,7 +313,7 @@ public sealed class UhdmNode
         ArgumentNullException.ThrowIfNull(target);
         if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            ref var s = ref slots[slotIdx];
+            ref var s = ref AddSlot(slotIdx);
             if (s.Ref is not List<UhdmNode> list)
             {
                 list = [];
@@ -297,7 +330,7 @@ public sealed class UhdmNode
     public bool RemoveListRef(string fieldName, UhdmNode target)
     {
         if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx) &&
-            slots[slotIdx].Ref is List<UhdmNode> list)
+            GetSlot(slotIdx).Ref is List<UhdmNode> list)
         {
             return list.Remove(target);
         }
@@ -475,7 +508,6 @@ public sealed class UhdmDatabase
         var cur = topStruct;
         var chain = node.Spec.Chain;
         var bases = node.Spec.ChainFieldBases;
-        var slots = node.Slots;
 
         for (int level = 0; level < chain.Length; level++)
         {
@@ -485,7 +517,7 @@ public sealed class UhdmDatabase
             for (int f = 0; f < fields.Length; f++)
             {
                 var field = fields[f];
-                ref var slot = ref slots[slotBase + f];
+                UhdmSlot slot = default;
                 switch (field.Kind)
                 {
                     case UhdmFieldKind.Symbol:
@@ -553,6 +585,7 @@ public sealed class UhdmDatabase
                         break;
                     }
                 }
+                if (slot.HasValue) node.AddSlot(slotBase + f) = slot;
             }
             cur = cur.ReadStruct(0);
         }
@@ -697,6 +730,9 @@ public sealed class UhdmDatabase
                 WriteNodeChain(writer, list[i], firstElemWord + i * stride, intern, nodeIndex, protection);
         }
 
+        long textWords = symbolList.Count;
+        foreach (string text in symbolList) textWords += CapnpMessageWriter.TextWords(text);
+        writer.Reserve(textWords);
         int symPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootSymbolsPointerSlot;
         int symListStart = writer.AllocatePointerList(symPtrWord, symbolList.Count);
         for (int i = 0; i < symbolList.Count; i++) writer.WriteText(symListStart + i, symbolList[i]);
@@ -706,7 +742,8 @@ public sealed class UhdmDatabase
 
     /// <summary>
     /// Words the message will need, so the writer's buffer does not double (and copy) its way up.
-    /// Text is only covered by the margin. A low estimate costs a resize, never correctness.
+    /// The margin is often enough for the text too. If not, its exact size is reserved once every
+    /// name is interned. A low estimate costs a resize, never correctness.
     /// </summary>
     private int EstimateWords()
     {
@@ -720,7 +757,7 @@ public sealed class UhdmDatabase
             words += (long)perNode * list.Count;
             foreach (var node in list)
             {
-                foreach (ref readonly var slot in node.Slots.AsSpan())
+                foreach (ref readonly var slot in node.SetSlots)
                 {
                     if (slot.Ref is UhdmNode) words += UhdmSchema.ObjIndexDataWords;
                     else if (slot.Ref is List<UhdmNode> refs) words += 1 + (long)UhdmSchema.ObjIndexDataWords * refs.Count;
@@ -736,7 +773,6 @@ public sealed class UhdmDatabase
         int curStart = structStartWord;
         var chain = node.Spec.Chain;
         var bases = node.Spec.ChainFieldBases;
-        var slots = node.Slots;
         Span<ulong> stackIndices = stackalloc ulong[64];
 
         for (int level = 0; level < chain.Length; level++)
@@ -748,7 +784,7 @@ public sealed class UhdmDatabase
 
             for (int f = 0; f < fields.Length; f++)
             {
-                ref readonly var slot = ref slots[slotBase + f];
+                ref readonly var slot = ref node.GetSlot(slotBase + f);
                 if (!slot.HasValue) continue;
                 var field = fields[f];
 

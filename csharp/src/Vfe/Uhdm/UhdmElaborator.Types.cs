@@ -580,9 +580,7 @@ public sealed partial class UhdmElaborator
                     else if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierSelectNameSyntax scIsn })
                     {
                         selName = scIsn;
-                        var pkgTmp = new ScopeContext();
-                        ImportPackageInto(pkgId.Identifier.ValueText, "*", pkgTmp);
-                        btdSel = pkgTmp.LookupTypedef(scIsn.Identifier.ValueText);
+                        btdSel = PackageTypedef(pkgId.Identifier.ValueText, scIsn.Identifier.ValueText);
                     }
                     if (selName is not null && btdSel is TypeInfo btd &&
                         WrapPackedTypeSelectors(btd, selName.Selectors.Items, scope, owner) is TypeInfo wrappedSel)
@@ -603,9 +601,7 @@ public sealed partial class UhdmElaborator
                             AddError($"VFE_PACKAGE_TYPE {owner.File}:{owner.LineNo} unknown package type {owner.Name}::{sym.Identifier.ValueText}");
                             return info;
                         }
-                        var tmp = new ScopeContext();
-                        ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
-                        if (tmp.LookupTypedef(sym.Identifier.ValueText) is TypeInfo td2) return td2;
+                        if (PackageTypedef(pkg.Identifier.ValueText, sym.Identifier.ValueText) is TypeInfo td2) return td2;
                     }
                     if (tname == "wreal")
                     {
@@ -860,18 +856,10 @@ public sealed partial class UhdmElaborator
                 IsUnitScopeRef(unitLeft2) && rootScope.LookupTypedef(unitIsn.Identifier.ValueText) is TypeInfo unitSelTd)
                 return WrapPackedTypeSelectors(unitSelTd, unitIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
-            {
-                var tmp = new ScopeContext();
-                ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
-                return tmp.LookupTypedef(sym.Identifier.ValueText);
-            }
-            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn })
-            {
-                var tmp = new ScopeContext();
-                ImportPackageInto(pkg2.Identifier.ValueText, "*", tmp);
-                if (tmp.LookupTypedef(scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
-                    return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
-            }
+                return PackageTypedef(pkg.Identifier.ValueText, sym.Identifier.ValueText);
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn } &&
+                PackageTypedef(pkg2.Identifier.ValueText, scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
+                return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is DataTypeSyntax dt)
                 return ResolveDataType(dt, scope, owner, sm);
             return null;
@@ -1862,10 +1850,37 @@ public sealed partial class UhdmElaborator
             if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:IdentifierNameSyntax type})
                 return null;
             string source=pkg.Identifier.ValueText, name=type.Identifier.ValueText;
-            if (!packages.TryGetValue(source,out var def) ||
-                !def.Syntax.Members.Items.Any(m=>DeclaredTypeNames(m).Contains(name,StringComparer.Ordinal))) return null;
-            EnsurePackageElaborated(source);
-            return pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var result) ? result : null;
+            if (!packages.TryGetValue(source,out var def)) return null;
+            if (!packageTypeNames.TryGetValue(source,out var declared))
+            {
+                declared=new HashSet<string>(StringComparer.Ordinal);
+                foreach (var member in def.Syntax.Members.Items)
+                    foreach (var declaredName in DeclaredTypeNames(member)) declared.Add(declaredName);
+                packageTypeNames[source]=declared;
+            }
+            return declared.Contains(name) ? PackageTypedef(source,name) : null;
+        }
+
+        /// <summary>The type named <c>package::name</c>, including types the package imports.</summary>
+        private TypeInfo? PackageTypedef(string package,string name)
+        {
+            EnsurePackageElaborated(package);
+            return pkgTypedefs.TryGetValue(package,out var types) && types.TryGetValue(name,out var result) ? result : null;
+        }
+
+        /// <summary>
+        /// The function named <c>package::name</c> with a scope for its body. The package is
+        /// imported into that scope only when there is a function to run in it.
+        /// </summary>
+        private FunctionDeclarationSyntax? PackageFunction(string package,string name,ref ScopeContext body)
+        {
+            EnsurePackageElaborated(package);
+            if (!(pkgFuncDecls.TryGetValue(package,out var functions) && functions.TryGetValue(name,out var result)))
+                result=rootScope.LookupFuncDecl(name);
+            if (result is null) return null;
+            body=new ScopeContext { Parent=rootScope };
+            ImportPackageInto(package,"*",body);
+            return result;
         }
 
         private ScopeContext ModuleTypeParent(ModuleDef def)
@@ -1873,32 +1888,13 @@ public sealed partial class UhdmElaborator
             if (def.UnitImports is not {Length:>0} imports) return rootScope;
             // Keep imports out of the module's local table, where a
             // declaration can legally hide a wildcard candidate.
-            Dictionary<string,(string Package,bool Explicit,bool Ambiguous)> candidates=[];
             foreach (var import in imports)
             foreach (var item in import.Items.Nodes)
-            {
-                string source=item.Package.ValueText, requested=item.Item.ValueText;
-                if (!packages.TryGetValue(source,out var package))
-                {
-                    AddError($"VFE_PACKAGE_IMPORT {def.Sm.GetFileName(item.Package.Location)}:{def.Sm.GetLineNumber(item.Package.Location)} unknown package {source}");
-                    continue;
-                }
-                bool single=requested.Length!=0 && requested!="*";
-                foreach (var member in package.Syntax.Members.Items)
-                {
-                    foreach (var name in DeclaredTypeNames(member))
-                    {
-                        if (single && requested!=name) continue;
-                        if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
-                            candidates[name]=(source,single,false);
-                        else if (prior.Explicit==single && prior.Package!=source)
-                            candidates[name]=(prior.Package,single,true);
-                    }
-                }
-            }
+                if (!packages.ContainsKey(item.Package.ValueText))
+                    AddError($"VFE_PACKAGE_IMPORT {def.Sm.GetFileName(item.Package.Location)}:{def.Sm.GetLineNumber(item.Package.Location)} unknown package {item.Package.ValueText}");
             TypeInfo? Resolve(string name)
             {
-                if (!candidates.TryGetValue(name,out var entry) ||
+                if (!UnitImportCandidates(imports).TryGetValue(name,out var entry) ||
                     !entry.Explicit && rootScope.Typedefs.ContainsKey(name)) return null;
                 if (entry.Ambiguous)
                 {
@@ -1917,13 +1913,21 @@ public sealed partial class UhdmElaborator
                 if (!packages.ContainsKey(source)) continue;
                 bool single = requested.Length != 0 && requested != "*";
                 EnsurePackageElaborated(source);
-                bool Allow<T>(Dictionary<string, T> rootMap, string key) => single || !rootMap.ContainsKey(key);
-                void CopyMap<T>(Dictionary<string, Dictionary<string, T>> pkgMap, Dictionary<string, T> dst, Dictionary<string, T> rootMap)
+                void CopyMap<T>(Dictionary<string, ScopeMap<T>> pkgMap, ScopeMap<T> dst, ScopeMap<T> rootMap)
                 {
                     if (!pkgMap.TryGetValue(source, out var src)) return;
+                    if (single)
+                    {
+                        if (src.TryGetValue(requested, out var value)) dst[requested] = value;
+                        return;
+                    }
+                    if (!src.Overlaps(rootMap))
+                    {
+                        dst.Import(src);
+                        return;
+                    }
                     foreach (var (k, v) in src)
-                        if ((single ? k == requested : Allow(rootMap, k)))
-                            dst[k] = v;
+                        if (!rootMap.ContainsKey(k)) dst[k] = v;
                 }
                 CopyMap(pkgParams, unitScope.Params, rootScope.Params);
                 CopyMap(pkgWideParams, unitScope.WideParams, rootScope.WideParams);
@@ -1951,6 +1955,32 @@ public sealed partial class UhdmElaborator
             return unitScope;
         }
 
+        /// <summary>The package that each imported type name comes from. The imports array is shared by every instance of a module.</summary>
+        private Dictionary<string,(string Package,bool Explicit,bool Ambiguous)> UnitImportCandidates(PackageImportDeclarationSyntax[] imports)
+        {
+            if (unitImportCandidates.TryGetValue(imports,out var candidates)) return candidates;
+            candidates=[];
+            foreach (var import in imports)
+            foreach (var item in import.Items.Nodes)
+            {
+                string source=item.Package.ValueText, requested=item.Item.ValueText;
+                if (!packages.TryGetValue(source,out var package)) continue;
+                bool single=requested.Length!=0 && requested!="*";
+                foreach (var member in package.Syntax.Members.Items)
+                {
+                    foreach (var name in DeclaredTypeNames(member))
+                    {
+                        if (single && requested!=name) continue;
+                        if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
+                            candidates[name]=(source,single,false);
+                        else if (prior.Explicit==single && prior.Package!=source)
+                            candidates[name]=(prior.Package,single,true);
+                    }
+                }
+            }
+            return unitImportCandidates[imports]=candidates;
+        }
+
         private void EnsurePackageElaborated(string pkgName)
         {
             if (elaboratedPackages.Contains(pkgName) || !packages.TryGetValue(pkgName, out var def)) return;
@@ -1971,11 +2001,11 @@ public sealed partial class UhdmElaborator
                 pscope.SetTimescale(pkgTu, pkgTp);
                 AttachTimeScale(pnode, pkgTu, pkgTp, def.Sm, def.Syntax);
             }
-            var pfuncs = new Dictionary<string, FunctionDeclarationSyntax>(StringComparer.Ordinal);
-            var pfuncNodes = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
-            var pprops = new Dictionary<string, PropertyDeclarationSyntax>(StringComparer.Ordinal);
-            var pseqs = new Dictionary<string, SequenceDeclarationSyntax>(StringComparer.Ordinal);
-            var plets = new Dictionary<string, LetDeclarationSyntax>(StringComparer.Ordinal);
+            var pfuncs = new ScopeMap<FunctionDeclarationSyntax>();
+            var pfuncNodes = new ScopeMap<UhdmNode>();
+            var pprops = new ScopeMap<PropertyDeclarationSyntax>();
+            var pseqs = new ScopeMap<SequenceDeclarationSyntax>();
+            var plets = new ScopeMap<LetDeclarationSyntax>();
             var pcheckers = new HashSet<string>(StringComparer.Ordinal);
             var funcDeclList = new List<FunctionDeclarationSyntax>();
             var deferredData = new List<DataDeclarationSyntax>();
@@ -2271,58 +2301,36 @@ public sealed partial class UhdmElaborator
             if (!packages.ContainsKey(pkgName)) return;
             EnsurePackageElaborated(pkgName);
             bool all = string.IsNullOrEmpty(itemName) || itemName == "*";
+            void Import<T>(Dictionary<string, ScopeMap<T>> source, Func<ScopeContext, ScopeMap<T>> into)
+            {
+                if (!source.TryGetValue(pkgName, out var from) || from.Count == 0) return;
+                if (all) into(target).Import(from);
+                else if (from.TryGetValue(itemName, out var value)) into(target)[itemName] = value;
+            }
+            void ImportNames(Dictionary<string, HashSet<string>> source, Func<ScopeContext, HashSet<string>> into)
+            {
+                if (!source.TryGetValue(pkgName, out var from) || from.Count == 0) return;
+                if (all) into(target).UnionWith(from);
+                else if (from.Contains(itemName)) into(target).Add(itemName);
+            }
 
-            if (pkgParams.TryGetValue(pkgName, out var pm))
-                foreach (var (k, v) in pm)
-                    if (all || k == itemName) target.Params[k] = v;
-            if (pkgWideParams.TryGetValue(pkgName, out var wm))
-                foreach (var (k, v) in wm)
-                    if (all || k == itemName) target.WideParams[k] = v;
-            if (pkgUnboundedParams.TryGetValue(pkgName, out var upm))
-                foreach (var u in upm)
-                    if (all || u == itemName) target.UnboundedParams.Add(u);
-            if (pkgStringParams.TryGetValue(pkgName, out var sm))
-                foreach (var (k, v) in sm)
-                    if (all || k == itemName) target.StringParams[k] = v;
-            if (pkgParamPackedDims.TryGetValue(pkgName, out var pdm))
-                foreach (var (k, v) in pdm)
-                    if (all || k == itemName) target.ParamPackedDims[k] = v;
-            if (pkgConstArrays.TryGetValue(pkgName, out var cam))
-                foreach (var (k, v) in cam)
-                    if (all || k == itemName) target.ConstArrays[k] = v;
-            if (pkgTypedefs.TryGetValue(pkgName, out var tm))
-                foreach (var (k, v) in tm)
-                    if (all || k == itemName) target.Typedefs[k] = v;
-            if (pkgDecls.TryGetValue(pkgName, out var dm))
-                foreach (var (k, v) in dm)
-                    if (all || k == itemName) target.Decls[k] = v;
-            if (pkgDeclTypes.TryGetValue(pkgName, out var dtm))
-                foreach (var (k, v) in dtm)
-                    if (all || k == itemName) target.DeclTypes[k] = v;
-            if (pkgArrayDims.TryGetValue(pkgName, out var adm))
-                foreach (var (k, v) in adm)
-                    if (all || k == itemName) target.ArrayDims[k] = v;
-            if (pkgEnums.TryGetValue(pkgName, out var em))
-                foreach (var (k, v) in em)
-                    if (all || k == itemName) target.Enums[k] = v;
-            if (pkgFuncDecls.TryGetValue(pkgName, out var fdm))
-                foreach (var (k, v) in fdm)
-                    if (all || k == itemName) target.FuncDecls[k] = v;
-            if (pkgFunctions.TryGetValue(pkgName, out var fm))
-                foreach (var (k, v) in fm)
-                    if (all || k == itemName) target.Functions[k] = v;
-            if (pkgPropDecls.TryGetValue(pkgName, out var prm))
-                foreach (var (k, v) in prm)
-                    if (all || k == itemName) target.PropDecls[k] = v;
-            if (pkgSeqDecls.TryGetValue(pkgName, out var sqm))
-                foreach (var (k, v) in sqm)
-                    if (all || k == itemName) target.SeqDecls[k] = v;
-            if (pkgLetDecls.TryGetValue(pkgName, out var lm))
-                foreach (var (k, v) in lm)
-                    if (all || k == itemName) target.LetDecls[k] = v;
-            if (pkgCheckers.TryGetValue(pkgName, out var cm))
-                foreach (var c in cm)
-                    if (all || c == itemName) target.Checkers.Add(c);
+            Import(pkgParams, static scope => scope.Params);
+            Import(pkgWideParams, static scope => scope.WideParams);
+            ImportNames(pkgUnboundedParams, static scope => scope.UnboundedParams);
+            Import(pkgStringParams, static scope => scope.StringParams);
+            Import(pkgParamPackedDims, static scope => scope.ParamPackedDims);
+            Import(pkgConstArrays, static scope => scope.ConstArrays);
+            Import(pkgTypedefs, static scope => scope.Typedefs);
+            Import(pkgDecls, static scope => scope.Decls);
+            Import(pkgDeclTypes, static scope => scope.DeclTypes);
+            Import(pkgArrayDims, static scope => scope.ArrayDims);
+            Import(pkgEnums, static scope => scope.Enums);
+            Import(pkgFuncDecls, static scope => scope.FuncDecls);
+            Import(pkgFunctions, static scope => scope.Functions);
+            Import(pkgPropDecls, static scope => scope.PropDecls);
+            Import(pkgSeqDecls, static scope => scope.SeqDecls);
+            Import(pkgLetDecls, static scope => scope.LetDecls);
+            ImportNames(pkgCheckers, static scope => scope.Checkers);
         }
 
         private void EmitTypeParameter(ScopeContext scope, UhdmNode owner, TypeAssignmentSyntax decl,

@@ -1255,7 +1255,7 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {node.File}:{node.LineNo} missing type argument for {node.Name}");
                     defaultTemplates.Remove(node);
                     if (node.Parent!=null) pending.Push(node.Parent);
-                    foreach (ref readonly var slot in node.Slots.AsSpan())
+                    foreach (ref readonly var slot in node.SetSlots)
                         if (slot.Ref is UhdmNode link) pending.Push(link);
                         else if (slot.Ref is List<UhdmNode> list)
                             foreach (var child in list) pending.Push(child);
@@ -1302,6 +1302,30 @@ public sealed partial class UhdmElaborator
             ts.SetRef("Class_defn",cls);
             cls.AddListRef("Class_typespecs",ts);
             parent.Typedefs[key]=new TypeInfo { Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar };
+        }
+
+        // Every derived class walks its whole ancestry, so the walk reuses its collections.
+        private readonly HashSet<UhdmNode> ancestrySeen=new(ReferenceEqualityComparer.Instance);
+        private readonly Stack<UhdmNode> ancestryWork=new();
+
+        /// <summary>Whether <paramref name="goal"/> is <paramref name="source"/> or one of its ancestors.</summary>
+        private bool Reaches(UhdmNode source,UhdmNode goal)
+        {
+            ancestrySeen.Clear();
+            ancestryWork.Clear();
+            ancestryWork.Push(source);
+            while (ancestryWork.TryPop(out var node))
+            {
+                if (node==goal) return true;
+                if (!ancestrySeen.Add(node)) continue;
+                if (node.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } inheritedClass)
+                    ancestryWork.Push(inheritedClass);
+                var edges=node.GetFieldList("Class_typespecs");
+                for (int i=0;i<edges.Count;i++)
+                    if (edges[i].GetFieldRef("Class_defn") is { } next) ancestryWork.Push(next);
+            }
+            return false;
         }
 
         private ScopeContext PopulateClass(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
@@ -1442,23 +1466,6 @@ public sealed partial class UhdmElaborator
                         cls.SetRef("Extends",first);
                     }
                 }
-            }
-            static bool Reaches(UhdmNode source,UhdmNode goal)
-            {
-                var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
-                var work=new Stack<UhdmNode>();
-                work.Push(source);
-                while (work.TryPop(out var node))
-                {
-                    if (node==goal) return true;
-                    if (!seen.Add(node)) continue;
-                    if (node.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
-                        .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } inheritedClass)
-                        work.Push(inheritedClass);
-                    foreach (var edge in node.GetFieldList("Class_typespecs"))
-                        if (edge.GetFieldRef("Class_defn") is { } next) work.Push(next);
-                }
-                return false;
             }
             if (syntax.ExtendsClause is { } clause)
             {

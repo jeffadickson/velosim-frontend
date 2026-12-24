@@ -47,6 +47,7 @@ public sealed class Preprocessor
     private readonly PreprocessorOptions _options;
     private readonly Dictionary<string, MacroDefinition> _macros = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _activeMacros = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, IReadOnlyList<Token>> _macroArgs = [with(StringComparer.Ordinal)];
     private readonly Stack<Lexer> _lexerStack = [];
     private readonly Stack<ExpansionFrame> _expansionStack = [];
     private readonly Stack<BranchEntry> _branchStack = [];
@@ -1061,7 +1062,7 @@ public sealed class Preprocessor
         }
 
         MacroActualArgumentListSyntax? actualSyntax = null;
-        List<List<Token>> actualValues = [];
+        List<IReadOnlyList<Token>> actualValues = [];
         var endLoc = loc.Add(directive.RawText.Length);
 
         if (def.FormalArgs is not null)
@@ -1098,8 +1099,9 @@ public sealed class Preprocessor
                     {
                         if (curToks.Count > 0 || argElems.Count > 0)
                         {
-                            actualValues.Add([.. curToks]);
-                            argElems.Add(new MacroActualArgumentSyntax(new TokenList([.. curToks])));
+                            Token[] actual = [.. curToks];
+                            actualValues.Add(actual);
+                            argElems.Add(new MacroActualArgumentSyntax(new TokenList(actual)));
                             curToks.Clear();
                         }
                         endLoc = tok.Range.End;
@@ -1108,8 +1110,9 @@ public sealed class Preprocessor
                     }
                     if (tok.Kind == TokenKind.Comma)
                     {
-                        actualValues.Add([.. curToks]);
-                        argElems.Add(new MacroActualArgumentSyntax(new TokenList([.. curToks])));
+                        Token[] actual = [.. curToks];
+                        actualValues.Add(actual);
+                        argElems.Add(new MacroActualArgumentSyntax(new TokenList(actual)));
                         curToks.Clear();
                         argElems.Add(tok);
                         continue argLoop;
@@ -1153,7 +1156,10 @@ public sealed class Preprocessor
             }
         }
 
-        Dictionary<string, IReadOnlyList<Token>> argMap = [with(StringComparer.Ordinal)];
+        // Filled after the actual arguments have expanded, and read only while this body's
+        // own tokens are substituted, so nested expansions can share one map.
+        var argMap = _macroArgs;
+        argMap.Clear();
         if (def.FormalArgs is not null)
         {
             for (int i = 0; i < def.FormalArgs.Count; i++)
@@ -1202,7 +1208,7 @@ public sealed class Preprocessor
         return NextFromExpansion() ?? NextRawToken();
     }
 
-    private List<Token> ExpandActualArg(List<Token> argToks)
+    private List<Token> ExpandActualArg(IReadOnlyList<Token> argToks)
     {
         int savedDepth = _expansionStack.Count;
         _expansionStack.Push(new ExpansionFrame("", argToks));
@@ -1334,7 +1340,9 @@ public sealed class Preprocessor
     private List<Token> ExpandMacroBody(IReadOnlyList<Token> body, Dictionary<string, IReadOnlyList<Token>> argMap, BufferID expBuf)
     {
         var kv = CurrentKeywordVersion;
-        List<Token> substituted = [with(capacity: body.Count)];
+        int argTokens = 0;
+        foreach (var arg in argMap.Values) argTokens += arg.Count;
+        List<Token> substituted = [with(capacity: body.Count + argTokens)];
 
         static void AppendArgTokens(List<Token> dst, IReadOnlyList<Token> replacement, Token origTok, bool emptyMarkerIfZero)
         {
@@ -1424,6 +1432,8 @@ public sealed class Preprocessor
             i++;
         }
 
+        argMap.Clear();
+
         // Pass 1.5: expand defined macro calls in the body before token pasting (undefined `NAME stays intact)
         bool hasMacroUsageOutsideQuotes = false;
         TokenKind? scanQuote = null;
@@ -1447,7 +1457,46 @@ public sealed class Preprocessor
         }
         List<Token> expandedBody = hasMacroUsageOutsideQuotes ? ExpandMacroTokensPass(substituted) : substituted;
 
-        // Pass 2: token pasting (``) outside `"..."`
+        // Most bodies have nothing to paste or stringify, so those passes would only copy the list.
+        bool hasPaste = false;
+        foreach (var t in expandedBody)
+            if (t.Kind == TokenKind.MacroPaste) { hasPaste = true; break; }
+        var pasted = hasPaste ? PasteTokens(expandedBody, kv) : expandedBody;
+        bool hasQuote = false;
+        foreach (var t in pasted)
+            if (t.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote) { hasQuote = true; break; }
+        var stringified = hasQuote ? StringifyQuotes(pasted) : pasted;
+
+        // Pass 3: strip empty markers and relocate into expansion buffer
+        List<Token> output = [with(capacity: stringified.Count)];
+        int offset = 0;
+        List<Trivia>? carry = null;
+        foreach (var tok in stringified)
+        {
+            var trivia = tok.TriviaList;
+            if (tok.Kind == TokenKind.EmptyMacroArgument)
+            {
+                if (trivia.Length > 0) (carry ??= []).AddRange(trivia);
+                continue;
+            }
+            if (carry is { Count: > 0 })
+            {
+                trivia = [.. carry, .. trivia];
+                carry.Clear();
+            }
+            if (output.Count == 0 && Array.Exists(trivia, static t => t.Kind == TriviaKind.Whitespace))
+                trivia = Array.TrueForAll(trivia, static t => t.Kind == TriviaKind.Whitespace)
+                    ? Trivia.EmptyArray
+                    : Trivia.MakeArray([.. trivia.Where(static t => t.Kind != TriviaKind.Whitespace)]);
+            output.Add(tok.WithLocationAndTrivia(new SourceLocation(expBuf, offset), trivia));
+            offset += Math.Max(1, tok.RawText.Length);
+        }
+        return output;
+    }
+
+    // Pass 2: token pasting (``) outside `"..."`
+    private List<Token> PasteTokens(List<Token> expandedBody, KeywordVersion kv)
+    {
         List<Token> pasted = [with(capacity: expandedBody.Count)];
         TokenKind? quoteKind2 = null;
         for (int k = 0; k < expandedBody.Count;)
@@ -1576,7 +1625,12 @@ public sealed class Preprocessor
             pasted.Add(expandedBody[k++]);
         }
 
-        // Pass 2.5: evaluate `" ... `" and `""" ... `""" macro stringify delimiters
+        return pasted;
+    }
+
+    // Pass 2.5: evaluate `" ... `" and `""" ... `""" macro stringify delimiters
+    private List<Token> StringifyQuotes(List<Token> pasted)
+    {
         List<Token> stringified = [with(capacity: pasted.Count)];
         for (int q = 0; q < pasted.Count;)
         {
@@ -1600,39 +1654,6 @@ public sealed class Preprocessor
             stringified.Add(pt);
             q++;
         }
-
-        // Pass 3: strip empty markers and relocate into expansion buffer
-        List<Token> output = [with(capacity: stringified.Count)];
-        int offset = 0;
-        List<Trivia> carry = [];
-        foreach (var rawTok in stringified)
-        {
-            var tok = rawTok;
-            if (tok.Kind == TokenKind.EmptyMacroArgument)
-            {
-                carry.AddRange(tok.TriviaList);
-                continue;
-            }
-            if (carry.Count > 0)
-            {
-                var orig = tok.TriviaList;
-                var merged = new Trivia[carry.Count + orig.Length];
-                carry.CopyTo(merged, 0);
-                Array.Copy(orig, 0, merged, carry.Count, orig.Length);
-                carry.Clear();
-                tok = tok.WithTrivia(merged);
-            }
-            if (output.Count == 0 && tok.TriviaList.Length > 0)
-            {
-                List<Trivia> filtered = [];
-                foreach (var t in tok.TriviaList)
-                    if (t.Kind != TriviaKind.Whitespace) filtered.Add(t);
-                tok = tok.WithTrivia(Trivia.MakeArray(filtered));
-            }
-            tok = tok.WithLocation(new SourceLocation(expBuf, offset));
-            offset += Math.Max(1, tok.RawText.Length);
-            output.Add(tok);
-        }
-        return output;
+        return stringified;
     }
 }

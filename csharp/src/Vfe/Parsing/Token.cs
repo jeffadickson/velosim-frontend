@@ -328,6 +328,9 @@ public sealed class Token
     public Token WithLocation(SourceLocation location) =>
         new(Kind, RawText, location, TriviaList, IsMissing, Value, NumericFlags);
 
+    internal Token WithLocationAndTrivia(SourceLocation location, Trivia[] trivia) =>
+        new(Kind, RawText, location, trivia, IsMissing, Value, NumericFlags);
+
     public bool IsEmpty => Kind == TokenKind.Unknown && RawText.Length == 0 && TriviaList.Length == 0;
     public bool IsValid => !IsEmpty;
 
