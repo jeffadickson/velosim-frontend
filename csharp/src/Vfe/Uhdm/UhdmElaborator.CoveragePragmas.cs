@@ -42,6 +42,13 @@ public sealed partial class UhdmElaborator
                 // Text is lossless, so each piece starts where the next one ends.
                 string text = trivia[i].ToText();
                 end = end.Sub(text.Length);
+                if (trivia[i] is { Kind: TriviaKind.Directive, Payload: SyntaxTrivia directive })
+                {
+                    // A comment before a directive belongs to the directive's own token. The rest of the directive is
+                    // left out: a comment in a macro body has its effect where the macro is used.
+                    if (directive.Node.FirstToken() is { } start) PublishCoveragePragmas(start, top, sm);
+                    continue;
+                }
                 if (trivia[i].Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
                 var body = text.AsSpan(2).TrimStart();
                 if (!body.StartsWith("verilator", StringComparison.Ordinal)) continue;

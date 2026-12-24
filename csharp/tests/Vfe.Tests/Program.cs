@@ -17170,6 +17170,35 @@ RunTest("coverage_controls_keep_their_place_in_the_source", () =>
         "fsm_state@2:11 coverage_off@3:3 coverage_block_off@5:5 coverage_on@8:3");
 });
 
+RunTest("coverage_controls_before_a_directive_count", () =>
+{
+    var rt = ElabOk("""
+        `define TAKEN
+        module t(input logic clk);
+          logic s;
+        `ifdef TAKEN
+          // verilator coverage_off
+        `else
+          // verilator coverage_on
+        `endif
+        `ifndef TAKEN
+          // verilator coverage_off
+        `endif
+          // verilator coverage_on
+        `define BODY 1 /*verilator coverage_off*/ + 1
+          always_ff @(posedge clk) begin
+        `ifdef TAKEN
+            /*verilator coverage_block_off*/
+        `endif
+            s <= !s;
+          end
+        endmodule
+        """, "coverage_directives.sv");
+    AssertEq(string.Join(" ", rt.GetFactory(UhdmObjectType.Attribute).Where(a => a.Name.StartsWith("vfe.pragma.", StringComparison.Ordinal))
+            .OrderBy(a => a.LineNo).Select(a => $"{a.Name["vfe.pragma.".Length..]}@{a.LineNo}:{a.ColumnNo}")),
+        "coverage_off@5:3 coverage_on@12:3 coverage_block_off@16:5");
+});
+
 RunTest("covered_sequences_differ_from_covered_properties", () =>
 {
     var rt = ElabOk("""
