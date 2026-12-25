@@ -331,7 +331,7 @@ public sealed partial class UhdmElaborator
                             }
                             long? headerVal = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
                             if (headerVal is null && decl.Initializer?.Expr is { } ie4 &&
-                                TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm) is { } raw4)
+                                TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw4)
                             {
                                 EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, overridden, sm, null, raw4);
                                 continue;
@@ -812,7 +812,7 @@ public sealed partial class UhdmElaborator
                 }
                 long? fallback = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
                 if (fallback is null && decl.Initializer?.Expr is { } ie4 &&
-                    TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm) is { } raw4)
+                    TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw4)
                 {
                     EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, null, raw4);
                     return;
@@ -2650,7 +2650,7 @@ public sealed partial class UhdmElaborator
                 }
                 long? known = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
                 if (known is null && d.Initializer?.Expr is { } wildcard &&
-                    TryLowerFourStateParamConst(wildcard, scope, owner, explicitWs, sm) is { } raw)
+                    TryLowerFourStateParamConst(wildcard, scope, owner, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw)
                 {
                     EmitParameter(scope, owner, pd.Type, d, pname, 0, isLocal, false, sm, null, raw);
                     continue;
@@ -4328,25 +4328,36 @@ public sealed partial class UhdmElaborator
             return value;
         }
 
+        // The parameter keeps every bit, so that narrower and wider values extend by
+        // the rules for the expression and not by those for an unfinished literal.
         private UhdmNode? TryLowerFourStateParamConst(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
-            (uint? Width, bool IsSigned)? explicitWs, SourceManager sm)
+            (uint? Width, bool IsSigned)? explicitWs, SourceManager sm, DataTypeSyntax type,
+            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? typeInfo, ScopeContext? typeScope = null)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
-            // The parameter keeps every bit, so that narrower and wider values extend by
-            // the rules for the expression and not by those for an unfinished literal.
+            bool isSigned = explicitWs is { IsSigned: true };
+            string? digits = null;
             if (TryEvalFourStatePart(expr, scope, (int?)explicitWs?.Width) is { } four &&
                 TryEvalFourStateEnumInit(expr, scope, (int)Math.Clamp(explicitWs?.Width ?? (long)four.Bin.Length, 1L, 65536L)) is { } bits)
             {
-                var whole = db.Create(UhdmObjectType.Constant);
-                whole.Parent = parent;
-                SetLoc(whole, expr, sm);
-                whole.SetInt("VpiSize", bits.Length);
-                whole.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
-                whole.SetString("VpiValue", "BIN:" + bits);
-                whole.SetString("VpiDecompile", FormattableString.Invariant($"{bits.Length}'b{bits}"));
-                if (explicitWs is { Width: not null } typed ? typed.IsSigned : four.IsSigned || explicitWs is { IsSigned: true })
-                    whole.SetRef("Typespec", WrapRefTypespec(GetSignedConstTs(), whole));
-                return whole;
+                digits = bits;
+                isSigned = explicitWs is { Width: not null } typed ? typed.IsSigned : four.IsSigned || isSigned;
+            }
+            else
+            {
+                var record = ResolveStructTypespecNode(type, typeScope ?? scope);
+                var value = EvalUnknownBits(() => record is null
+                    ? EvalParamBits(expr, scope, typeInfo, type) is ConstBits bits ? CoerceParamBits(expr, bits, explicitWs) : null
+                    : EvalConstStructByTs(record, expr, scope, 0) is { } fields ? fields.Full
+                    : EvalConstBits(expr, scope, null) is ConstBits whole ? CoerceParamBits(expr, whole, explicitWs) : null);
+                if (value is { } parts) (digits, isSigned) = (parts.Bin, parts.IsSigned);
+            }
+            if (digits is not null)
+            {
+                // A two-state type has no X or Z.
+                if (type is not ImplicitTypeSyntax && ResolveDataType(type, typeScope ?? scope, null, sm).IsTwoState)
+                    digits = digits.Replace('x', '0').Replace('z', '0');
+                return MakeUnknownConst(digits, isSigned, expr, parent, sm);
             }
             if (expr is IntegerVectorExpressionSyntax vec &&
                 vec.Value.RawText.IndexOfAny(['x', 'X', 'z', 'Z', '?']) >= 0)

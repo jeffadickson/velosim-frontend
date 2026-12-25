@@ -2202,7 +2202,7 @@ public sealed partial class UhdmElaborator
                             }
                             long? known = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) : null;
                             if (known is null && decl.Initializer?.Expr is { } wildcard &&
-                                TryLowerFourStateParamConst(wildcard, pscope, pnode, explicitWs, def.Sm) is { } raw)
+                                TryLowerFourStateParamConst(wildcard, pscope, pnode, explicitWs, def.Sm, pd.Type, explicitTypeInfo) is { } raw)
                             {
                                 EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, null, raw);
                                 continue;
