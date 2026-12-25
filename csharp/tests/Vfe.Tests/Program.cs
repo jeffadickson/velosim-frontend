@@ -18107,6 +18107,49 @@ RunTest("vector_pattern_errors_name_the_reason", () =>
     }
 });
 
+RunTest("generate_constructs_drop_nothing_silently", () =>
+{
+    static (string Errors, string Messages) Run(string body, int limit = 262144)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {body} endmodule", "generate.sv"), new ElaborationOptions { TopModule = "t", MaxGenerateIterations = limit });
+        return (string.Join('|', result.Errors), string.Join('|', result.Database.ElaborationMessages));
+    }
+    static void Chooses(string body)
+    {
+        var (errors, messages) = Run(body);
+        AssertTrue(errors.Length == 0 && messages.Contains("right") && !messages.Contains("wrong"), $"{body}: {errors} {messages}");
+    }
+    static void Refuses(string body, string why, int limit = 262144)
+    {
+        string errors = Run(body, limit).Errors;
+        AssertTrue(errors.Contains("VFE_GENERATE generate.sv:1 ") && errors.Contains(why), $"{body}: {errors}");
+    }
+    const string Wide = "localparam logic [99:0] W = 100'd1 << 90; localparam real R = 2.5; localparam string S = \"abc\"; localparam P = \"abc\";";
+    foreach (string condition in new[] { "W", "R", "W == (100'd1 << 90)", "S[1] == \"b\"", "P[7:0] == \"c\"", "S[9] == 0" })
+        Chooses($"{Wide} if ({condition}) $info(\"right\"); else $info(\"wrong\");");
+    Chooses("if (1'bx) $info(\"wrong\"); else $info(\"right\");");
+    foreach (var (selector, wrong, right) in new[] { ("W", "100'd0", "100'd1 << 90"), ("R", "2", "2.5"), ("S", "\"abd\"", "\"abc\""), ("2'b1x", "2'b10", "2'b1x"), ("-1", "4'hf", "32'hffffffff") })
+        Chooses($"{Wide} case ({selector}) {wrong}: $info(\"wrong\"); {right}: $info(\"right\"); default: $info(\"wrong\"); endcase");
+    Chooses("for (genvar i = 0; i < 6000; i++) if (i == 5999) $info(\"right\");");
+    Chooses("typedef enum int {A[3000], B} e; if (B == 3000) $info(\"right\"); else $info(\"wrong\");");
+
+    Refuses("for (genvar i = 0; i < 11; i++) wire a;", "runs more than 10 times", 10);
+    AssertEq(Run("for (genvar i = 0; i < 10; i++) wire a;", 10).Errors, "");
+    Refuses("for (genvar i = 0; i < 4; i = i) wire a;", "reaches i = 0 twice");
+    Refuses("int n; if (n) wire a;", "condition of a generate block");
+    Refuses("int n; for (genvar i = 0; i < n; i++) wire a;", "condition of a generate loop");
+    Refuses("int n; for (genvar i = n; i < 4; i++) wire a;", "first value");
+    Refuses("int n; for (genvar i = 0; i < 4; i = i + n) wire a;", "next value");
+    Refuses("int n; case (n) 0: wire a; endcase", "aren't constants");
+});
+
+RunTest("constants_wider_than_65536_bits", () =>
+{
+    var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; localparam logic [79999:0] W = {2{40000'd3}}; if (W[40001:39998] == 4'b1100) $info(\"right\"); endmodule", "wide.sv"),
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(string.Join('|', result.Database.ElaborationMessages).Contains("right"), string.Join('|', result.Errors));
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

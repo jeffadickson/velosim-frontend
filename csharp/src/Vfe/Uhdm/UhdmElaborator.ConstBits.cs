@@ -24,6 +24,8 @@ public sealed partial class UhdmElaborator
         private uint _widthSign;
         private ulong[]? _wide; // null = inline (<= 64 bits)
 
+        /// <summary>The widest value that Concat and Replicate build.</summary>
+        public const uint MaxWidth = 1u << 24;
         private const uint SignMask = 0x8000_0000u;
         private const uint WidthMask = 0x7FFF_FFFFu;
 
@@ -406,7 +408,7 @@ public sealed partial class UhdmElaborator
             for (int i = 0; i < parts.Length; i++)
             {
                 total += parts[i].Width;
-                if (total > 65536) return Zero(0, false);
+                if (total > MaxWidth) throw new ArgumentOutOfRangeException(nameof(parts));
             }
             if (total == 0) return Zero(0, false);
             if (total <= 64)
@@ -452,7 +454,7 @@ public sealed partial class UhdmElaborator
         {
             if (count == 0 || item.Width == 0) return Zero(0, false);
             ulong total64 = (ulong)count * item.Width;
-            if (total64 > 65536) return Zero(0, false);
+            if (total64 > MaxWidth) throw new ArgumentOutOfRangeException(nameof(count));
             uint total = (uint)total64;
             if (!item.IsNonZero) return Zero(total, false);
             if (total <= 64)
