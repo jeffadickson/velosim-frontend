@@ -1248,6 +1248,8 @@ public sealed partial class UhdmElaborator
             var behavior=flatMembers.OrderBy(m=>m is ProceduralBlockSyntax or ContinuousAssignSyntax or NetAliasSyntax).ToArray();
             ElaborateScopeBehavior(behavior, scope, inst, sm, depth);
 
+            var placeAround = behaviorPlace;
+            behaviorPlace = new BehaviorPlace(scope, inst, depth);
             for (int i = 0; i < pendingNetInits.Count; i++)
             {
                 var pni = pendingNetInits[i];
@@ -1261,6 +1263,7 @@ public sealed partial class UhdmElaborator
                 ca.SetRef("Rhs", NetValue(pni.RhsExpr, pni.NetNode, scope, ca, pni.Sm));
                 inst.AddListRef("Cont_assigns", ca);
             }
+            behaviorPlace = placeAround;
             pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, inst));
 
             foreach (var be in bindEntries)
@@ -1536,6 +1539,8 @@ public sealed partial class UhdmElaborator
         private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
             UhdmNode scopeNode, SourceManager sm, int depth)
         {
+            var outerPlace = behaviorPlace;
+            behaviorPlace = new BehaviorPlace(scope, scopeNode, depth);
             PredeclareImplicitPortNets(members, scope, scopeNode, sm);
             HoistDefaultDisable(members, scope);
             foreach (var m in members)
@@ -1936,6 +1941,7 @@ public sealed partial class UhdmElaborator
             finally
             {
                 scope.TimingOff = savedBehaviorTimingOff;
+                behaviorPlace = outerPlace;
             }
         }
 
