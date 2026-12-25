@@ -85,7 +85,7 @@ public sealed partial class UhdmElaborator
                 ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } => member.Selectors.Items,
                 _ => []
             });
-            if (TypeOfOperand(target, scope) is not { } operand) return null;
+            if ((TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } type) return null;
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
             int unpacked;
             if (name is null) unpacked = UnpackedAxes(target, scope);
@@ -97,7 +97,7 @@ public sealed partial class UhdmElaborator
             int elements = selects.Count - (part is null ? 0 : 1);
             for (int i = 0; i < elements; i++)
                 if (selects[i].Selector is not BitSelectSyntax) return null;
-            var whole = ShapeOf(operand.Type, elements - unpacked);
+            var whole = ShapeOf(type, elements - unpacked);
             if (part is null || whole is null) return whole;
             if (EvalConst(part.Right, scope) is not { } right) return null;
             (long, long) range;

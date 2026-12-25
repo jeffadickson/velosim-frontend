@@ -3903,7 +3903,12 @@ public sealed partial class UhdmElaborator
 
         // The type of a variable in another scope, such as port.record or block.instance.vector.
         // With `arrays`, the type of an element where the variable is an array.
-        private TypeInfo? HierarchicalType(ExpressionSyntax? receiver,ScopeContext scope,bool arrays=false)
+        private TypeInfo? HierarchicalType(ExpressionSyntax? receiver,ScopeContext scope,bool arrays=false) =>
+            HierarchicalOwner(receiver,scope) is var (home,name) &&
+            (arrays || home.LookupDecl(name)?.ObjectType!=UhdmObjectType.ArrayVar && home.LookupArrayDims(name)==null) ? home.LookupDeclType(name) : null;
+
+        // The scope that declares the signal which a dotted name means, and the signal's name there.
+        private (ScopeContext Home,string Name)? HierarchicalOwner(ExpressionSyntax? receiver,ScopeContext scope)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
             var path=new List<string>();
@@ -3911,8 +3916,7 @@ public sealed partial class UhdmElaborator
             // A signal of an interface port is declared in this scope under its dotted name.
             string member=string.Join('.',path);
             if (scope.LookupDecl(member) is { } signal && !escapedDotNames.Contains(signal))
-                return (arrays || signal.ObjectType!=UhdmObjectType.ArrayVar && scope.LookupArrayDims(member)==null) &&
-                    scope.LookupDeclType(member) is { } own ? own : null;
+                return (scope,member);
             var child=scope.LookupChildScope(path[0]);
             int first=1;
             if (child==null)
@@ -3928,9 +3932,7 @@ public sealed partial class UhdmElaborator
             }
             for (int i=first;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
-            return child!=null && child.Decls.TryGetValue(path[^1],out var decl) &&
-                (arrays || decl.ObjectType!=UhdmObjectType.ArrayVar && !child.ArrayDims.ContainsKey(path[^1])) &&
-                child.DeclTypes.TryGetValue(path[^1],out var type) ? type : null;
+            return child!=null && child.Decls.ContainsKey(path[^1]) ? (child,path[^1]) : null;
         }
 
         // An element of a class property with several fixed dimensions of strings, reals, handles,
