@@ -90,6 +90,17 @@ public sealed partial class UhdmElaborator
         private UhdmNode? ClassFieldRecord(ExpressionSyntax target, ScopeContext scope)
         {
             if (LookupContainer(target, scope) is { ObjectType: not UhdmObjectType.ArrayVar } field) return RecordOf(field.GetFieldRef("Typespec"));
+            var property = target;
+            int selects = 0;
+            for (; property is ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } outer; property = outer.Left) selects++;
+            if (property is ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax last } dotted &&
+                last.Selectors.Items.All(s => s.Selector is BitSelectSyntax))
+            {
+                selects += last.Selectors.Count;
+                property = new ScopedNameSyntax(dotted.Left, dotted.Separator, new IdentifierNameSyntax(last.Identifier));
+            }
+            if (selects > 0 && ClassPackedType(property, scope) is var (packed, rank) && selects > rank)
+                return UnwrapToStructTypespec(packed.ElemStructTs);
             var (owner, select) = target switch
             {
                 ScopedNameSyntax { Right: IdentifierSelectNameSyntax { Selectors.Count: 1 } member } path =>
