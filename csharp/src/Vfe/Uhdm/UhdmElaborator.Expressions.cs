@@ -3305,6 +3305,19 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Whether bits of the result depend on the width of the surrounding expression, as the carry of a sum does.
+        private static bool TakesContextWidth(ExpressionSyntax expr) => StripParens(expr) switch
+        {
+            PrefixUnaryExpressionSyntax unary => unary.Kind is SyntaxKind.UnaryMinusExpression or SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryBitwiseNotExpression,
+            BinaryExpressionSyntax binary => binary.Kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression or
+                SyntaxKind.DivideExpression or SyntaxKind.ModExpression or SyntaxKind.PowerExpression or SyntaxKind.BinaryAndExpression or
+                SyntaxKind.BinaryOrExpression or SyntaxKind.BinaryXorExpression or SyntaxKind.BinaryXnorExpression or
+                SyntaxKind.LogicalShiftLeftExpression or SyntaxKind.ArithmeticShiftLeftExpression or
+                SyntaxKind.LogicalShiftRightExpression or SyntaxKind.ArithmeticShiftRightExpression,
+            ConditionalExpressionSyntax choice => TakesContextWidth(choice.Left) || TakesContextWidth(choice.Right),
+            _ => false,
+        };
+
         private bool IsSignedIntegral(ExpressionSyntax expr, ScopeContext scope, SourceManager sm) =>
             LookupContainer(StripParens(expr), scope)?.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet) &&
             (StripParens(expr) is not IdentifierNameSyntax id || scope.LookupArrayDims(id.Identifier.ValueText) is null) &&
@@ -3322,9 +3335,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(z, locSyn, sm);
                 return z;
             }
-            // IEEE 1800-2023 11.8.1: a concatenation is unsigned even when its only operand
-            // is signed, so that operand cannot stand in for it.
-            if (active.Count == 1 && (locSyn is not ConcatenationExpressionSyntax || !IsSignedIntegral(active[0], scope, sm) ||
+            // IEEE 1800-2023 11.8.1: a concatenation is unsigned even when its only operand is
+            // signed, and that operand keeps its own width. So it can't always stand in for it.
+            if (active.Count == 1 && (locSyn is not ConcatenationExpressionSyntax ||
+                !TakesContextWidth(active[0]) && !IsSignedIntegral(active[0], scope, sm) ||
                 parent.ObjectType == UhdmObjectType.Operation && parent.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp))
                 return LowerExpr(active[0], scope, parent, sm);
             var op = db.Create(UhdmObjectType.Operation);

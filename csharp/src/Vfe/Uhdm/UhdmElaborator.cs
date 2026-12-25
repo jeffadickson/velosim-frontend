@@ -1165,11 +1165,11 @@ public sealed partial class UhdmElaborator
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
-                            packages[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            packages[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
                         {
-                            interfaces[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            interfaces[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else
                         {

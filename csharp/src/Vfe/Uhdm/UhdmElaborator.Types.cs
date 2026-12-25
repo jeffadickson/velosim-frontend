@@ -2041,7 +2041,7 @@ public sealed partial class UhdmElaborator
             pnode.SetString("VpiFullName", pkgName);
             designNode?.AddListRef("AllPackages", pnode);
 
-            var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName,
+            var pscope = new ScopeContext { ScopeNode = pnode, Parent = ModuleTypeParent(def), HierPath = pkgName,
                 AutomaticUnit = def.Syntax.Header.Lifetime.Kind == TokenKind.AutomaticKeyword };
             ExtractLocalTimeUnits(def.Syntax.Members.Items, out var pkgLocalTu, out var pkgLocalTp);
             var (pkgTu, pkgTp) = ResolveEffectiveTimeScale(pkgLocalTu, pkgLocalTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
@@ -2560,7 +2560,7 @@ public sealed partial class UhdmElaborator
             SourceManager? sm = null,
             UhdmNode? owner = null)
         {
-            var ifaceScope = new ScopeContext { Parent = rootScope };
+            var ifaceScope = new ScopeContext { Parent = ModuleTypeParent(ifaceDef) };
             int paramPos = 0;
             void ProcessNode(SyntaxNode pnode, bool inHeader)
             {
