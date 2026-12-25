@@ -1516,8 +1516,11 @@ public sealed partial class UhdmElaborator
         {
             if (sel.Selector is RangeSelectSyntax rs)
             {
-                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv)
-                    return null;
+                if (EvalConst(rs.Right, scope) is not long rv) return null;
+                // The start of an indexed part select may vary.
+                long lv = 0;
+                if (EvalConst(rs.Left, scope) is long left) lv = left;
+                else if (rs.Kind == SyntaxKind.SimpleRangeSelect || baseTi.InnerAxes is not null || baseTi.PackedDims is { Length: > 1 }) return null;
                 long len = rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : rv;
                 if (len <= 0) return null;
                 if (baseTi.AliasKind is not null)

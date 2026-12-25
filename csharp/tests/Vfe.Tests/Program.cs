@@ -17649,6 +17649,27 @@ RunTest("selects_in_later_instances_use_the_declared_dimensions", () =>
     AssertEq(Lowered("user u(); data d();"), Lowered("data d(); user u();"));
 });
 
+RunTest("records_and_streams_in_later_instances_use_the_declared_types", () =>
+{
+    static string Lowered(string instances)
+    {
+        var db = ElabOk("""
+            package types; typedef struct packed {logic [3:0][7:0] m; logic [31:0] n;} rec_t; endpackage
+            module data; types::rec_t s, k[3]; logic [7:0] c; logic [7:0] u[2]; endmodule
+            module user; int i; wire [7:0] a = t.d.s.m[i], b = t.d.k[1].m[i]; wire [2:0] e = $root.t.d.k[i].m[2][i +: 3];
+              wire [7:0] f = {<<4{t.d.c}}, g = {<<4{t.d.u[1]}}, h = {<<{t.d.s.m[i][3:0], t.d.c[i +: 4]}}; endmodule
+            """ + "\nmodule t; " + instances + " endmodule", "later.sv");
+        return string.Join("|", db.GetFactory(UhdmObjectType.ContAssign).Select(a => Describe(a.GetFieldRef("Rhs"))));
+        static string Describe(UhdmNode? n) => n is null ? "" : n.ObjectType + ":" + n.Name + n.GetFieldString("VpiValue") + "(" +
+            string.Join(",", new[] { "VpiIndex", "Left_range", "Right_range", "Base_expr", "Width_expr" }.Select(f => { try { return Describe(n.GetFieldRef(f)); } catch (Exception) { return ""; } })) +
+            string.Concat(new[] { "Path_elems", "Operands" }.Select(f => { try { return string.Join(",", n.GetFieldList(f).Select(Describe)); } catch (Exception) { return ""; } })) + ")";
+    }
+    AssertEq(Lowered("user u(); data d();"), Lowered("data d(); user u();"));
+});
+
+RunTest("streamed_parts_may_start_anywhere", () =>
+    ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
+
 RunTest("specify_parameters_are_local_parameters", () =>
 {
     var db = ElabOk("""

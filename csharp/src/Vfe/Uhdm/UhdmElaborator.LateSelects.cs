@@ -45,6 +45,23 @@ public sealed partial class UhdmElaborator
             return owner is null || !owner.Decls.ContainsKey(path[^1]);
         }
 
+        // Whether an expression is a packed variable of another instance, or a part of one.
+        private bool NamesRemoteBits(ExpressionSyntax? expr, ScopeContext scope)
+        {
+            for (int selects = 0; ;)
+            {
+                if (HierarchicalType(expr, scope, arrays: true) is { } type)
+                    return type is { AliasKind: null, Typespec: { } typespec } && IsIntegralTypespec(typespec) &&
+                        HierarchicalOwner(expr, scope) is var (home, name) && selects >= (home.LookupArrayDims(name)?.Dims.Length ?? 0);
+                switch (expr)
+                {
+                    case ElementSelectExpressionSyntax element: selects++; expr = element.Left; break;
+                    case MemberAccessExpressionSyntax member: selects = 0; expr = member.Left; break;
+                    default: return false;
+                }
+            }
+        }
+
         private UhdmNode LowerUntilKnown(ExpressionSyntax select, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             var outer = registering;
@@ -64,7 +81,15 @@ public sealed partial class UhdmElaborator
             var replaced = new Dictionary<UhdmNode, UhdmNode>(ReferenceEqualityComparer.Instance);
             foreach (var (early, syntax, scope, parent, sm) in lateSelects)
             {
-                if (HierarchicalType(SelectedName(syntax), scope, arrays: true) is null) continue;
+                if (syntax is StreamingConcatenationExpressionSyntax)
+                {
+                    replaced[early] = LowerExpr(syntax, scope, parent, sm);
+                    continue;
+                }
+                // The name may go on into a record, as in `dut2.record.table[1]`.
+                var name = SelectedName(syntax);
+                while (HierarchicalType(name, scope, arrays: true) is null && name is MemberAccessExpressionSyntax member) name = member.Left;
+                if (HierarchicalType(name, scope, arrays: true) is null) continue;
                 replaced[early] = LowerExpr(syntax, scope, parent, sm);
             }
             if (replaced.Count > 0) db.Replace(replaced);
