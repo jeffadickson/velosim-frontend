@@ -575,26 +575,27 @@ public sealed class Preprocessor
         List<Token> body = [];
         List<Token> bodyForDef = [];
         bool cont = false;
-        bool pendingEol = false;
+        List<Trivia> spaceBefore = [];
         while (true)
         {
             if (!IsNextRawOnSameLine(allowDirectives: true, afterContinuation: cont)) break;
             var tok = NextRawToken();
             if (tok.Kind == TokenKind.EndOfFile) { _scratchTokens.Push(tok); break; }
-            if (tok.Kind == TokenKind.LineContinuation) { body.Add(tok); cont = true; pendingEol = true; continue; }
-            cont = false;
-            var defTok = tok;
-            if (pendingEol)
+            if (tok.Kind == TokenKind.LineContinuation)
             {
-                pendingEol = false;
-                if (defTok.IsOnSameLine)
-                {
-                    var orig = defTok.TriviaList;
-                    var tr = new Trivia[orig.Length + 1];
-                    tr[0] = Trivia.FromNewline(isCr: false, hasLf: true);
-                    Array.Copy(orig, 0, tr, 1, orig.Length);
-                    defTok = defTok.WithTrivia(tr);
-                }
+                body.Add(tok);
+                cont = true;
+                spaceBefore.AddRange(tok.TriviaList);
+                continue;
+            }
+            var defTok = tok;
+            if (cont)
+            {
+                // The space before the backslash is part of the text that `" keeps.
+                if (defTok.IsOnSameLine) spaceBefore.Add(Trivia.FromNewline(isCr: false, hasLf: true));
+                if (spaceBefore.Count > 0) defTok = defTok.WithTrivia([.. spaceBefore, .. defTok.TriviaList]);
+                spaceBefore.Clear();
+                cont = false;
             }
             bodyForDef.Add(defTok);
             body.Add(tok);

@@ -17605,12 +17605,14 @@ RunTest("macros_expand_in_strings_and_keep_their_spaces", () =>
         `define C(p) `"p`"
         `define LINES first\
         second
+        `define SPACED one \
+         two
         `define SELF `"`SELF`"
         module t; initial begin
-          $display(`A); $display(`B(q)); $display(`C(m `LS  n)); $display(`C(`LS `LS)); $display(`C(`LINES)); $display(`SELF);
+          $display(`A); $display(`B(q)); $display(`C(m `LS  n)); $display(`C(`LS `LS)); $display(`C(`LINES)); $display(`C(`SPACED)); $display(`SELF);
           $display(`"alone `LS  `\`"q`\`"`");
         end endmodule
-        """), "x left y|x left q|m left  n|left left|first second|`SELF|alone left  \"q\"");
+        """), "x left y|x left q|m left  n|left left|first second|one   two|`SELF|alone left  \"q\"");
     const string triple = "module t; initial $display(\"\"\"a \"b\"\nc\"\"\"); endmodule";
     AssertEq(Strings(triple, new LexerOptions { AllowTripleQuotes = true }), "a \"b\"\nc");
     AssertTrue(SyntaxTree.FromText(triple).Diagnostics.HasErrors, "IEEE 1800-2017 has no such strings");
