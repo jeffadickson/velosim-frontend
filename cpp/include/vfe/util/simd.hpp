@@ -25,7 +25,8 @@
         using U64Vec = stdx::simd<uint64_t>;
         inline constexpr auto kUnaligned = stdx::flag_default;
     } // namespace vfe::util::simd_detail
-#elif __has_include(<experimental/simd>)
+// libc++ (macOS) has an <experimental/simd> header too, but it is incomplete, so the scalar loops serve there.
+#elif __has_include(<experimental/simd>) && !defined(_LIBCPP_VERSION)
     #include <experimental/simd>
     #define VFE_HAS_STD_SIMD 1
     namespace vfe::util::simd_detail {

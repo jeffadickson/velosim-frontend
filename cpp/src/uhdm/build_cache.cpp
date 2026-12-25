@@ -168,7 +168,10 @@ void parallel_for(size_t n, Fn fn) {
     }
     std::atomic<size_t> cursor{0};
     {
-        std::vector<std::jthread> workers;
+        // Not std::jthread: libc++ only provides it as an experimental feature before version 20.
+        struct Workers : std::vector<std::thread> {
+            ~Workers() { for (auto& worker : *this) worker.join(); }
+        } workers;
         unsigned count = worker_count(n);
         workers.reserve(count);
         for (unsigned t = 0; t < count; ++t) {
