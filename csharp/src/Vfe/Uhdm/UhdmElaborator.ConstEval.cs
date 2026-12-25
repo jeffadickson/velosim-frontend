@@ -700,10 +700,11 @@ public sealed partial class UhdmElaborator
             {
                 if (elemW <= 0 || selector is null) return null;
                 if (selector is BitSelectSyntax) return elemW;
-                if (selector is RangeSelectSyntax rs &&
-                    EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                if (selector is RangeSelectSyntax rs && EvalConst(rs.Right, scope) is long rv)
                 {
-                    long cnt = rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : rv;
+                    // The start of an indexed part select, as in [i +: 8], may vary.
+                    long? size = rs.Kind != SyntaxKind.SimpleRangeSelect ? rv : EvalConst(rs.Left, scope) is long lv ? Math.Abs(lv - rv) + 1 : null;
+                    if (size is not long cnt) return null;
                     if (cnt <= 0 || elemW > long.MaxValue / cnt) return null;
                     return cnt * elemW;
                 }
