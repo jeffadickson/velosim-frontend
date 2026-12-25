@@ -641,6 +641,9 @@ public sealed partial class UhdmElaborator
                 }
                 return sum>0 ? sum : null;
             }
+            if (expr is MultipleConcatenationExpressionSyntax repeated)
+                return EvalConst(repeated.Expression, scope) is long count and > 0 &&
+                    EvalBitsOfExpr(repeated.Concatenation, scope) is long once && once <= long.MaxValue / count ? count * once : null;
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
@@ -5202,6 +5205,11 @@ public sealed partial class UhdmElaborator
                     if (ek == SyntaxKind.AssignmentExpression && StripParens(bin.Right) is AssignmentPatternExpressionSyntax { Type: null } pattern &&
                         TryGetLhsWidth(bin.Left, out uint leftW) && EvalPatternFor(bin.Left, pattern, leftW, fscope, frame, depth + 1) is ConstBits written)
                         return ExecLhsAssign(bin.Left, ek, in written);
+                    if (ek is SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or
+                        SyntaxKind.LogicalRightShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression) assignCtxW = 0;
+                    // a += b is a = a + b, so the size and sign of a matter to b.
+                    else if (ek != SyntaxKind.AssignmentExpression && TryEvalOperandPair(bin.Left, bin.Right, fscope, frame, depth, out _, out var addend))
+                        return ExecLhsAssign(bin.Left, ek, in addend);
                     if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv, assignCtxW)) return false;
                     return ExecLhsAssign(bin.Left, ek, in rv);
                 }
