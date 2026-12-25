@@ -3921,9 +3921,12 @@ public sealed partial class UhdmElaborator
             {
                 // Every element of an array of interfaces declares the same types.
                 int bracket=path[0].IndexOf('[');
-                if (scope.LookupBinding(bracket<0 ? path[0] : path[0][..bracket]) is not { } binding) return null;
-                child=binding.Instance ?? binding.Elements?.FirstOrDefault();
-                if (path.Count>2 && interfaces.TryGetValue(binding.Type,out var definition) && InterfaceHasModport(definition,path[1])) first=2;
+                if (scope.LookupBinding(bracket<0 ? path[0] : path[0][..bracket]) is { } binding)
+                {
+                    child=binding.Instance ?? binding.Elements?.FirstOrDefault();
+                    if (path.Count>2 && interfaces.TryGetValue(binding.Type,out var definition) && InterfaceHasModport(definition,path[1])) first=2;
+                }
+                else child=scope.LookupInstanceScope(path[0]);
             }
             for (int i=first;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
@@ -4017,7 +4020,7 @@ public sealed partial class UhdmElaborator
                 !escapedDotNames.Contains(own) && scope.LookupArrayDims(member) is { } ownShape && sels.Count>=ownShape.Dims.Length &&
                 sels.Take(ownShape.Dims.Length).All(s=>s.Selector is BitSelectSyntax))
                 return LowerSelectorsOnDecl(member,own,sels,location,scope,parent,sm,resolvedShape:ownShape);
-            var child=scope.LookupChildScope(path[0]);
+            var child=scope.LookupInstanceScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
             if (child!=null && child.TextArrays.TryGetValue(path[^1],out var text))
