@@ -18227,6 +18227,41 @@ RunTest("generate_constructs_drop_nothing_silently", () =>
     AssertEq(Run("int n; for (genvar i = 0; i < 9; i++) if (n) wire a;").Errors.Split('|').Length, 1);
 });
 
+RunTest("nothing_is_ignored_silently", () =>
+{
+    static (string Errors, string Warnings) Run(string text)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "silent.sv"), new ElaborationOptions { TopModule = "t" });
+        return (string.Join('|', result.Errors), string.Join('|', result.Database.ElaborationMessages));
+    }
+    static void Refuses(string text, string why)
+    {
+        string errors = Run(text).Errors;
+        AssertTrue(errors.Contains(why), $"{text}: {errors}");
+    }
+
+    const string Bind = "module leaf; endmodule module mon; endmodule module t; leaf a(); leaf b(); endmodule bind leaf : ";
+    AssertEq(Run(Bind + "t.a, t.b mon m();").Errors, "");
+    Refuses(Bind + "t.a, t.c mon m();", "VFE_BIND silent.sv:1 bind lists t.c");
+
+    Refuses("module t; int n; always @($global_clock) n++; endmodule", "VFE_GLOBAL_CLOCK silent.sv:1");
+    Refuses("module t; logic a, c; global clocking g @(posedge c); endclocking global clocking h @(negedge c); endclocking endmodule", "already has a global clocking");
+    Refuses("module t; logic a, c, d; global clocking g @(posedge c); endclocking assert property (@(posedge d) $future_gclk(a)); endmodule", "a clock other than the global one");
+    AssertEq(Run("module t; logic a, c; global clocking g @(posedge c); endclocking assert property (@(posedge c) $future_gclk(a)); endmodule").Errors, "");
+
+    const string Net = "module drv(output logic [7:0] q); assign q = 1; endmodule module reader(input logic [7:0] d); endmodule " +
+        "module t; function automatic logic [7:0] f(input logic [7:0] d[]); return d[0]; endfunction nettype logic [7:0] n with f; nettype logic [7:0] p; n a; ";
+    AssertEq(Run(Net + "assign a = 1, a = 2; reader u(a); reader v(.d(a)); p b[2]; if (1) p c; endmodule").Errors, "");
+    foreach (var (use, why) in new[] { ("drv d(a);", "driven by an instance of 'drv'"), ("drv d(.q(a));", "driven by an instance of 'drv'"), ("if (1) assign a = 1;", "driven in a generate block"),
+        ("assign a[0] = 1;", "driven in part"), ("assign #1 a = 1;", "with a delay"), ("n b[2];", "array of nets 'b'"), ("if (1) n b;", "net in a generate block") })
+        Refuses(Net + use + " endmodule", why);
+    Refuses("package q; function automatic logic f(input logic d[]); return d[0]; endfunction nettype logic n with f; endpackage module t(output q::n o); endmodule", "port 'o'");
+
+    string warnings = Run("module c(input a, output b); assign b = a; specify (a => b) = 3; (a => b) = 4; $setup(a, posedge b, 1); $hold(posedge b, a, 1); endspecify endmodule " +
+        "module t; wire a, b, d; c x(a, b); c y(a, d); initial begin $sdf_annotate(\"a\"); $sdf_annotate(\"b\"); end endmodule").Warnings;
+    AssertEq(warnings.Split("VFE_IGNORED").Length - 1, 3);
+});
+
 RunTest("constants_wider_than_65536_bits", () =>
 {
     var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; localparam logic [79999:0] W = {2{40000'd3}}; if (W[40001:39998] == 4'b1100) $info(\"right\"); endmodule", "wide.sv"),

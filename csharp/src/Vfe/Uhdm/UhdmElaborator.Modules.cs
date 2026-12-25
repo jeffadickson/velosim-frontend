@@ -140,6 +140,8 @@ public sealed partial class UhdmElaborator
 
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
+            if (bindEntries.Count > 0) moduleOfInstance[hierPath] = defName;
+            DeclareGlobalClock(flatMembers, scope, sm);
             foreach (var m in flatMembers)
             {
                 if (m is PackageImportDeclarationSyntax imp)
@@ -1274,10 +1276,13 @@ public sealed partial class UhdmElaborator
                 string baseDef = rawDef;
                 int specPos = baseDef.IndexOf('#');
                 if (specPos >= 0) baseDef = baseDef[..specPos];
-                if (be.TargetModule == defName || be.TargetModule == rawDef || be.TargetModule == baseDef ||
+                if (be.Instance is not null
+                    ? (be.TargetModule == defName || be.TargetModule == rawDef || be.TargetModule == baseDef) && BindsInstance(be, hierPath)
+                    : be.TargetModule == defName || be.TargetModule == rawDef || be.TargetModule == baseDef ||
                     be.RawTarget == hierPath ||
                     (be.RawTarget.Contains('.') && hierPath.EndsWith("." + be.RawTarget, StringComparison.Ordinal)))
                 {
+                    be.Used = true;
                     PredeclareImplicitPortNetsHi(be.Instantiation, scope, inst, be.Sm);
                     ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
                 }
@@ -1641,6 +1646,10 @@ public sealed partial class UhdmElaborator
                         break;
                     case SpecifyBlockSyntax sb:
                     {
+                        foreach (var item in sb.Items.Items)
+                            if (item is SystemTimingCheckSyntax) WarnIgnored("timing checks such as $setup and $hold do nothing", item, sm);
+                            else if (item is PathDeclarationSyntax or ConditionalPathDeclarationSyntax or IfNonePathDeclarationSyntax)
+                                WarnIgnored("path delays of specify blocks are ignored, and the paths have no delay", item, sm);
                         var inputPortDecls = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
                         foreach (var pNode in scopeNode.Many(UhdmVpi.VpiPort))
                         {

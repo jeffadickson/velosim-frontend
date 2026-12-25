@@ -23,9 +23,10 @@ public sealed partial class UhdmElaborator
         /// <summary>The value of a call with its own clock, or null when it has none and follows the clock around it.</summary>
         private UhdmNode? LowerClockedSample(string function, InvocationExpressionSyntax call, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            bool global = FollowsGlobalClock(ref function, call, scope, sm);
             if (function is not ("$past" or "$rose" or "$fell" or "$stable" or "$changed")) return null;
             var arguments = call.Arguments?.Parameters.Nodes.ToArray() ?? [];
-            int clock = Array.FindIndex(arguments, a => ClockOf(a) is not null);
+            int clock = global ? 1 : Array.FindIndex(arguments, a => ClockOf(a) is not null);
             if (clock < 0) return null;
             var at = call.FirstToken()!.Location;
             string Refuse(string why)
@@ -35,7 +36,7 @@ public sealed partial class UhdmElaborator
             }
 
             string text;
-            if (clock == 0 || clock != arguments.Length - 1 || clock > (function == "$past" ? 3 : 1)) text = Refuse("has misplaced arguments");
+            if (global ? arguments is not [OrderedArgumentSyntax] : clock == 0 || clock != arguments.Length - 1 || clock > (function == "$past" ? 3 : 1)) text = Refuse("has misplaced arguments");
             else if (behaviorPlace is not { } place) text = Refuse("stands outside a module, interface or program");
             else if (LocalName(arguments, scope, place.Scope) is { } local) text = Refuse($"uses {local}, which exists only in the block around it");
             else
@@ -69,18 +70,37 @@ public sealed partial class UhdmElaborator
                 if (clockedSamples.TryGetValue((place.Node, at), out var known)) return known;
                 string name = clockedSamples[(place.Node, at)] = "vfe_sample_" + clockedSamples.Count.ToString(CultureInfo.InvariantCulture);
                 string shift = ticks == 1 ? "" : $"for ( int i = {ticks - 1} ; i > 0 ; i -- ) vfe_kept [ i ] <= vfe_kept [ i - 1 ] ; ";
-                string block = $"if ( 1 ) begin : {name} type ( {value} ) vfe_kept [ {ticks} ] ; " +
-                    $"always {CovergroupWriter.Text(ClockOf(arguments[clock]))} {gate}begin {shift}vfe_kept [ 0 ] <= $sampled ( {value} ) ; end end";
+                // Before the first tick the samples are the values from the declarations.
+                string first = !StartsDeclared(arguments[0], place.Scope) ? "" :
+                    $"type ( {value} ) vfe_first = {value} ; initial for ( int i = 0 ; i < {ticks} ; i ++ ) vfe_kept [ i ] = vfe_first ; ";
+                string block = $"if ( 1 ) begin : {name} type ( {value} ) vfe_kept [ {ticks} ] ; {first}" +
+                    $"always {(global ? "@ ( $global_clock )" : ClockOf(arguments[clock]))} {gate}begin {shift}vfe_kept [ 0 ] <= $sampled ( {value} ) ; end end";
                 foreach (var member in ParseGenerated(block, at, sm)) ElaborateScopeBehavior([member], place.Scope, place.Node, sm, place.Depth);
                 return name;
             }
         }
 
-        private static TimingControlSyntax? ClockOf(ArgumentSyntax argument) => argument is not OrderedArgumentSyntax { Expr: var given } ? null : given switch
+        private static string? ClockOf(ArgumentSyntax argument) => argument is not OrderedArgumentSyntax { Expr: var given } ? null : given switch
         {
-            ClockingPropertyExprSyntax { Expr: null } clocked => clocked.Event,
+            ClockingPropertyExprSyntax { Expr: null } clocked => CovergroupWriter.Text(clocked.Event),
+            _ when UnwrapPropExpr(given) is { } name && IsGlobalClock(name) => "@ ( $global_clock )",
             _ => null,
         };
+
+        // Whether a value reads variables that get a value in their declarations, and nothing that starts out as X.
+        private static bool StartsDeclared(ArgumentSyntax value, ScopeContext scope)
+        {
+            bool known = true, declared = false;
+            SyntaxPrinter.VisitTokens(value, token =>
+            {
+                if (token.Kind is TokenKind.SystemIdentifier or TokenKind.Dot or TokenKind.DoubleColon) known = false;
+                if (token.Kind != TokenKind.Identifier || scope.LookupDecl(token.ValueText) is { ObjectType: UhdmObjectType.Parameter }) return;
+                if (scope.LookupDecl(token.ValueText) is not { } variable) known = false;
+                else if (variable.GetFieldRef("Expr") is not null) declared = true;
+                else known &= variable.ObjectType is UhdmObjectType.BitVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.IntVar or UhdmObjectType.LongIntVar;
+            });
+            return known && declared;
+        }
 
         // The first name that means something else, or nothing, in the scope that gets the new process.
         private static string? LocalName(IEnumerable<ArgumentSyntax> arguments, ScopeContext scope, ScopeContext outer)

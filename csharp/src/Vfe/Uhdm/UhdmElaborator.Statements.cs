@@ -534,7 +534,7 @@ public sealed partial class UhdmElaborator
                     if (tcs.TimingControl is EventControlWithExpressionSyntax ecwe && LowerEventExpr(ecwe.Expr, scope, ec, sm) is { } cond)
                         ec.SetRef("VpiCondition", cond);
                     else if (tcs.TimingControl is EventControlSyntax ecn)
-                        ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+                        ec.SetRef("VpiCondition", LowerEventName(ecn.EventName, scope, ec, sm));
                     var prevClock = currentProcClock;
                     if (parent.ObjectType == UhdmObjectType.Always &&
                         tcs.TimingControl is EventControlWithExpressionSyntax or EventControlSyntax)
@@ -1819,7 +1819,7 @@ public sealed partial class UhdmElaborator
                             var ec = db.Create(UhdmObjectType.EventControl);
                             ec.Parent = asgn;
                             SetLoc(ec, ecn, sm);
-                            ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+                            ec.SetRef("VpiCondition", LowerEventName(ecn.EventName, scope, ec, sm));
                             asgn.SetRef("Event_control", ec);
                             break;
                         }
@@ -1880,6 +1880,7 @@ public sealed partial class UhdmElaborator
                         (inv.Left is IdentifierNameSyntax ? HidingMethod(fn, scope) : StaticMember(inv.Left, scope, "Task_funcs", sm));
                     bool isFunction = target?.ObjectType==UhdmObjectType.Function ||
                         (unitCall && rootScope.LookupFunction(fn)?.ObjectType == UhdmObjectType.Function);
+                    if (isSys && fn == "$sdf_annotate") WarnIgnored("$sdf_annotate does nothing, so delays from the file are missing", inv, sm);
                     var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :
                         isFunction ? UhdmObjectType.FuncCall : UhdmObjectType.TaskCall);
                     call.Parent = parent;
@@ -2010,6 +2011,9 @@ public sealed partial class UhdmElaborator
             return gclk;
         }
 
+        private UhdmNode LowerEventName(ExpressionSyntax name, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
+            (IsGlobalClock(name) ? LowerEventExpr(new SignalEventExpressionSyntax(Token.Empty, name, null), scope, parent, sm) : null) ?? LowerExpr(name, scope, parent, sm);
+
         private UhdmNode? LowerEventExpr(EventExpressionSyntax? ev, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (ev is null) return null;
@@ -2020,8 +2024,9 @@ public sealed partial class UhdmElaborator
                 case SignalEventExpressionSyntax se:
                 {
                     UhdmNode? evNode;
-                    if (se.Expr is SystemNameSyntax sn && sn.SystemIdentifier.ValueText == "$global_clock")
+                    if (se.Expr is SystemNameSyntax sn && IsGlobalClock(sn))
                     {
+                        if (LowerGlobalClock(sn, scope, parent, sm) is { } declared) return declared;
                         var gclk = EnsureGlobalClock(scope, sn, sm);
                         var op = db.Create(UhdmObjectType.Operation);
                         op.Parent = parent;

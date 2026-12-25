@@ -167,6 +167,7 @@ public sealed partial class UhdmElaborator
         {
             if (unitMembers.TryGetValue(unit, out var known)) return known;
             var members = unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]).ToList();
+            members = LowerNetTypes(unit, members, sm);
             return unitMembers[unit] = LowerCovergroups(members, true, sm) ?? members;
         }
 
