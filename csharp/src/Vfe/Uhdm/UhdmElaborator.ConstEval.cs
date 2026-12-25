@@ -3984,6 +3984,13 @@ public sealed partial class UhdmElaborator
                             }
                             if (sfn == "$bits")
                             {
+                                // The scope doesn't know the variables of the function that is being evaluated.
+                                if (frame is not null && inner0 is not DataTypeSyntax &&
+                                    TryGetConstOperandType(inner0, scope, frame, depth + 1, out uint operandWidth, out _))
+                                {
+                                    result = ConstBits.FromI64(operandWidth, 32, true);
+                                    return true;
+                                }
                                 if (EvalBitsOfExpr(inner0, scope) is long bw)
                                 {
                                     result = ConstBits.FromI64(bw, 32, true);

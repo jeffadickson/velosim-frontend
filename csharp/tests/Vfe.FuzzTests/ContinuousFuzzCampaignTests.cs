@@ -9,6 +9,11 @@ namespace Vfe.FuzzTests;
 
 public sealed class ContinuousFuzzCampaignTests
 {
+    /// <summary>
+    /// Runs every property in turns, with new cases each time, until VFE_FUZZ_MINUTES have passed. A property that fails is
+    /// reported once, with its seed and its shortest case, and then left out. VFE_FUZZ_OUT gets one file for each failure,
+    /// fuzz_summary.md, and running.txt, which names the property that was running if the process dies.
+    /// </summary>
     [Trait("Category", "LongFuzz")]
     [Fact]
     public void RunTimeBoundedCsCheckAndHedgehogCampaign()
@@ -21,127 +26,103 @@ public sealed class ContinuousFuzzCampaignTests
         string findingsDir = Path.Combine(outDir, "findings");
         Directory.CreateDirectory(findingsDir);
 
+        ulong seed = FuzzConfig.HedgehogSeed ?? (ulong)Random.Shared.NextInt64();
+        var properties = Properties();
+        var cases = properties.ToDictionary(static p => p.Name, static _ => 0L);
+        List<string> failures = [];
         var sw = Stopwatch.StartNew();
         var deadline = TimeSpan.FromMinutes(minutes);
-
-        long batchCount = 0;
-        long csIterations = 0;
-        long hhIterations = 0;
-        long diffChecked = 0;
-        long diffMatched = 0;
-        List<string> failures = [];
-
-        bool hasCpp = File.Exists(FuzzConfig.VfeCppPath);
-        bool hasRs = File.Exists(FuzzConfig.VfeRsPath);
-        bool runDiff = FuzzConfig.EnableDifferentialOracle && (hasCpp || hasRs);
-        int pid = Environment.ProcessId;
-
-        while (sw.Elapsed < deadline)
+        while (sw.Elapsed < deadline && properties.Count > 0)
         {
-            ulong seed = (ulong)(10_000 + batchCount * 97 + 1);
-            const int csBatch = 250;
-            const int hhBatch = 150;
-
-            try
+            foreach (var property in properties.ToArray())
             {
-                CsCheckFuzzTests.RunSVIntProperty(csBatch);
-                CsCheckFuzzTests.RunNumberParserProperty(csBatch);
-                CsCheckFuzzTests.RunCapnpProperty(csBatch);
-                CsCheckFuzzTests.RunLexerAndPreprocessorProperty(100);
-                CsCheckFuzzTests.RunParserProperty(100);
-                CsCheckFuzzTests.RunUhdmElaboratorProperty(60);
-                csIterations += csBatch * 3 + 100 * 2 + 60;
-            }
-            catch (Exception ex)
-            {
-                string path = Path.Combine(findingsDir, $"cscheck_fail_batch_{batchCount}_seed_{seed}.txt");
-                File.WriteAllText(path, ex.ToString());
-                failures.Add($"CsCheck batch {batchCount} (seed {seed}): {ex.Message}");
-            }
-
-            if (sw.Elapsed >= deadline) break;
-
-            try
-            {
-                HedgehogFuzzTests.RunSVInt(hhBatch, seed + 10);
-                HedgehogFuzzTests.RunCapnp(hhBatch, seed + 11);
-                HedgehogFuzzTests.RunParser(80, seed + 12);
-                HedgehogFuzzTests.RunUhdm(60, seed + 13);
-                hhIterations += hhBatch * 2 + 80 + 60;
-            }
-            catch (Exception ex)
-            {
-                string path = Path.Combine(findingsDir, $"hedgehog_fail_batch_{batchCount}_seed_{seed}.txt");
-                File.WriteAllText(path, ex.ToString());
-                failures.Add($"Hedgehog batch {batchCount} (seed {seed}): {ex.Message}");
-            }
-
-            if (runDiff && sw.Elapsed < deadline)
-            {
-                Check.Sample(SvGrammarGen.CsValidSvGen, sv =>
+                if (sw.Elapsed >= deadline) break;
+                seed++;
+                File.WriteAllText(Path.Combine(outDir, "running.txt"), $"{property.Name}, Hedgehog seed {seed}\n");
+                try
                 {
-                    int tid = Environment.CurrentManagedThreadId;
-                    string tmpSv = Path.Combine(outDir, $"diff_probe_{pid}_{tid}.sv");
-                    try
-                    {
-                        File.WriteAllText(tmpSv, sv);
-                        var tree = SyntaxTree.FromText(sv, tmpSv);
-                        var elab = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "fuzz_top" });
-                        Assert.True(elab.Ok, string.Join("; ", elab.Errors));
-                        string csDump = elab.Database.DumpSummary().Replace("\r", "", StringComparison.Ordinal);
-
-                        if (hasCpp)
-                        {
-                            var (rc, cppDump, cppErr) = RunTool(FuzzConfig.VfeCppPath, $"--uhdm-dump --top fuzz_top \"{tmpSv}\"");
-                            if (rc != 0 || cppDump.Replace("\r", "", StringComparison.Ordinal) != csDump)
-                            {
-                                string failSv = Path.Combine(findingsDir, $"diff_cpp_batch_{batchCount}_seed_{seed}.sv");
-                                File.WriteAllText(failSv, sv);
-                                throw new Exception($"vfe-cpp diff mismatch (rc={rc}) err={cppErr}");
-                            }
-                        }
-                        if (hasRs)
-                        {
-                            var (rcRs, _, rsErr) = RunTool(FuzzConfig.VfeRsPath, $"--uhdm-dump --top fuzz_top \"{tmpSv}\"");
-                            if (rcRs != 0)
-                            {
-                                string failSv = Path.Combine(findingsDir, $"diff_rs_batch_{batchCount}_seed_{seed}.sv");
-                                File.WriteAllText(failSv, sv);
-                                throw new Exception($"vfe-rs failed (rc={rcRs}) err={rsErr}");
-                            }
-                        }
-                        Interlocked.Increment(ref diffChecked);
-                        Interlocked.Increment(ref diffMatched);
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(tmpSv)) File.Delete(tmpSv); } catch { }
-                    }
-                }, iter: 10);
+                    property.Run(property.Cases, seed);
+                    cases[property.Name] += property.Cases;
+                }
+                catch (Exception ex)
+                {
+                    // A CsCheck message names its own seed.
+                    string replay = property.Name.StartsWith("Hedgehog", StringComparison.Ordinal)
+                        ? $"Replay: VFE_FUZZ_SEED={seed} VFE_FUZZ_ITER=1000 dotnet test --filter {property.Name}\n"
+                        : $"Replay: CsCheck_Seed=(the seed below) dotnet test --filter {property.Name}\n";
+                    string text = $"FUZZ_FAILURE {property.Name}\n{replay}{ex}\n";
+                    File.WriteAllText(Path.Combine(findingsDir, $"{property.Name}_{seed}.txt"), text);
+                    failures.Add(text);
+                    properties.Remove(property);
+                }
             }
-
-            batchCount++;
         }
+        File.Delete(Path.Combine(outDir, "running.txt"));
 
         var md = new StringBuilder();
-        md.AppendLine("# Vfe.FuzzTests Continuous CsCheck + Hedgehog Campaign Summary");
+        md.AppendLine("# CsCheck and Hedgehog campaign");
         md.AppendLine();
-        md.AppendLine($"- **Elapsed Time**: `{sw.Elapsed.TotalSeconds:F2} s` (target `{minutes:F2} min`)");
-        md.AppendLine($"- **Batches Completed**: `{batchCount}`");
-        md.AppendLine($"- **CsCheck Property Evaluations**: `{csIterations}`");
-        md.AppendLine($"- **Hedgehog Property Evaluations**: `{hhIterations}`");
-        md.AppendLine($"- **Differential UHDM Cross-Checks (`vfe-cs` vs `vfe-cpp` / `vfe-rs`)**: `{diffMatched} / {diffChecked}`");
-        md.AppendLine($"- **Failures Captured**: `{failures.Count}`");
-        if (failures.Count > 0)
-        {
-            md.AppendLine();
-            md.AppendLine("## Failures");
-            foreach (string f in failures)
-                md.AppendLine($"- {f}");
-        }
+        md.AppendLine(CultureInfo.InvariantCulture, $"{sw.Elapsed.TotalMinutes:F1} minutes, {cases.Values.Sum()} cases, {failures.Count} failures");
+        md.AppendLine();
+        foreach (var (name, count) in cases)
+            md.AppendLine(CultureInfo.InvariantCulture, $"- {name}: {count} cases");
+        foreach (string f in failures)
+            md.AppendLine().AppendLine(f);
         File.WriteAllText(Path.Combine(outDir, "fuzz_summary.md"), md.ToString());
 
-        Assert.Empty(failures);
+        Assert.True(failures.Count == 0, string.Join('\n', failures));
+    }
+
+    /// <summary>The properties, by the names of their tests. The counts make each take about a second.</summary>
+    private static List<(string Name, int Cases, Action<int, ulong> Run)> Properties()
+    {
+        List<(string Name, int Cases, Action<int, ulong> Run)> properties =
+        [
+            (nameof(CsCheckFuzzTests.SVInt_Invariants_And_BigInteger_Oracle), 5000, static (n, _) => CsCheckFuzzTests.RunSVIntProperty(n)),
+            (nameof(CsCheckFuzzTests.NumberParser_SimpleDecimal_Matches_BigInteger), 5000, static (n, _) => CsCheckFuzzTests.RunNumberParserProperty(n)),
+            (nameof(CsCheckFuzzTests.CapnpPackedStream_Roundtrip_And_Malformed_NoThrow), 2000, static (n, _) => CsCheckFuzzTests.RunCapnpProperty(n)),
+            (nameof(CsCheckFuzzTests.Lexer_And_Preprocessor_Total_NoCrash), 1000, static (n, _) => CsCheckFuzzTests.RunLexerAndPreprocessorProperty(n)),
+            (nameof(CsCheckFuzzTests.Parser_Lossless_CST_Roundtrip_And_Json), 400, static (n, _) => CsCheckFuzzTests.RunParserProperty(n)),
+            (nameof(CsCheckFuzzTests.Preprocessor_Pieces_Keep_Their_Text), 2000, static (n, _) => CsCheckFuzzTests.RunPreprocessorPieces(n)),
+            (nameof(CsCheckFuzzTests.UhdmElaborator_And_CapnpWire_Roundtrip), 200, static (n, _) => CsCheckFuzzTests.RunUhdmElaboratorProperty(n)),
+            (nameof(ConstantExpressionTests.CsCheck_Constants_Match_BigInteger), 500, static (n, _) => ConstantExpressionTests.RunCsCheck(n)),
+            (nameof(ConstantExpressionTests.Hedgehog_Constants_Match_BigInteger), 300, static (n, seed) => ConstantExpressionTests.RunHedgehog(n, seed)),
+            (nameof(HedgehogFuzzTests.Hedgehog_SVInt_BitOps_And_Conversions), 1000, static (n, seed) => HedgehogFuzzTests.RunSVInt(n, seed)),
+            (nameof(HedgehogFuzzTests.Hedgehog_CapnpPackedStream_Roundtrip_And_NoThrow), 1000, static (n, seed) => HedgehogFuzzTests.RunCapnp(n, seed)),
+            (nameof(HedgehogFuzzTests.Hedgehog_Parser_Lossless_Roundtrip_And_Json), 300, static (n, seed) => HedgehogFuzzTests.RunParser(n, seed)),
+            (nameof(HedgehogFuzzTests.Hedgehog_UhdmElaborator_Wire_Roundtrip_And_NoCrash), 200, static (n, seed) => HedgehogFuzzTests.RunUhdm(n, seed)),
+        ];
+        bool hasCpp = File.Exists(FuzzConfig.VfeCppPath), hasRs = File.Exists(FuzzConfig.VfeRsPath);
+        if (FuzzConfig.EnableDifferentialOracle && (hasCpp || hasRs))
+            properties.Add(("Front_Ends_Agree", 10, (n, _) => Check.Sample(SvGrammarGen.CsValidSvGen, sv => CompareFrontEnds(sv, hasCpp, hasRs), iter: n)));
+        return properties;
+    }
+
+    private static void CompareFrontEnds(string sv, bool hasCpp, bool hasRs)
+    {
+        string file = Path.Combine(FuzzConfig.FindingsDir, $"diff_probe_{Environment.ProcessId}_{Environment.CurrentManagedThreadId}.sv");
+        try
+        {
+            File.WriteAllText(file, sv);
+            var elab = UhdmElaborator.Elaborate(SyntaxTree.FromText(sv, file), new ElaborationOptions { TopModule = "fuzz_top" });
+            Assert.True(elab.Ok, string.Join("; ", elab.Errors));
+            string expected = elab.Database.DumpSummary().Replace("\r", "", StringComparison.Ordinal);
+            string args = $"--uhdm-dump --top fuzz_top \"{file}\"";
+            if (hasCpp)
+            {
+                var (rc, dump, err) = RunTool(FuzzConfig.VfeCppPath, args);
+                Assert.True(rc == 0 && dump.Replace("\r", "", StringComparison.Ordinal) == expected, $"vfe-cpp differs (exit code {rc}) {err}");
+            }
+            if (hasRs)
+            {
+                var (rc, _, err) = RunTool(FuzzConfig.VfeRsPath, args);
+                Assert.True(rc == 0, $"vfe-rs failed (exit code {rc}) {err}");
+            }
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunTool(string exe, string args)

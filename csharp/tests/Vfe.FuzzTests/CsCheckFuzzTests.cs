@@ -345,6 +345,21 @@ public sealed class CsCheckFuzzTests
         Check.Sample(inputGen, VerifyParserSrc, iter: iter, seed: seed?.ToString());
     }
 
+    [Fact]
+    public void Preprocessor_Pieces_Keep_Their_Text()
+    {
+        RunPreprocessorPieces(iter: FuzzConfig.IterCount);
+    }
+
+    internal static void RunPreprocessorPieces(int iter, ulong? seed = null) =>
+        Check.Sample(SvPieces.CsPieces, static src =>
+        {
+            var tree = SyntaxTree.FromText(src);
+            string text = tree.ToSourceString();
+            // Directives that are incomplete or misplaced only have to be reported.
+            if (!tree.Diagnostics.HasErrors) Assert.Equal(src, text);
+        }, iter: iter, seed: seed?.ToString());
+
     private static void VerifyParserSrc(string src)
     {
         var tree = SyntaxTree.FromText(src);

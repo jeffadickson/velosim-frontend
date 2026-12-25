@@ -419,7 +419,7 @@ public sealed partial class UhdmElaborator
                             {
                                 bool deferred=arrayStores && !lasting && declared.Initializer!=null;
                                 var d=deferred ? WithoutInitializer(declared) : declared;
-                                var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
+                                var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm,automatic:!lasting);
                                 if (deferred) InitializeByStatement(declared,blkScope,b,sm);
                                 else if (InitializeArray(variable,d,!lasting,blkScope,b,sm)) arrayStores=true;
                                 MarkConstant(variable,dd);

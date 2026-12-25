@@ -2469,7 +2469,7 @@ public sealed partial class UhdmElaborator
                         bool deferred=arrayStores && activation && decl.Initializer!=null;
                         if (deferred) decl=WithoutInitializer(decl);
                         var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm,
-                            activationRows:activation);
+                            activationRows:activation,automatic:activation);
                         if (deferred) InitializeByStatement(declared,fnScope,bodyBlk,sm);
                         else if (InitializeArray(local,decl,activation,fnScope,bodyBlk,sm)) arrayStores=true;
                         MarkConstant(local,dd);
@@ -4628,7 +4628,7 @@ public sealed partial class UhdmElaborator
             dt is NamedTypeSyntax { Name: IdentifierNameSyntax { Identifier.ValueText: "wreal" } };
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire, ScopeContext? dimScope=null, bool skipScalarInit=false)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire, ScopeContext? dimScope=null, bool skipScalarInit=false, bool automatic=false)
         {
             var evalScope = dimScope ?? scope;
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
@@ -4941,7 +4941,7 @@ public sealed partial class UhdmElaborator
                         if (calleeTf.GetFieldRef("Return") is { } ret && sequenceResults.TryGetValue(ret,out var source))
                         {
                             bool needsAuto = owner.ObjectType is not (UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package);
-                            if ((needsAuto && !scope.AutomaticLocals) || shape!=source.AliasKind || source.VarKind!=ti.VarKind ||
+                            if ((needsAuto && !scope.AutomaticLocals && !automatic) || shape!=source.AliasKind || source.VarKind!=ti.VarKind ||
                                 source.Width!=ti.Width || source.IsSigned!=ti.IsSigned ||
                                 shape==UhdmVpi.VpiStaticArray && (evalRanges.Count!=1 || source.AliasRange!=evalRanges[0]))
                                 AddError($"VFE_ARRAY_RETURN {arr.File}:{arr.LineNo} expected matching automatic array for {name}");
