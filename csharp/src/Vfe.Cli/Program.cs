@@ -63,6 +63,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     string? uhdmOut = null;
     string? metacommentsOut = null;
     bool unroundedTimes = false;
+    (int Unit, int Precision)? defaultTimeScale = null, timeScaleOverride = null;
     var formatArguments = new HashSet<(string, string)>();
     string topModule = string.Empty;
     bool uhdmDump = false;
@@ -280,6 +281,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case var s when s.StartsWith("-libmap=", StringComparison.Ordinal):
                 libMapFiles.Add(s["-libmap=".Length..]);
                 break;
+            case var s when s is "--timescale" or "--timescale-override" ||
+                            s.StartsWith("--timescale=", StringComparison.Ordinal) || s.StartsWith("--timescale-override=", StringComparison.Ordinal):
+            {
+                int equals = s.IndexOf('=');
+                string option = equals < 0 ? s : s[..equals];
+                string spec = equals >= 0 ? s[(equals + 1)..] : ++i < args.Length ? args[i] : "";
+                if (ParseTimeScale(spec) is not { } scale)
+                    return new VfeError.InvalidOption(option, spec, $"{option} requires <unit>/<precision>, such as 1ns/1ps");
+                if (option == "--timescale") defaultTimeScale = scale;
+                else timeScaleOverride = scale;
+                break;
+            }
             case "--unrounded-time-literals":
                 unroundedTimes = true;
                 break;
@@ -363,7 +376,24 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         libMapFiles.Count > 0 ? libMapFiles : null,
         replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null,
         metacommentsOut, unroundedTimes, formatArguments,
-        timingDirectives.Count > 0 ? timingDirectives : null);
+        timingDirectives.Count > 0 ? timingDirectives : null, defaultTimeScale, timeScaleOverride);
+}
+
+// "10ns/1ps" as powers of ten of a second.
+static (int Unit, int Precision)? ParseTimeScale(string spec)
+{
+    if (spec.Split('/') is not [var unitText, var precisionText]) return null;
+    return Exponent(unitText) is int unit && Exponent(precisionText) is int precision && precision <= unit ? (unit, precision) : null;
+
+    static int? Exponent(string text)
+    {
+        text = text.Trim();
+        int digits = text.StartsWith("100", StringComparison.Ordinal) ? 3 : text.StartsWith("10", StringComparison.Ordinal) ? 2 :
+            text.StartsWith('1') ? 1 : 0;
+        if (digits == 0) return null;
+        int? unit = text[digits..].Trim() switch { "s" => 0, "ms" => -3, "us" => -6, "ns" => -9, "ps" => -12, "fs" => -15, _ => null };
+        return unit + digits - 1;
+    }
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -494,7 +524,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = cli.FileLibraries is not null || (cli.LibMapFiles?.Count ?? 0) > 0;
     UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && cli.TimingDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
-        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
+        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.DefaultTimeScale is null && cli.TimeScaleOverride is null && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
             cli.ParseOptions.ExtensionLanguages)
@@ -527,6 +557,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
             TopModule = cli.TopModule,
             DeclareAllParameters = cli.MetacommentsOut is not null,
             UnroundedTimeLiterals = cli.UnroundedTimes,
+            DefaultTimeScale = cli.DefaultTimeScale,
+            TimeScaleOverride = cli.TimeScaleOverride,
             FormatArguments = cli.FormatArguments ?? new HashSet<(string, string)>(),
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
@@ -775,6 +807,8 @@ static void PrintUsage()
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --no-timing              Refuse waits, forks and other constructs that suspend a process
           --format-argument <subroutine>.<formal>  Take a format and its values in the last argument, like /*verilator sformat*/
+          --timescale <unit/precision>  Time unit and precision, such as 1ns/1ps, for code that declares none
+          --timescale-override <unit/precision>  Use this time unit and precision whatever the code declares
           --unrounded-time-literals  Keep all digits of 1.2345ns, as Verilator does, instead of rounding to the time precision
           --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
           --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
@@ -824,4 +858,6 @@ internal sealed record CliOptions(
     string? MetacommentsOut = null,
     bool UnroundedTimes = false,
     IReadOnlySet<(string Subroutine, string Formal)>? FormatArguments = null,
-    List<TimingDirective>? TimingDirectives = null);
+    List<TimingDirective>? TimingDirectives = null,
+    (int Unit, int Precision)? DefaultTimeScale = null,
+    (int Unit, int Precision)? TimeScaleOverride = null);

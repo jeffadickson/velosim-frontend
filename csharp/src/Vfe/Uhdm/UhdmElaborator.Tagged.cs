@@ -147,7 +147,7 @@ public sealed partial class UhdmElaborator
                 case IdentifierNameSyntax id:
                     if (letArgFrames.Count > 0 && TryLookupLetArgPop(id.Identifier.ValueText, out var value, out var tail))
                     {
-                        try { return value is ExpressionSyntax bound ? TypeOfOperand(bound, scope, depth + 1) : null; }
+                        try { return value is ExpressionSyntax bound ? TypeOfOperand(bound, ScopeOfArgument(id.Identifier.ValueText, tail, scope), depth + 1) : null; }
                         finally { RestoreLetArgFrames(tail); }
                     }
                     return scope.LookupDeclType(id.Identifier.ValueText) is { } declared ? new MemberType(declared, null) : null;

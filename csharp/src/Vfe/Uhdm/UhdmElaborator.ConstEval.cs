@@ -71,7 +71,7 @@ public sealed partial class UhdmElaborator
                     if (TryLookupLetArgPop(nm, out var subst, out var tail))
                     {
                         letDepth++;
-                        long? outV = subst is ExpressionSyntax se ? EvalConst(se, scope) : null;
+                        long? outV = subst is ExpressionSyntax se ? EvalConst(se, ScopeOfArgument(nm, tail, scope)) : null;
                         letDepth--;
                         RestoreLetArgFrames(tail);
                         return outV;
@@ -3264,7 +3264,7 @@ public sealed partial class UhdmElaborator
                     {
                         letDepth++;
                         result = default;
-                        bool ok = subst is ExpressionSyntax se && TryEvalConstBits(se, scope, frame, depth + 1, out result, contextWidth);
+                        bool ok = subst is ExpressionSyntax se && TryEvalConstBits(se, ScopeOfArgument(nm, tail, scope), frame, depth + 1, out result, contextWidth);
                         if (!ok) result = default;
                         letDepth--;
                         RestoreLetArgFrames(tail);
