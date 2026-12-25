@@ -18512,6 +18512,22 @@ RunTest("default_operation_fills_every_element", () =>
     AssertEq(Value("a"), (0L, 0), "a name");
 });
 
+RunTest("forced_patterns_have_the_shape_of_their_target", () =>
+{
+    // Each item has the width of its field or element.
+    static string Widths(string target, string value)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("typedef struct packed {logic [3:0] a; logic [26:0] b; logic [15:0] c;} s; " +
+            $"module m; s r; logic [3:0][7:0] p; endmodule module t; s r; logic [3:0][7:0] p; m u(); initial force {target} = {value}; endmodule", "forced.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{target} {value}: {error?.Message}");
+        return string.Join(",", graph!.GetFactory(UhdmObjectType.Force).Single().GetFieldRef("Rhs")!.GetFieldList("Operands").Select(o => o.GetFieldInt("VpiSize")));
+    }
+    foreach (var (target, value, widths) in new[] { ("r", "'{a: '0, b: 27'h5, c: '1}", "4,27,16"), ("u.r", "'{4'd1, 5'd2, 3'd3}", "4,27,16"), ("$root.t.u.r", "'{default: '1}", "4,27,16"),
+        ("p", "'{3: 8'h12, default: '1}", "8,8,8,8"), ("u.p", "'{1, 2, 3, 4}", "8,8,8,8") })
+        AssertEq(Widths(target, value), widths, $"{target} {value}: {Widths(target, value)}");
+});
+
 RunTest("concatenation_of_one_signed_value_is_kept", () =>
 {
     // {a} is unsigned, so a can't stand in for it.
