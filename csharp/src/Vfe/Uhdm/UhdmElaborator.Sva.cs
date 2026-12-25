@@ -15,9 +15,31 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
-        private void PushAssertionArgs(AssertionItemPortListSyntax? portList, ArgumentListSyntax? args)
+        // The arguments of a let. Its body sees no formals of an enclosing let or property, and the arguments
+        // mean what they do where the let is used, not where it is declared.
+        private sealed class LetFrame(ScopeContext caller) : Dictionary<string, SyntaxNode>(StringComparer.Ordinal)
         {
-            var frame = new Dictionary<string, SyntaxNode>(StringComparer.Ordinal);
+            public ScopeContext Caller { get; } = caller;
+            public HashSet<string> Defaults { get; } = new(StringComparer.Ordinal);
+        }
+
+        // The scope for the value of a formal that TryLookupLetArgPop found in frames[0].
+        private static ScopeContext ScopeOfArgument(string formal, List<Dictionary<string, SyntaxNode>> frames, ScopeContext scope) =>
+            frames[0] is LetFrame let && !let.Defaults.Contains(formal) ? let.Caller : scope;
+
+        private UhdmNode LowerLet(LetInfo let, ArgumentListSyntax? args, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            PushAssertionArgs(let.Syntax.PortList, args, new LetFrame(scope));
+            letDepth++;
+            var value = LowerExpr(let.Syntax.Expr, let.Scope, parent, sm);
+            letDepth--;
+            PopAssertionArgs();
+            return value;
+        }
+
+        private void PushAssertionArgs(AssertionItemPortListSyntax? portList, ArgumentListSyntax? args, LetFrame? let = null)
+        {
+            var frame = let ?? new Dictionary<string, SyntaxNode>(StringComparer.Ordinal);
             if (portList is not null)
             {
                 var formals = portList.Ports.Nodes.ToList();
@@ -46,7 +68,11 @@ public sealed partial class UhdmElaborator
                     SyntaxNode? val = null;
                     if (named.Remove(fname, out var nv)) val = nv;
                     else if (idx < positional.Count) val = positional[idx];
-                    else if (fp.DefaultValue?.Expr is { } dv) val = (SyntaxNode?)UnwrapPropExpr(dv) ?? dv;
+                    else if (fp.DefaultValue?.Expr is { } dv)
+                    {
+                        val = (SyntaxNode?)UnwrapPropExpr(dv) ?? dv;
+                        let?.Defaults.Add(fname);
+                    }
                     if (val is not null) frame[fname] = val;
                 }
             }
@@ -72,6 +98,7 @@ public sealed partial class UhdmElaborator
                         subst = val;
                         return true;
                     }
+                    if (letArgFrames[idx] is LetFrame) break;
                 }
             }
             subst = null!;
@@ -117,7 +144,7 @@ public sealed partial class UhdmElaborator
             return scope.LookupSeqDecl(name);
         }
 
-        private LetDeclarationSyntax? LookupLetDecl(string? pkgName, string name, ScopeContext scope)
+        private LetInfo? LookupLetDecl(string? pkgName, string name, ScopeContext scope)
         {
             if (pkgName is not null)
             {
@@ -799,7 +826,7 @@ public sealed partial class UhdmElaborator
                     if (TryLookupLetArgPop(nm, out var subst, out var tail))
                     {
                         letDepth++;
-                        var outN = LowerPropertyExpr(subst, scope, parent, sm);
+                        var outN = LowerPropertyExpr(subst, ScopeOfArgument(nm, tail, scope), parent, sm);
                         letDepth--;
                         RestoreLetArgFrames(tail);
                         return outN;
