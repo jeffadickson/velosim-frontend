@@ -2573,8 +2573,10 @@ public sealed partial class UhdmElaborator
                     if (explicitWs is (uint width, bool signed))
                         scope.WideParams[name] = ConstBits.FromI64(number, width, signed);
                 }
+                else if (TryLowerFourStateParamConst(value, scope, owner, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw)
+                    EmitParameter(scope, owner, pd.Type, decl, name, 0, true, false, sm, null, raw);
                 else if (!scope.FormatParams.ContainsKey(name))
-                    ReportUnresolvedParameter(decl, "", sm);
+                    ReportUnresolvedParameter(decl, name, sm);
             }
         }
 
@@ -3783,6 +3785,11 @@ public sealed partial class UhdmElaborator
                             {
                                 modNum ??= new(namedOverrides, StringComparer.Ordinal);
                                 modNum[pName] = dv;
+                            }
+                            else
+                            {
+                                var location = dp.Expr.FirstToken()?.Location ?? default;
+                                AddError($"VFE_UNRESOLVED_PARAMETER {dp.SrcSm.GetFileName(location)}:{dp.SrcSm.GetLineNumber(location)} cannot evaluate the value given to {pName}");
                             }
                         }
                         else

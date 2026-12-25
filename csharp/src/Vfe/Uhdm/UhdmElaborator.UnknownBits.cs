@@ -83,6 +83,22 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // Set once a label of an enumeration has X or Z digits, as in {A = 8'h1?}.
+        private bool unknownLabels;
+
+        private static string? UnknownLabelDigits(EnumConstInfo? label) =>
+            label?.Node.GetFieldString("VpiValue") is { } text && text.StartsWith("BIN:", StringComparison.Ordinal) &&
+            text.AsSpan(4).IndexOfAny('x', 'z') >= 0 ? text[4..] : null;
+
+        private EnumConstInfo? PackageLabel(string package, string name) =>
+            pkgEnums.TryGetValue(package, out var labels) && labels.TryGetValue(name, out var label) ? label : null;
+
+        private bool TryFillUnknown(string digits, out ConstBits result)
+        {
+            result = unknownFill == UnknownFill.None ? default : FillUnknown(digits, false);
+            return unknownFill != UnknownFill.None;
+        }
+
         private UhdmNode? PackageDeclaration(string package, string name) =>
             pkgDecls.TryGetValue(package, out var declarations) ? declarations.GetValueOrDefault(name) : null;
 
@@ -167,12 +183,9 @@ public sealed partial class UhdmElaborator
                 _ => null,
             };
             // A choice between constants, as in WIDE ? 8'h1? : 8'h2?.
-            bool chosen = expr is ConditionalExpressionSyntax choice && (HoldsUnknown(choice.Left) || HoldsUnknown(choice.Right));
-            return (chosen || UnknownParameterDigits(declaration) is not null) &&
+            return (expr is ConditionalExpressionSyntax || UnknownParameterDigits(declaration) is not null) &&
                 EvalUnknownBits(() => EvalConstBits(expr, scope, null)) is { HasXZ: true } part
                     ? MakeUnknownConst(part.Bin, part.IsSigned, expr, parent, sm) : null;
-
-            bool HoldsUnknown(ExpressionSyntax arm) => EvalUnknownBits(() => EvalConstBits(arm, scope, null)) is { HasXZ: true };
         }
     }
 }

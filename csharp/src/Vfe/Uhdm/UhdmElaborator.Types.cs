@@ -427,6 +427,7 @@ public sealed partial class UhdmElaborator
                         scope.Enums[ename] = new EnumConstInfo(ename, wide || fourStateBin is not null ? value.ToI64() : nextVal, value, ec,
                             baseTi.PackedDims==null && (!baseTi.HasExplicitRange || baseTi.Right==0 && baseTi.Left==baseTi.Width-1));
                         scope.WideParams[ename] = value;
+                        unknownLabels |= fourStateBin is not null;
                         if (wide) wideNext=ConstBits.Add(value,ConstBits.FromI64(1,value.Width,value.IsSigned));
                         else nextVal = fourStateBin is not null ? value.ToI64() + 1 : nextVal + 1;
                     }

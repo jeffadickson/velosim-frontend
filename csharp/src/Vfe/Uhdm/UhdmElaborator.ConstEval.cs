@@ -78,7 +78,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (scope.LookupDecl(nm) is { } decl && decl.ObjectType != UhdmObjectType.Parameter)
                         return null;
-                    return scope.LookupParam(nm);
+                    return unknownLabels && UnknownLabelDigits(scope.LookupEnum(nm)) is not null ? null : scope.LookupParam(nm);
                 }
                 case ElementSelectExpressionSyntax:
                 case IdentifierSelectNameSyntax:
@@ -92,6 +92,7 @@ public sealed partial class UhdmElaborator
                     if (NamesClass(pkg, scope)) return EvalConstBits(expr, scope, null, 0) is ConstBits member ? member.ToI64() : null;
                     string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
                     EnsurePackageElaborated(pn);
+                    if (unknownLabels && UnknownLabelDigits(PackageLabel(pn, sn)) is not null) return null;
                     if (pkgParams.TryGetValue(pn, out var pm) && pm.TryGetValue(sn, out long pv)) return pv;
                     return null;
                 }
@@ -3299,6 +3300,7 @@ public sealed partial class UhdmElaborator
                         result = default;
                         return false;
                     }
+                    if (unknownLabels && UnknownLabelDigits(scope.LookupEnum(nm)) is { } digits) return TryFillUnknown(digits, out result);
                     if (scope.WideParams.TryGetValue(nm, out result)) return true;
                     if (scope.LookupStringParam(nm) is string sv) { result = StringToConstBits(sv); return true; }
                     return scope.TryLookupWideParam(nm, out result) || TryUnknownParameter(scope.LookupDecl(nm), out result);
@@ -3634,6 +3636,7 @@ public sealed partial class UhdmElaborator
                         string pn = pkg2.Identifier.ValueText;
                         string sname = sym2.Identifier.ValueText;
                         EnsurePackageElaborated(pn);
+                        if (unknownLabels && UnknownLabelDigits(PackageLabel(pn, sname)) is { } digits) return TryFillUnknown(digits, out result);
                         if (pkgWideParams.TryGetValue(pn, out var wm) && wm.TryGetValue(sname, out result)) return true;
                         if (pkgEnums.TryGetValue(pn, out var em) && em.TryGetValue(sname, out var ec))
                         {

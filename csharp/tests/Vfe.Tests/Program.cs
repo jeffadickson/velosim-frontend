@@ -18292,8 +18292,11 @@ RunTest("unknown_digits_reach_every_constant", () =>
     Holds("function automatic logic [7:0] f(input logic [3:0] x); return {x, 4'h3}; endfunction localparam logic [7:0] A = f(4'b1??0);", "A", "1zz00011");
     Holds("localparam bit [3:0] A = 4'b1?x1;", "A", "1001");
 
+    Holds("typedef enum logic [7:0] {L = 8'h1?, M = 8'h20} e; localparam e A = L;", "A", "0001zzzz");
+
     // An operator on an unknown digit has no such digit as its result.
     AssertTrue(Run("module t; localparam logic [7:0] A = 8'h1? + 8'h1; endmodule").Errors.Contains("cannot evaluate"));
+    AssertTrue(Run("module c; parameter logic [7:0] P = 0; endmodule module t; c u(); defparam u.P = 8'h1?; endmodule").Errors.Contains("cannot evaluate the value given to P"));
 
     const string Kinds = "function automatic int f(input logic [7:0] x); casez (x) 8'b1???_????: return 1; 8'b0x??_????: return 9; 8'h0?: return 2; default: return 3; endcase endfunction " +
         "function automatic int g(input logic [7:0] x); if (x ==? 8'h?a) return 4; case (x) inside 8'h2?: return 5; [8'h50:8'h52]: return 6; default: return 7; endcase endfunction ";
