@@ -625,6 +625,18 @@ public sealed partial class UhdmElaborator
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
             UhdmNode owner, SourceManager sm, bool task)
         {
+            var draw = SpecializedDraw(aw, scope, owner, sm, task);
+            // Keep the source, in case the class turns out to need the general solver.
+            if (draw?.Name == "randomize" && draw.GetFieldRef("With") is { ObjectType: UhdmObjectType.Constraint } block &&
+                aw is { Args: null, Constraints: { } body, Method: InvocationExpressionSyntax invocation } && ListedVariables(invocation) != null &&
+                block.GetFieldList("Attributes").FirstOrDefault()?.Name != GeneralRuleTag)
+                drawSites.Add(new(draw, (invocation.Left as MemberAccessExpressionSyntax)?.Left, body, scope, sm, false));
+            return draw;
+        }
+
+        private UhdmNode? SpecializedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
+            UhdmNode owner, SourceManager sm, bool task)
+        {
             if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
             var restricting = Array.FindAll(body.Items.Items, item => !IsTrueLiteral(item, scope));
             if (restricting.Length == 0 && aw.Args == null && inv.Attributes.Count == 0 &&
@@ -649,6 +661,8 @@ public sealed partial class UhdmElaborator
                         (InputEqualities(aw,body,scope,owner,sm,task) ??
                          ReceiverBounds(null,body,scope,owner,sm,task)) is { } implicitCall) return implicitCall;
                 }
+                if (aw.Args==null && inv.Attributes.Count==0 && ListedVariables(inv)!=null && HasCallerInstance(scope))
+                    return GeneralDraw(null,aw,body,scope,owner,sm,task);
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);
@@ -665,9 +679,8 @@ public sealed partial class UhdmElaborator
                 {
                     var request=MethodCall(method,inv.Arguments,scope,owner,sm,task)!;
                     if (body.Items.Count==0) return request;
-                    if (OrderedBlock(body,scope,request,sm,true) is { } ordered)
-                        request.SetRef("With",ordered);
-                    else AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {request.File}:{request.LineNo} invalid ordered pin");
+                    if (OrderedBlock(body,scope,request,sm,true) is not { } ordered) return GeneralDraw(method.Left,aw,body,scope,owner,sm,task);
+                    request.SetRef("With",ordered);
                     return request;
                 }
                 if (inv.Attributes.Count==0 &&
@@ -684,6 +697,7 @@ public sealed partial class UhdmElaborator
                      ObjectRelation(method.Left,body,scope,owner,sm,task) ??
                      ObjectGraph(body,scope,owner,sm,method.Left,task) ??
                      EnumPins(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
+                if (aw.Args==null && inv.Attributes.Count==0) return GeneralDraw(method.Left,aw,body,scope,owner,sm,task);
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);
@@ -691,19 +705,11 @@ public sealed partial class UhdmElaborator
                 return bad;
             }
             if (aw.Args==null && inv.Attributes.Count==0 &&
-                inv.Left is MemberAccessExpressionSyntax m && m.Name.ValueText=="randomize" &&
-                inv.Arguments?.Parameters.Count==1 && inv.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg1 &&
-                UnwrapPropExpr(arg1.Expr) is IdentifierNameSyntax id1 &&
-                body.Items.Items.FirstOrDefault() is ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax })
-            {
-                if (ReceiverBounds(m.Left,body,scope,owner,sm,task,id1.Identifier.ValueText) is { } result)
-                    return result;
-                var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
-                bad.Parent=owner;
-                SetLoc(bad,inv,sm);
-                AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported explicit field");
-                return bad;
-            }
+                inv.Left is MemberAccessExpressionSyntax m && m.Name.ValueText=="randomize" && ListedVariables(inv) is { Count: >0 } listed &&
+                // A selected handle has a plan of its own below.
+                (listed.Count>1 || m.Left is not IdentifierNameSyntax || body.Items.Items.FirstOrDefault() is ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax }))
+                return (listed is [var single] && single!="null" ? ReceiverBounds(m.Left,body,scope,owner,sm,task,single) : null) ??
+                    GeneralDraw(m.Left,aw,body,scope,owner,sm,task);
             // Keep explicit handle predicates distinct from writable scope draws.
             var receiver = inv.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax idRoot } member &&
                 member.Name.ValueText == "randomize" && inv.Arguments?.Parameters.Count == 1
@@ -712,6 +718,8 @@ public sealed partial class UhdmElaborator
                 ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize")) return null;
             UhdmNode Reject()
             {
+                if (receiver != null && aw.Args == null && inv.Attributes.Count == 0 && ListedVariables(inv) != null)
+                    return GeneralDraw(((MemberAccessExpressionSyntax)inv.Left).Left,aw,body,scope,owner,sm,task);
                 var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent = owner;
                 SetLoc(bad, inv, sm);
@@ -1197,6 +1205,7 @@ public sealed partial class UhdmElaborator
         {
             RuntimeHelpers.EnsureSufficientExecutionStack();
             if (expr is null) return MakeUIntConst(0);
+            if (drawCaller != null && CallerValue(expr, parent, sm) is { } callerValue) return callerValue;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
@@ -1593,6 +1602,9 @@ public sealed partial class UhdmElaborator
                     if (sc is { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax propertyRow } &&
                         ClassArraySelect(new ScopedNameSyntax(sc.Left, sc.Separator, new IdentifierNameSyntax(propertyRow.Identifier)),
                             [.. propertyRow.Selectors.Items], sc, scope, parent, sm) is { } propertyElement) return propertyElement;
+                    if (sc is { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax packedRow } &&
+                        ClassPackedSelect(new ScopedNameSyntax(sc.Left, sc.Separator, new IdentifierNameSyntax(packedRow.Identifier)),
+                            [.. packedRow.Selectors.Items], sc, scope, parent, sm) is { } packedElement) return packedElement;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -1714,7 +1726,12 @@ public sealed partial class UhdmElaborator
                     }
                     if (sc.Separator.Kind == TokenKind.DoubleColon && sc.Right is IdentifierSelectNameSyntax staticPart &&
                         StaticMember(new ScopedNameSyntax(sc.Left, sc.Separator, new IdentifierNameSyntax(staticPart.Identifier)), scope, "Variables", sm) is { } staticArray)
-                        return LowerSelectorsOnDecl(staticArray.Parent!.Name + "::" + staticArray.Name, staticArray, staticPart.Selectors.Items, sc, scope, parent, sm);
+                    {
+                        var members = classEnvironments.GetValueOrDefault(staticArray.Parent!);
+                        var declared = members?.LookupDeclType(staticArray.Name);
+                        return LowerSelectorsOnDecl(staticArray.Parent!.Name + "::" + staticArray.Name, staticArray, staticPart.Selectors.Items, sc, scope, parent, sm,
+                            declared?.PackedDims, resolvedShape: members?.LookupArrayDims(staticArray.Name), baseSigns: declared?.PackedLevelSigned);
+                    }
                     var r = MakeRefObj(ExtractNameText(sc), null, parent);
                     SetLoc(r, sc, sm);
                     if (StaticMember(sc,scope,"Variables",sm) is { } field)
@@ -3587,13 +3604,13 @@ public sealed partial class UhdmElaborator
             }
             if (expr is ElementSelectExpressionSyntax ese)
                 return HierarchicalPackedType(ese.Left, scope) is { } remote
-                    ? UnwrapToStructTypespec(remote.ElemStructTs) : ResolveExprStructTypespec(ese.Left, scope);
+                    ? UnwrapToStructTypespec(remote.ElemStructTs) : ResolveExprStructTypespec(ese.Left, scope) ?? ClassFieldRecord(ese, scope);
             if (expr is MemberAccessExpressionSyntax mae)
             {
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
                     FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } mts)
                     return UnwrapToStructTypespec(mts);
-                return ClassFieldRecord(mae, scope) ?? (HierarchicalType(mae, scope) is { } declared
+                return ClassFieldRecord(mae, scope) ?? (HierarchicalType(mae, scope, arrays: true) is { } declared
                     ? UnwrapToStructTypespec(declared.Typespec) ?? UnwrapToStructTypespec(declared.ElemStructTs) : null);
             }
             return null;
@@ -3887,7 +3904,8 @@ public sealed partial class UhdmElaborator
             HierarchicalType(receiver,scope) is {PackedDims.Length:>=2} type ? type : null;
 
         // The type of a variable in another scope, such as port.record or block.instance.vector.
-        private TypeInfo? HierarchicalType(ExpressionSyntax? receiver,ScopeContext scope)
+        // With `arrays`, the type of an element where the variable is an array.
+        private TypeInfo? HierarchicalType(ExpressionSyntax? receiver,ScopeContext scope,bool arrays=false)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
             var path=new List<string>();
@@ -3895,7 +3913,7 @@ public sealed partial class UhdmElaborator
             // A signal of an interface port is declared in this scope under its dotted name.
             string member=string.Join('.',path);
             if (scope.LookupDecl(member) is { } signal && !escapedDotNames.Contains(signal))
-                return signal.ObjectType!=UhdmObjectType.ArrayVar && scope.LookupArrayDims(member)==null &&
+                return (arrays || signal.ObjectType!=UhdmObjectType.ArrayVar && scope.LookupArrayDims(member)==null) &&
                     scope.LookupDeclType(member) is { } own ? own : null;
             var child=scope.LookupChildScope(path[0]);
             int first=1;
@@ -3913,7 +3931,7 @@ public sealed partial class UhdmElaborator
             for (int i=first;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
             return child!=null && child.Decls.TryGetValue(path[^1],out var decl) &&
-                decl.ObjectType!=UhdmObjectType.ArrayVar && !child.ArrayDims.ContainsKey(path[^1]) &&
+                (arrays || decl.ObjectType!=UhdmObjectType.ArrayVar && !child.ArrayDims.ContainsKey(path[^1])) &&
                 child.DeclTypes.TryGetValue(path[^1],out var type) ? type : null;
         }
 
@@ -3936,8 +3954,8 @@ public sealed partial class UhdmElaborator
                 owner.LookupDecl(path[^1]) is not { ObjectType: UhdmObjectType.ArrayVar } array || sequenceAxes.ContainsKey(array) ||
                 sels.Take(shape.Dims.Length).Any(s => s.Selector is not BitSelectSyntax) ||
                 owner.LookupDeclType(path[^1]) is not { } own) return null;
-            // The reader selects packed elements of up to 64 bits one dimension at a time.
-            if (own.VarKind is not (UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar) &&
+            // The reader selects whole packed elements of up to 64 bits one dimension at a time.
+            if (sels.Count == shape.Dims.Length && own.VarKind is not (UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar) &&
                 UnwrapRefTypespec(own.Typespec)?.ObjectType != UhdmObjectType.InterfaceTypespec && own.Width <= 64) return null;
             var element = db.Create(UhdmObjectType.BitSelect);
             element.Parent = parent;
@@ -3946,7 +3964,43 @@ public sealed partial class UhdmElaborator
             element.SetRef("Actual_group", LowerExpr(receiver, scope, element, sm));
             element.SetRef("VpiIndex", LowerFlattenedArrayIndex(shape, sels, scope, element, sm, keepAxes: true));
             var rest = sels.Skip(shape.Dims.Length).ToList();
-            return rest.Count == 0 ? element : LowerSelectorsOnDecl(string.Empty, element, rest, location, scope, parent, sm);
+            return rest.Count == 0 ? element : LowerSelectorsOnDecl(string.Empty, element, rest, location, scope, parent, sm,
+                own.PackedDims, baseSigns: own.PackedLevelSigned);
+        }
+
+        // An element of a packed array that a class property holds, or that each element of the property
+        // holds, such as item.lanes[2][7:4]. Its axes are known only where the class declares it.
+        private UhdmNode? ClassPackedSelect(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
+            SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (ClassPackedType(receiver, scope) is not var (type, rank) || sels.Count <= rank) return null;
+            var element = receiver;
+            foreach (var select in sels.Take(rank)) element = new ElementSelectExpressionSyntax(element, select);
+            return LowerSelectorsOnDecl(string.Empty, LowerExpr(element, scope, parent, sm), [.. sels.Skip(rank)], location,
+                scope, parent, sm, type.PackedDims, baseSigns: type.PackedLevelSigned);
+        }
+
+        // The type of a class property made of packed arrays, and how many indexes come before the packed ones.
+        private (TypeInfo Type, int Rank)? ClassPackedType(ExpressionSyntax receiver, ScopeContext scope)
+        {
+            var (owner, name) = receiver switch
+            {
+                ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax member } path => (path.Left, member.Identifier.ValueText),
+                MemberAccessExpressionSyntax access => (access.Left, access.Name.ValueText),
+                _ => ((ExpressionSyntax?)null, string.Empty),
+            };
+            if (owner is null) return null;
+            var type = ReceiverClass(owner, scope);
+            if (owner.Kind == SyntaxKind.SuperHandle || owner is IdentifierNameSyntax { Identifier.ValueText: "super" })
+            {
+                var derived = scope;
+                while (derived is not null && derived.ScopeNode?.ObjectType != UhdmObjectType.ClassDefn) derived = derived.Parent;
+                type = derived?.ScopeNode?.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+            }
+            if (type is null || !classEnvironments.TryGetValue(type, out var members) ||
+                members.LookupDecl(name) is not { } declaration || sequenceAxes.ContainsKey(declaration) ||
+                members.LookupDeclType(name) is not { PackedDims.Length: >= 2 } own) return null;
+            return (own, declaration.ObjectType != UhdmObjectType.ArrayVar ? 0 : members.LookupArrayDims(name)?.Dims.Length ?? 1);
         }
 
         // Resolve only the array declaration in the child. Select expressions
@@ -3957,6 +4011,7 @@ public sealed partial class UhdmElaborator
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
             if (ClassArraySelect(receiver, sels, location, scope, parent, sm) is { } property) return property;
+            if (ClassPackedSelect(receiver, sels, location, scope, parent, sm) is { } packed) return packed;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2) return null;
             // An array of an interface port is declared in this scope under its dotted name.

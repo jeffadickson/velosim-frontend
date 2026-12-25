@@ -526,6 +526,7 @@ public sealed partial class UhdmElaborator
                 path.Left is not (IdentifierNameSyntax or ClassNameSyntax) ||
                 ClassReceiver(path,caller,sm) is not { } cls) return null;
             var name=field.Identifier.ValueText;
+            PopulateLocalClass(cls);
             if (classEnvironments.TryGetValue(cls,out var body))
             {
                 if (call==null)
@@ -543,6 +544,7 @@ public sealed partial class UhdmElaborator
                     body.Params.ContainsKey(id.Identifier.ValueText) &&
                     EvalConstFuncBits(getter,[],body,1) is ConstBits result) return result;
             }
+            if (call==null && TryMemberConstant(path,name,caller,out var inherited)) return inherited;
             AddError($"VFE_CLASS_CONSTANT {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot evaluate {cls.Name}::{name}");
             return null;
         }
@@ -854,19 +856,26 @@ public sealed partial class UhdmElaborator
                 try { PopulateClass(typed.Syntax,typed.Parent,typed.Parent,typed.Sm); }
                 finally { pendingTypeBodies.Remove(cls); }
             }
-            if (!classEnvironments.ContainsKey(cls) && localTypeBodies.Remove(cls,out var local))
-                PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm);
+            PopulateLocalClass(cls);
             if (MemberAlias(cls,field.Identifier.ValueText) is { } type) return type;
             if (emitError)
                 AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
             return emitError ? TypeInfo.Default : null;
         }
 
-        // Module storage can depend on a local class typedef before the
-        // ordinary class pass. Only register bodies with no executable
-        // members or inheritance dependencies. Consume each at most once.
+        // A parameter or a variable of a module can use a type or constant of a class that the module
+        // declares, before the ordinary class pass. Each class is filled in at most once. Its methods
+        // are bound later, with those of the other classes.
         private readonly Dictionary<UhdmNode,(ClassDeclarationSyntax Syntax,ScopeContext Parent,SourceManager Sm)>
-            localTypeBodies=new(ReferenceEqualityComparer.Instance);
+            localClasses=new(ReferenceEqualityComparer.Instance);
+        private ScopeContext? PopulateLocalClass(UhdmNode cls)
+        {
+            if (classEnvironments.ContainsKey(cls) || !localClasses.Remove(cls,out var local)) return null;
+            bool ownsBatch=unitBound;
+            unitBound=false;
+            try { return PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm); }
+            finally { unitBound=ownsBatch; }
+        }
         private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,ValueTemplate template,SourceManager sm,ScopeContext caller)
@@ -1076,11 +1085,10 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 DeclareClass(cls,scope,rootScope.ScopeNode!,sm);
-                if (cls.Parameters==null && cls.ExtendsClause==null && cls.ImplementsClause==null &&
-                    cls.Items.Items.All(m=>m is TypedefDeclarationSyntax or ClassPropertyDeclarationSyntax) &&
-                    scope.Typedefs[local].Typespec?.GetFieldRef("Class_defn") is { } declaration)
-                    localTypeBodies[declaration]=(cls,scope,sm);
                 if (cls.Parameters!=null && !RegisterTypeTemplate(cls,scope,sm)) RegisterValueTemplate(cls,scope,sm);
+                if (scope.Typedefs[local].Typespec?.GetFieldRef("Class_defn") is { } declaration &&
+                    ValueClass(scope,local) is not {Default:null} && !requiredTemplates.Contains(declaration))
+                    localClasses[declaration]=(cls,scope,sm);
             }
             return classes;
         }
@@ -1250,7 +1258,7 @@ public sealed partial class UhdmElaborator
         private ScopeContext? BaseEnvironment(UhdmNode cls)
         {
             if (openEnvironments.TryGetValue(cls,out var scope)) return scope;
-            return waitingClasses.Remove(cls,out var info) ? PopulateClass(info.Syntax,info.Root,info.Root,info.Sm) : null;
+            return waitingClasses.Remove(cls,out var info) ? PopulateClass(info.Syntax,info.Root,info.Root,info.Sm) : PopulateLocalClass(cls);
         }
 
         private void DeclareClassMembers(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
@@ -1288,7 +1296,7 @@ public sealed partial class UhdmElaborator
                 {
                     var (syntax,sm)=classes[next];
                     var declaration=root.Typedefs[next].Typespec!.GetFieldRef("Class_defn")!;
-                    localTypeBodies.Remove(declaration);
+                    localClasses.Remove(declaration);
                     waitingClasses.Remove(declaration);
                     inherited=classEnvironments.TryGetValue(declaration,out var readyScope)
                         ? readyScope : PopulateClass(syntax,root,inherited,sm);
@@ -1343,6 +1351,7 @@ public sealed partial class UhdmElaborator
                             foreach (var child in list) pending.Push(child);
                 }
             }
+            ResolveGeneralConstraints();
             ReportRandomizedRules();
             MarkStaticStorage();
             foreach (var cls in classDeclarations)
@@ -1700,7 +1709,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&
-                    p.Keyword.Kind==TokenKind.LocalParamKeyword && ValueLayout(p.Type) is {Width:32,Signed:true} localLayout)
+                    p.Keyword.Kind==TokenKind.LocalParamKeyword && p.Type is not ImplicitTypeSyntax && ValueLayout(p.Type) is {Width:32,Signed:true} localLayout)
                 {
                     foreach (var decl in p.Declarators.Nodes)
                     {
@@ -1973,8 +1982,8 @@ public sealed partial class UhdmElaborator
                     var block=(rule.Qualifiers.Tokens.Length==0 || sharedRule) && rule.Specifiers.Count==0 ?
                         // Ordered factors share one representation, including
                         // empty ones. A foreign tag breaks the joint solve.
-                        wordPredicates ? WordPredicates(rule.Block,scope,cls,ruleSource) :
-                        ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) :
+                        wordPredicates ? WordPredicates(rule.Block,scope,cls,ruleSource) ?? PendingRule(rule,cls,ruleSource) :
+                        ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) ?? PendingRule(rule,cls,ruleSource) :
                         rule.Block.Items.Count==0 ? EmptyRule() :
                         WholeUnique(rule.Block,scope,cls,ruleSource) ??
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
@@ -2012,7 +2021,7 @@ public sealed partial class UhdmElaborator
                         QueueBounds(rule.Block,scope,cls,ruleSource) ??
                         GuardTree(rule.Block,scope,cls,ruleSource) ??
                         PackedPredicates(rule.Block,scope,cls,ruleSource) ??
-                        UnsolvedRule(rule,scope,cls,ruleSource) : null;
+                        PendingRule(rule,cls,ruleSource) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");
@@ -2028,6 +2037,7 @@ public sealed partial class UhdmElaborator
                     block.GetFieldList("Attributes")[0].SetString("VpiValue",ruleSource.GetLineText(rule.Keyword.Location) ?? string.Empty);
                     // Only a successfully elaborated body discharges an inherited prototype.
                     obligations.Remove(block.Name);
+                    ruleSites.Add(new(cls,block,rule,scope,ruleSource));
                     cls.AddListRef("Constraints",block);
                     continue;
                 }
@@ -2048,6 +2058,14 @@ public sealed partial class UhdmElaborator
                         case TokenKind.ConstKeyword: immutable=true; break;
                     }
                 var type=ResolveDataType(data.Type,scope,cls,sm);
+                // IEEE 1800-2023 18.4.
+                if (UnwrapRefTypespec(type.Typespec) is { } unpacked && !unpacked.GetFieldBool("VpiPacked") &&
+                    (kind!=1 && unpacked.ObjectType==UhdmObjectType.UnionTypespec || kind==3 && unpacked.ObjectType==UhdmObjectType.StructTypespec))
+                {
+                    var at=data.SourceRange.Start;
+                    AddError($"VFE_RANDOM_TYPE {sm.GetFileName(at)}:{sm.GetLineNumber(at)} "+(unpacked.ObjectType==UhdmObjectType.UnionTypespec
+                        ? "an unpacked union cannot be random" : "an unpacked structure cannot be randc"));
+                }
                 foreach (var decl in data.Declarators.Nodes)
                 {
                     if (type.Typespec!=null && matrixLayouts.TryGetValue(type.Typespec,out var matrices))
@@ -2115,7 +2133,16 @@ public sealed partial class UhdmElaborator
                         else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
-                            AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                        {
+                            // Anything else is assigned as a statement in the constructor would assign it.
+                            if (shared) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                            else
+                            {
+                                var value=LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
+                                if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                                field.SetRef("Expr",value);
+                            }
+                        }
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }
                     if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&

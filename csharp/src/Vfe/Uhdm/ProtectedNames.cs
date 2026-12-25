@@ -69,7 +69,8 @@ internal sealed class ProtectedNames
                 field=="VpiValue" && value.All(char.IsAsciiDigit))) return value;
             // The number of a block without a name says nothing about the source.
             // Neither do markers that carry no name.
-            if (node.Name is "vfe.unnamed_block.1" or "vfe.static_local.1" or "vfe.nested_array.1" && field is ("VpiName" or "VpiValue")) return value;
+            if (node.Name is "vfe.unnamed_block.1" or "vfe.static_local.1" or "vfe.nested_array.1" or
+                "vfe.general_constraint.1" or "vfe.general_draw.1" or "vfe.unsolved_constraint.1" && field is ("VpiName" or "VpiValue")) return value;
             throw new InvalidDataException("Unsupported attribute in identifier-protected output");
         }
         // String literals are runtime data. Name-dependent display formats

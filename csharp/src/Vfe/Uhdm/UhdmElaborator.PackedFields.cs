@@ -149,6 +149,8 @@ public sealed partial class UhdmElaborator
                 type.Typespec?.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec) return null;
             var decl=scope.LookupDecl(name);
             bool unpacked=decl?.ObjectType==UhdmObjectType.ArrayVar;
+            // The items of a formal that is an array are elements, not bits.
+            if (!unpacked && scope.LookupArrayDims(name)!=null) return null;
             (long Left,long Right)[] axes=type.PackedDims ?? [(type.Left,type.Right)];
             int start=bin.Left is IdentifierSelectNameSyntax chosen ? chosen.Selectors.Count : 0;
             long width=type.Width;

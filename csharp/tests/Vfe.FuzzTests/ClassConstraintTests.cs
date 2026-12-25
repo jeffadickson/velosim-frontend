@@ -1,4 +1,6 @@
 using CsCheck;
+using RailwayForge;
+using Vfe.Diagnostics;
 using Vfe.Syntax;
 using Vfe.Uhdm;
 
@@ -7,7 +9,32 @@ namespace Vfe.FuzzTests;
 /// <summary>Exercise the serialized constraint contract through real source input.</summary>
 public sealed class ClassConstraintTests
 {
-    /// <summary>Keep randomized subscripts symbolic and reject mutations to the foreach binder.</summary>
+    /// <summary>A legal constraint without a specialized form belongs to the general solver.</summary>
+    private static void AssertGeneralDraw(Result<UhdmDatabase,VfeError> result)
+    {
+        Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        Assert.Contains(graph.GetFactory(UhdmObjectType.ClassDefn),
+            cls=>cls.GetFieldList("Attributes").Any(tag=>tag.Name=="vfe.general_draw.1"));
+    }
+
+    /// <summary>The nodes of a type without those in the second, general form of a specialized constraint.</summary>
+    private static List<UhdmNode> SpecializedNodes(UhdmDatabase graph,UhdmObjectType type)
+    {
+        HashSet<UhdmNode> spare=new(ReferenceEqualityComparer.Instance);
+        var open=new Stack<UhdmNode>(graph.GetFactory(UhdmObjectType.SysFuncCall).Where(call=>call.Name=="vfe.c.spare"));
+        while (open.TryPop(out var node))
+        {
+            if (!spare.Add(node)) continue;
+            foreach (string list in (string[])["Tf_call_args","Operands","Path_elems"])
+                foreach (var child in node.GetFieldList(list)) open.Push(child);
+            foreach (string field in (string[])["Prefix","VpiIndex","With"])
+                if (node.GetFieldRef(field) is { } child) open.Push(child);
+        }
+        return graph.GetFactory(type).Where(node=>!spare.Contains(node)).ToList();
+    }
+
+    /// <summary>Keep randomized subscripts symbolic, and draw a non-iterator select with the general solver.</summary>
     [Fact]
     public void SequenceSelections_KeepSeparateRoles()
     {
@@ -33,8 +60,7 @@ public sealed class ClassConstraintTests
             bool valid=result.TryGetValue(out var db,out var error);
             if (wrong)
             {
-                Assert.False(valid);
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(valid,error?.Message);
@@ -51,7 +77,7 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,279001).ToString(),threads:1);
     }
 
-    /// <summary>Vary per-value versus shared mass and reject a non-iterator select.</summary>
+    /// <summary>Vary per-value versus shared mass, and draw a non-iterator select with the general solver.</summary>
     [Fact]
     public void ForeachDistribution_PreservesWeights()
     {
@@ -75,8 +101,7 @@ public sealed class ClassConstraintTests
             bool valid=result.TryGetValue(out var db,out var error);
             if (wrong)
             {
-                Assert.False(valid);
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(valid,error?.Message);
@@ -3070,7 +3095,7 @@ public sealed class ClassConstraintTests
             if (other)
             {
                 Assert.False(result.TryGetValue(out _,out var diagnostic));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diagnostic!.Message);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",diagnostic!.Message);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
@@ -3084,9 +3109,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,401001).ToString(),threads:1);
     }
 
-    /// <summary>Resizing one sequence must never authorize projections onto another.</summary>
+    /// <summary>Resizing one sequence must not give another a specialized plan.</summary>
     [Fact]
-    public void HandleMembers_RequireSameDeclaration()
+    public void HandleMembers_BindTheirDeclaration()
     {
         var gen=Gen.Select(Gen.Int[0,64],Gen.Bool,static (count,other)=>(count,other));
         Check.Sample(gen,pair=>
@@ -3098,8 +3123,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (other)
             {
-                Assert.False(result.TryGetValue(out _,out var diagnostic));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diagnostic!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
@@ -3125,7 +3149,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
-            var power=graph.GetFactory(UhdmObjectType.Operation).Single(op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp);
+            var power=SpecializedNodes(graph,UhdmObjectType.Operation).Single(op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp);
             var arg=power.GetFieldList("Operands")[1];
             Assert.Equal("BIN:"+digits,arg.GetFieldString("VpiValue"));
             Assert.Equal((long)width,arg.GetFieldInt("VpiSize"));
@@ -3160,9 +3184,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,376001).ToString(),threads:1);
     }
 
-    /// <summary>Static solve edges must select declared and in-range array elements.</summary>
+    /// <summary>A specialized solve edge selects an in-range array element.</summary>
     [Fact]
-    public void ElementOrder_ValidatesFixedCoordinate()
+    public void ElementOrder_KeepsFixedCoordinate()
     {
         var gen=Gen.Select(Gen.Int[1,32],Gen.Bool,static (length,outside)=>(length,outside));
         Check.Sample(gen,pair=>
@@ -3174,8 +3198,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (outside)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3259,8 +3282,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (mixed)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3426,9 +3448,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,332001).ToString(),threads:1);
     }
 
-    /// <summary>Combining two independent distributions must not fuse two laws on the same target.</summary>
+    /// <summary>Two distributions of one target must hold together, so the general solver draws them.</summary>
     [Fact]
-    public void Distribution_RejectsDuplicateTarget()
+    public void Distribution_BindsEachTarget()
     {
         var gen=Gen.Select(Gen.Int[1,127],Gen.Bool,static (n,bad)=>(n,bad));
         Check.Sample(gen,pair=>
@@ -3439,8 +3461,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (bad)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3571,9 +3592,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,324001).ToString(),threads:1);
     }
 
-    /// <summary>A soft qualifier must not silently propagate to a hard sibling.</summary>
+    /// <summary>A soft qualifier must not silently propagate to a hard sibling, which the general solver keeps.</summary>
     [Fact]
-    public void Pins_RejectMixedPriorities()
+    public void Pins_KeepSoftValues()
     {
         var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (n,bad)=>(n,bad));
         Check.Sample(gen,pair=>
@@ -3584,8 +3605,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (bad)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3596,9 +3616,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,322001).ToString(),threads:1);
     }
 
-    /// <summary>Reject unrelated live counts even when both fields have the same type.</summary>
+    /// <summary>An unrelated live count has no specialized plan even when both fields have the same type.</summary>
     [Fact]
-    public void Shift_RequiresGuardedCount()
+    public void Shift_KeepsGuardedCount()
     {
         var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (n,bad)=>(n,bad));
         Check.Sample(gen,pair=>
@@ -3610,8 +3630,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (bad)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3622,7 +3641,7 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,321001).ToString(),threads:1);
     }
 
-    /// <summary>The predecessor is legal only with an index-zero exclusion.</summary>
+    /// <summary>The predecessor has a specialized plan only with an index-zero exclusion.</summary>
     [Fact]
     public void Objects_PreserveLoopGuard()
     {
@@ -3635,8 +3654,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (bad)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3673,9 +3691,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,320001).ToString(),threads:1);
     }
 
-    /// <summary>Every selected comparison must refer to the array in the uniqueness group.</summary>
+    /// <summary>A specialized comparison refers to the array in the uniqueness group.</summary>
     [Fact]
-    public void Unique_RejectForeignSelection()
+    public void Unique_KeepsSelectedArray()
     {
         var gen=Gen.Select(Gen.Int[0,7],Gen.Bool,static (n,other)=>(n,other));
         Check.Sample(gen,pair=>
@@ -3686,8 +3704,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (other)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3766,9 +3783,9 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,315001).ToString(),threads:1);
     }
 
-    /// <summary>The exponent in a bounded power must be the range declaration.</summary>
+    /// <summary>The exponent of a specialized power is the range declaration.</summary>
     [Fact]
-    public void Power_RejectCrossFieldExponent()
+    public void Power_KeepsExponentRange()
     {
         var gen=Gen.Select(Gen.Int[1,30],Gen.Bool,static (n,bad)=>(n,bad));
         Check.Sample(gen,pair=>
@@ -3779,8 +3796,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             if (bad)
             {
-                Assert.False(result.TryGetValue(out _,out var error));
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                AssertGeneralDraw(result);
                 return;
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
@@ -3811,7 +3827,7 @@ public sealed class ClassConstraintTests
             }
             Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
-            var method=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+            var method=SpecializedNodes(graph,UhdmObjectType.MethodFuncCall).Single();
             Assert.Equal("size",method.Name);
             var decl=method.GetFieldRef("Prefix")?.GetFieldRef("Actual_group");
             Assert.Equal(q,decl?.Name);
@@ -3918,7 +3934,7 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,309001).ToString(),threads:1);
     }
 
-    /// <summary>Zero divisors and mismatched binders must never become solved queue dimensions.</summary>
+    /// <summary>Zero divisors and mismatched binders must never become specialized queue dimensions.</summary>
     [Fact]
     public void InheritedShapes_PreserveDivisors()
     {
@@ -3930,7 +3946,12 @@ public sealed class ClassConstraintTests
                 "; n inside {[0:63]};} constraint values {foreach(q[i]) q[i]=="+(wrong?"k":"i")+
                 "*3;} endclass module t; C c; initial begin c=new; if(!c.randomize()) $stop; end endmodule";
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
-            if (d==0 || wrong)
+            if (d==0 && !wrong)
+            {
+                AssertGeneralDraw(result);
+                return;
+            }
+            if (wrong)
             {
                 Assert.False(result.TryGetValue(out _,out var diag));
                 Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diag!.Message);
@@ -4129,7 +4150,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
-            var call=Assert.Single(graph.GetFactory(UhdmObjectType.SysFuncCall));
+            var call=Assert.Single(SpecializedNodes(graph,UhdmObjectType.SysFuncCall));
             var args=call.GetFieldList("Tf_call_args");
             Assert.Equal(2,args.Count);
             Assert.Same(Assert.Single(cls.GetFieldList("Variables")),args[0].GetFieldRef("Actual_group"));
@@ -4508,12 +4529,12 @@ public sealed class ClassConstraintTests
             if (bad)
             {
                 Assert.False(valid);
-                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_METHOD",error!.Message);
                 return;
             }
             Assert.True(valid,error?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
-            var call=Assert.Single(graph.GetFactory(UhdmObjectType.SysFuncCall));
+            var call=Assert.Single(SpecializedNodes(graph,UhdmObjectType.SysFuncCall));
             Assert.Equal("vfe.array.index."+methods[method],call.Name);
             var expr=call.GetFieldList("Tf_call_args")[1];
             Assert.Equal((long)UhdmVpi.VpiSubOp,expr.GetFieldInt("VpiOpType"));
@@ -4581,7 +4602,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
-            var index=Assert.Single(graph.GetFactory(UhdmObjectType.BitSelect)).GetFieldRef("VpiIndex")!;
+            var index=Assert.Single(SpecializedNodes(graph,UhdmObjectType.BitSelect)).GetFieldRef("VpiIndex")!;
             var pin=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(x=>x.Name=="vfe.array.map_pin");
             foreach (var key in new[]{index,pin.GetFieldList("Tf_call_args")[1]})
             {
