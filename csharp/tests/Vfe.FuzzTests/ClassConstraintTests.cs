@@ -74,7 +74,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(idx,selectors[0].GetFieldList("Tf_call_args")[1].Name);
             Assert.Equal("vfe.array.each",selectors[1].Name);
             Assert.Equal("data",Assert.Single(selectors[1].GetFieldList("Tf_call_args")).Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,279001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(279001),threads:1);
     }
 
     /// <summary>Vary per-value versus shared mass, and draw a non-iterator select with the general solver.</summary>
@@ -113,7 +113,7 @@ public sealed class ClassConstraintTests
             Assert.Equal($"INT:{upper}",args[2].GetFieldString("VpiValue"));
             Assert.Equal($"INT:{weight}",args[3].GetFieldString("VpiValue"));
             Assert.Equal("INT:1",terms[1].GetFieldList("Tf_call_args")[3].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,278001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(278001),threads:1);
     }
 
     /// <summary>Vary widths and iterator names, including a shadowed module variable.</summary>
@@ -150,7 +150,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(width,args[1].GetFieldInt("VpiSize"));
             Assert.Same(Assert.Single(loop.GetFieldList("VpiLoopVars")),
                 args[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,273001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(273001),threads:1);
     }
 
     // Walk through distinct inheritance depths to exercise lexical lookup
@@ -194,7 +194,7 @@ public sealed class ClassConstraintTests
                 Assert.Same(Assert.Single(first.GetFieldList("Variables")),captured);
             }
             else Assert.Null(captured);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(268001),threads:1);
     }
 
     /// <summary>Integer arguments never request validation-only semantics.</summary>
@@ -213,7 +213,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,args.Count);
             Assert.Single(args,a=>a.ObjectType==UhdmObjectType.SysFuncCall && a.Name=="vfe.check_only.1");
             Assert.Single(args,a=>a.ObjectType==UhdmObjectType.Constant);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(306001),threads:1);
     }
 
     /// <summary>Check decimal lexer and round-trip export against exactly representable dyadic values.</summary>
@@ -235,7 +235,7 @@ public sealed class ClassConstraintTests
             Assert.StartsWith("REAL:",value);
             var parsed=double.Parse(value.AsSpan(5),System.Globalization.CultureInfo.InvariantCulture);
             Assert.Equal((n*8+1)*(exp ? 10 : 1)/8.0,parsed);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(406002),threads:1);
     }
 
     /// <summary>Nested cells preserve parameter widths and separate connection path components.</summary>
@@ -274,7 +274,7 @@ public sealed class ClassConstraintTests
                 var path=port.GetFieldRef("High_conn")!.GetFieldList("Path_elems");
                 Assert.Equal(new[]{$"x[{i}][{j}]","nested","data"},path.Select(v=>v.Name).ToArray());
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,418001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(418001),threads:1);
     }
 
     /// <summary>Implicit enumeration increments must survive initializer packing.</summary>
@@ -302,7 +302,7 @@ public sealed class ClassConstraintTests
             // A variable is a legal element. Its value is read when the simulation starts.
             if (live) Assert.Equal("v",values[1].Name);
             else Assert.Equal("INT:"+(reverse ? n : n+1),values[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,417001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(417001),threads:1);
     }
 
     /// <summary>Nested lookups must never substitute a same-named local or sibling array.</summary>
@@ -333,7 +333,7 @@ public sealed class ClassConstraintTests
             var child=node.GetFieldRef("Actual_group")!.Parent!;
             Assert.Equal(name,child.Name);
             Assert.Equal(relay ? "u" : "t",child.Parent!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,416001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(416001),threads:1);
     }
 
     /// <summary>Every formal position must select the corresponding concrete tuple.</summary>
@@ -367,7 +367,7 @@ public sealed class ClassConstraintTests
                 var connection=ports[$"p[{i}][{j}].v"].GetFieldRef("High_conn")!;
                 Assert.Equal($"a[{x}][{y}].v",connection.GetFieldString("VpiFullName"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,414001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(414001),threads:1);
     }
 
     /// <summary>Interleaved scalar connections cannot shift or replace interface bindings.</summary>
@@ -407,7 +407,7 @@ public sealed class ClassConstraintTests
             var sizes=graph.GetFactory(UhdmObjectType.Port).Where(p=>p.Name=="x.data")
                 .Select(p=>p.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize")).ToArray();
             Assert.Equal(new long[]{swap ? width+1 : width,swap ? width : width+1},sizes);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,413001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(413001),threads:1);
     }
 
     /// <summary>Projection binders shadow scalars but cannot capture an unrelated index.</summary>
@@ -443,7 +443,7 @@ public sealed class ClassConstraintTests
                 Assert.Same(method,target.Parent);
                 Assert.Equal(i==0 ? name+".index" : name,target.Name);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,412001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(412001),threads:1);
     }
 
     /// <summary>Every value keeps its declaration position, whichever way each axis runs.</summary>
@@ -475,7 +475,7 @@ public sealed class ClassConstraintTests
             // its slot from vfe.fixed_axis.1, so a reversed axis stays listed as written.
             for (int i=0;i<rows*cols;i++)
                 Assert.Equal("INT:"+(i+1),values[i].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,411001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(411001),threads:1);
     }
 
     /// <summary>Alias width comes from its defining scope. The default cannot collide with an explicit key.</summary>
@@ -518,7 +518,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(key%(1<<bits),Convert.ToInt32(args[0].GetFieldString("VpiValue")[4..],16));
             Assert.Equal("default",args[2].Name);
             Assert.Equal("INT:4",args[2].GetFieldRef("Pattern")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,410001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(410001),threads:1);
     }
 
     /// <summary>Check the full serialized tuple against independent integer arithmetic, including malformed rows.</summary>
@@ -553,7 +553,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("i",operands[0].Name);
             Assert.Same(operands[0],operands[1].GetFieldList("Operands")[0]);
             Assert.Equal((long)UhdmVpi.VpiAddOp,operands[1].GetFieldInt("VpiOpType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,409001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(409001),threads:1);
     }
 
     /// <summary>Repeated offsets retain their own signed operator, magnitude and state declaration.</summary>
@@ -586,7 +586,7 @@ public sealed class ClassConstraintTests
             var args=expr.GetFieldList("Operands");
             Assert.Equal("s",args[0].GetFieldRef("Actual_group")!.Name);
             Assert.Equal("INT:"+n,args[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,408001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(408001),threads:1);
     }
 
     /// <summary>Distinguish the selected row from its size limit across both call spellings.</summary>
@@ -614,7 +614,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("vfe.array.row_size",args[0].Name);
             Assert.Equal("INT:"+i,args[0].GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"));
             Assert.Equal("INT:"+n,args[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(407001),threads:1);
     }
 
     /// <summary>Only argument nodes consume a positional slot. An empty slot never supplies a value.</summary>
@@ -638,7 +638,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(n,call.GetFieldList("Tf_call_args").Count);
             }
             else Assert.Contains("VFE_INTERFACE_CALL",error!.Message);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,427001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(427001),threads:1);
     }
 
     /// <summary>Both indexed syntaxes describe an interval, ordered by the actual interface declaration.</summary>
@@ -665,7 +665,7 @@ public sealed class ClassConstraintTests
                     var connection=ports[$"p[{i}].v"].GetFieldRef("High_conn")!;
                     Assert.Equal($"a[{expected}].v",connection.GetFieldString("VpiFullName"));
                 }
-            },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
+            },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(428001),threads:1);
     }
 
     /// <summary>Use duplicate-key diagnostics to check signed widening and low-bit truncation.</summary>
@@ -694,7 +694,7 @@ public sealed class ClassConstraintTests
                     op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
                 Assert.NotEqual(slots[0].GetFieldString("VpiValue"),slots[2].GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,487002).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(487002),threads:1);
     }
 
     /// <summary>Inherited labels use the declaring class even with a conflicting module symbol.</summary>
@@ -711,7 +711,7 @@ public sealed class ClassConstraintTests
             var rhs=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!;
             Assert.Equal(UhdmObjectType.Constant,rhs.ObjectType);
             Assert.EndsWith(":"+n,rhs.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(489001),threads:1);
     }
 
     /// <summary>Changing the function name must not turn a retained return into a folded constant.</summary>
@@ -727,7 +727,7 @@ public sealed class ClassConstraintTests
             var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall),c=>c.Name==$"f{n}");
             var ret=call.GetFieldRef("Function")!.GetFieldRef("Return")!;
             Assert.Contains(ret.GetFieldList("Attributes"),a=>a.Name=="vfe.static_result.1");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,573001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(573001),threads:1);
     }
 
     /// <summary>Module, function and declaration lifetime qualifiers have decreasing scope.</summary>
@@ -748,7 +748,7 @@ public sealed class ClassConstraintTests
             bool automatic=fn.Length==0 ? outer : fn=="automatic";
             Assert.Equal(automatic,x.Parent!.GetFieldBool("VpiAutomatic"));
             Assert.Equal(local.Length==0 ? automatic : local=="automatic",x.GetFieldBool("VpiAutomatic"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,572001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(572001),threads:1);
     }
 
     /// <summary>Automatic array initializers retain the declared result dimension on the return variable.</summary>
@@ -769,7 +769,7 @@ public sealed class ClassConstraintTests
             var ts=ret.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
             Assert.Equal(n%2,ts.GetFieldList("Ranges").Count);
             Assert.Equal(dst.GetFieldInt("VpiArrayType"),ts.GetFieldInt("VpiArrayType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,571001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(571001),threads:1);
     }
 
     /// <summary>Map function declarations preserve typed and wildcard indices across serialization.</summary>
@@ -790,7 +790,7 @@ public sealed class ClassConstraintTests
             var ts=ret.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
             Assert.Equal(key=="*" ? "assoc_wildcard" : "assoc_"+key,ts.Name);
             Assert.Equal(key=="*",ts.GetFieldRef("Index_typespec")==null);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,570001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(570001),threads:1);
     }
 
     /// <summary>Packed iterator fields count from the rightmost bit of the whole value.</summary>
@@ -809,7 +809,7 @@ public sealed class ClassConstraintTests
             var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),f=>f.Name=="find_last");
             Assert.Same(call,slice.GetFieldRef("Actual_group")!.GetFieldRef("Actual_group")!.Parent);
             Assert.EndsWith($":{32*(n%3)}",slice.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,569001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(569001),threads:1);
     }
 
     /// <summary>Renaming the iterator leaves the member's declaring class intact.</summary>
@@ -827,7 +827,7 @@ public sealed class ClassConstraintTests
             var path=call.GetFieldRef("With")!.GetFieldList("Path_elems");
             Assert.Same(call,path[0].GetFieldRef("Actual_group")!.Parent);
             Assert.Equal($"Key{n}",path[1].GetFieldRef("Actual_group")!.Parent!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,568001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(568001),threads:1);
     }
 
     /// <summary>String methods bind to the iterator even when a numeric local shadows its name.</summary>
@@ -848,7 +848,7 @@ public sealed class ClassConstraintTests
             var receiver=key.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!;
             Assert.Equal(UhdmObjectType.StringVar,receiver.ObjectType);
             Assert.Same(call,receiver.Parent);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,567001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(567001),threads:1);
     }
 
     /// <summary>A text initializer retains every item, even empty strings.</summary>
@@ -866,7 +866,7 @@ public sealed class ClassConstraintTests
             var pattern=array.GetFieldRef("Expr");
             Assert.NotNull(pattern);
             Assert.Equal(n%12+1,pattern.GetFieldList("Operands").Count);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,566001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(566001),threads:1);
     }
 
     /// <summary>Cardinality and subject evaluation are independent of the return width.</summary>
@@ -886,7 +886,7 @@ public sealed class ClassConstraintTests
             var entries=call.Parent!.GetFieldList("Operands");
             Assert.Equal(3,entries.Count);
             Assert.Same(call,entries[0]);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,565001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(565001),threads:1);
     }
 
     /// <summary>Adding alternatives never duplicates the method that produces the subject.</summary>
@@ -906,7 +906,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(n%12+3,operands.Count);
             Assert.Same(call,operands[0]);
             Assert.Equal(UhdmObjectType.Range,operands[1].ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,564001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(564001),threads:1);
     }
 
     /// <summary>Only complete, identical fold chains can erase a fixed boundary.</summary>
@@ -929,7 +929,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(outer,call.Name);
                 Assert.Same(call,call.GetFieldRef("With")!.GetFieldRef("Actual_group")!.Parent);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,563001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(563001),threads:1);
     }
 
     /// <summary>Explicit static storage overrides automatic function lifetime at any block depth.</summary>
@@ -945,7 +945,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var array=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name==$"a{n}");
             Assert.Equal(n%2!=0,array.GetFieldBool("VpiAutomatic"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,562001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(562001),threads:1);
     }
 
     /// <summary>The key type belongs to the map and cannot replace the value iterator.</summary>
@@ -964,7 +964,7 @@ public sealed class ClassConstraintTests
             Assert.Same(call,iter.Parent);
             Assert.Equal(UhdmObjectType.IntVar,iter.ObjectType);
             Assert.Equal($"x{n}",iter.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,561001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(561001),threads:1);
     }
 
     /// <summary>Vary the high limb independently of the low word of a 96-bit label.</summary>
@@ -979,7 +979,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var label=Assert.Single(graph.GetFactory(UhdmObjectType.EnumConst),c=>c.Name=="B");
             Assert.EndsWith($"{n:x}0000000000000002",label.GetFieldString("VpiValue"),StringComparison.OrdinalIgnoreCase);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,560001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(560001),threads:1);
     }
 
     /// <summary>Equal-width enum arms keep labels only when the declarations agree.</summary>
@@ -996,7 +996,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var choice=Assert.Single(graph.GetFactory(UhdmObjectType.Operation),x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiConditionOp);
             Assert.Equal(same,choice.GetFieldRef("Typespec")!=null);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,559001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(559001),threads:1);
     }
 
     /// <summary>Navigation retains the declared cursor separately from the read-only owner key.</summary>
@@ -1014,7 +1014,7 @@ public sealed class ClassConstraintTests
             var args=Assert.Single(calls,c=>c.Name=="vfe.sparse.1.cells."+method).GetFieldList("Tf_call_args");
             Assert.Equal($"{n}",args[0].GetFieldString("VpiDecompile"));
             Assert.Equal($"j{n}",args[1].GetFieldRef("Actual_group")?.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,558001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(558001),threads:1);
     }
 
     /// <summary>Cell lookup must preserve both selector words, including complementary keys.</summary>
@@ -1031,7 +1031,7 @@ public sealed class ClassConstraintTests
             var words=Assert.Single(calls,c=>c.Name=="vfe.sparse.1.cells.exists").GetFieldList("Tf_call_args");
             Assert.Equal($"{n}",words[0].GetFieldString("VpiDecompile"));
             Assert.Equal($"{65535-n}",words[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,556001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(556001),threads:1);
     }
 
     /// <summary>Equal payloads retain different source types across a packed graph round trip.</summary>
@@ -1047,7 +1047,7 @@ public sealed class ClassConstraintTests
             var constants=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant);
             Assert.Single(constants,c=>c.GetFieldString("VpiValue")=="STRING:"+value &&
                 c.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.StringTypespec);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,555001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(555001),threads:1);
     }
 
     /// <summary>Removing embedded zeros changes dynamic string size but leaves packed width intact.</summary>
@@ -1062,7 +1062,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             Assert.Contains(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant),
                 c=>c.GetFieldString("VpiDecompile")==$"{8*n}");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,553001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(553001),threads:1);
     }
 
     /// <summary>Vary length and direction without changing the first character's logical position.</summary>
@@ -1079,7 +1079,7 @@ public sealed class ClassConstraintTests
             var cells=Assert.Single(ops,o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
             string expected="0123456789".PadRight(n,'\0')[..n];
             Assert.Equal(expected.Select(c=>((int)c).ToString()),cells.Select(c=>c.GetFieldString("VpiDecompile")));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,551001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(551001),threads:1);
     }
 
     /// <summary>A seek must start at the given owner and include low key zero.</summary>
@@ -1096,7 +1096,7 @@ public sealed class ClassConstraintTests
             var seek=Assert.Single(ops,o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp).GetFieldList("Operands");
             Assert.Equal($"{n}",seek[0].GetFieldString("VpiDecompile"));
             Assert.Equal("0",seek[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,550001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(550001),threads:1);
     }
 
     /// <summary>Minimal decimal formatting must preserve a signed argument across string assignment.</summary>
@@ -1111,7 +1111,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             Assert.Contains(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant),
                 c=>c.GetFieldString("VpiValue")==FormattableString.Invariant($"STRING:n={n}"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,549001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(549001),threads:1);
     }
 
     /// <summary>Flattening must keep both words in owner then member order.</summary>
@@ -1128,7 +1128,7 @@ public sealed class ClassConstraintTests
             var pair=key.GetFieldRef("VpiIndex")!.GetFieldList("Operands");
             Assert.Equal($"{n}",pair[0].GetFieldString("VpiDecompile"));
             Assert.Equal("0",pair[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,547001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(547001),threads:1);
     }
 
     /// <summary>Selected rows retain their own upper bound under explicit receiver traversal.</summary>
@@ -1143,7 +1143,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var loop=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt));
             Assert.Equal($"{n}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,546001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(546001),threads:1);
     }
 
     /// <summary>Read both packed lanes through a record after assigning their pattern.</summary>
@@ -1159,7 +1159,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var pa=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ParamAssign));
             Assert.Equal($"{n*256}",pa.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,545001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(545001),threads:1);
     }
 
     /// <summary>Elaboration emits one integer observation per byte and none for an empty string.</summary>
@@ -1173,7 +1173,7 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             Assert.Equal(Enumerable.Range(0,n),db!.ConstantDisplays);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,544001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(544001),threads:1);
     }
 
     /// <summary>Sum all indices in both directions against a closed triangular sum.</summary>
@@ -1188,7 +1188,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var pa=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ParamAssign));
             Assert.Equal($"{n*n*(n+1)}",pa.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,543001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(543001),threads:1);
     }
 
     /// <summary>A single source break exits all named dimensions in its foreach.</summary>
@@ -1205,7 +1205,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             Assert.Equal(rank,graph.GetFactory(UhdmObjectType.BreakStmt).Count());
             Assert.Single(graph.GetFactory(UhdmObjectType.ForStmt),l=>l.GetFieldList("VpiForInitStmts").Count()==2);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,542001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(542001),threads:1);
     }
 
     /// <summary>Iteration over a packed field uses its source range, not the owner width.</summary>
@@ -1221,7 +1221,7 @@ public sealed class ClassConstraintTests
             var loop=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt));
             Assert.Equal($"{n}",loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"));
             Assert.Equal($"{n+2}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,541001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(541001),threads:1);
     }
 
     /// <summary>Skipped unpacked axes leave the selected packed declaration bounds intact.</summary>
@@ -1237,7 +1237,7 @@ public sealed class ClassConstraintTests
             var start=loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!;
             Assert.Equal($"{n}",start.GetFieldString("VpiDecompile"));
             Assert.Equal($"{n-3}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,539001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(539001),threads:1);
     }
 
     /// <summary>The implementation may omit a constructor default but cannot change it.</summary>
@@ -1255,7 +1255,7 @@ public sealed class ClassConstraintTests
             Assert.Equal($"{n}",port.GetFieldRef("Expr")!.GetFieldString("VpiDecompile"));
             var bad=compile(src.Replace($"A::new(int n={n}",$"A::new(int n={n+1}"));
             Assert.False(bad.TryGetValue(out _,out _));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,538001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(538001),threads:1);
     }
 
     /// <summary>The base and allocator arguments must survive in separate packed lists.</summary>
@@ -1274,7 +1274,7 @@ public sealed class ClassConstraintTests
             Assert.Equal($"{n}",Assert.Single(edge.GetFieldList("Arguments")).GetFieldString("VpiDecompile"));
             Assert.Equal($"{n+1}",Assert.Single(ctor.GetFieldList("Tf_call_args")).GetFieldString("VpiDecompile"));
             Assert.Equal("B",ctor.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,537001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(537001),threads:1);
     }
 
     /// <summary>Late package elaboration must validate every out-of-block definition.</summary>
@@ -1290,7 +1290,7 @@ public sealed class ClassConstraintTests
             var bad=compile(src.Replace("endpackage","task C::extra(); endtask endpackage"));
             Assert.False(bad.TryGetValue(out _,out var error));
             Assert.Contains("VFE_UNBOUND_EXTERNAL_MEMBER",error!.Message);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,536001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(536001),threads:1);
     }
 
     /// <summary>Qualified and local same-named actuals must keep independent field widths.</summary>
@@ -1309,7 +1309,7 @@ public sealed class ClassConstraintTests
             var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("keys::Key","p::Key"))],
                 new ElaborationOptions{TopModule="t"});
             Assert.False(bad.TryGetValue(out _,out _));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,535001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(535001),threads:1);
     }
 
     /// <summary>Factory return types retain their enclosing specialization through serialization.</summary>
@@ -1330,7 +1330,7 @@ public sealed class ClassConstraintTests
             var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("B::T","Other::T"))],
                 new ElaborationOptions{TopModule="t"});
             Assert.False(bad.TryGetValue(out _,out _));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,533001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(533001),threads:1);
     }
 
     /// <summary>A qualified external return type follows each concrete specialization.</summary>
@@ -1347,7 +1347,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var owner=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),c=>c.Name==$"C#(bit[{n-1}:0])");
             Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Task_funcs")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,531001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(531001),threads:1);
     }
 
     /// <summary>Vary the input width on both sides of an out-of-block method contract.</summary>
@@ -1367,7 +1367,7 @@ public sealed class ClassConstraintTests
             var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mismatch)],new ElaborationOptions{TopModule="t"});
             Assert.False(bad.TryGetValue(out _,out var error));
             Assert.Contains("VFE_INVALID_EXTERNAL_METHOD",error!.Message);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,530001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(530001),threads:1);
     }
 
     /// <summary>Follow extends edges for qualified nested types and keep the original element width.</summary>
@@ -1384,7 +1384,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var module=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst));
             Assert.Equal((long)n,Assert.Single(module.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,528001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(528001),threads:1);
     }
 
     /// <summary>Move the target declaration across its caller and require the same resolved method edge.</summary>
@@ -1404,7 +1404,7 @@ public sealed class ClassConstraintTests
             var method=Assert.Single(graph.GetFactory(UhdmObjectType.Function),f=>f.Name=="id");
             Assert.Same(method,call.GetFieldRef("Function"));
             Assert.EndsWith($"Target{n}",method.Parent!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,526001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(526001),threads:1);
     }
 
     /// <summary>Vary destination bounds independently of the constant array's descending domain.</summary>
@@ -1429,7 +1429,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal($"UINT:{left+i*step}",lhs.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
                 Assert.Equal($"INT:{values[i]}",drives[i].GetFieldRef("Rhs")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,525001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(525001),threads:1);
     }
 
     /// <summary>Look up type actuals in the outer class even when the base has unrelated type ports.</summary>
@@ -1448,7 +1448,7 @@ public sealed class ClassConstraintTests
             var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
             Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Variables")).GetFieldInt("VpiSize"));
             Assert.Equal((long)n,Assert.Single(cls.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,524001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(524001),threads:1);
     }
 
     /// <summary>A qualified base selected by its enclosing name cannot capture another nested class.</summary>
@@ -1467,7 +1467,7 @@ public sealed class ClassConstraintTests
             var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
             Assert.Equal("A::Item",owner.Name);
             Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,523001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(523001),threads:1);
     }
 
     /// <summary>Pure signatures preserve specialized packed widths without executable bodies.</summary>
@@ -1485,7 +1485,7 @@ public sealed class ClassConstraintTests
             Assert.Null(method.GetFieldRef("Stmt"));
             Assert.Equal((long)n,Assert.Single(method.GetFieldList("Io_decls")).GetFieldInt("VpiSize"));
             Assert.Contains(api.GetFieldList("Attributes"),a=>a.Name=="vfe.pure_method.1" && a.GetFieldString("VpiValue")==method.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,522001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(522001),threads:1);
     }
 
     /// <summary>Qualified value vectors resolve actuals before entering their defining package.</summary>
@@ -1505,7 +1505,7 @@ public sealed class ClassConstraintTests
             var fields=owner.GetFieldList("Variables");
             Assert.Equal(2,fields.Count);
             Assert.All(fields,f=>Assert.Equal((long)n,f.GetFieldInt("VpiSize")));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,521001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(521001),threads:1);
     }
 
     /// <summary>Only the applied class linked by a static call belongs in the executable graph.</summary>
@@ -1525,7 +1525,7 @@ public sealed class ClassConstraintTests
             Assert.Contains($"Leaf#({n})",classes);
             Assert.DoesNotContain("Root",classes);
             Assert.DoesNotContain("Leaf#(1)",classes);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,520001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(520001),threads:1);
     }
 
     /// <summary>Default typedef and explicit key share identity without merging unequal widths.</summary>
@@ -1545,7 +1545,7 @@ public sealed class ClassConstraintTests
             var map=Assert.Single(types["M"].GetFieldList("Variables"));
             var key=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
             Assert.Equal(UhdmObjectType.BitTypespec,key.ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,518001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(518001),threads:1);
     }
 
     /// <summary>Named and positional overrides must agree after signed narrowing and forwarding.</summary>
@@ -1563,7 +1563,7 @@ public sealed class ClassConstraintTests
             var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),c=>c.Name!="V");
             Assert.Equal($"V#(0,{signed},{signed})",cls.Name);
             Assert.Equal(3,cls.GetFieldList("Parameters").Count);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,517001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(517001),threads:1);
     }
 
     /// <summary>Each inherited slot points to its original owner through a chain of applied bases.</summary>
@@ -1581,7 +1581,7 @@ public sealed class ClassConstraintTests
             var root=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Root");
             var slot=Assert.Single(root.GetFieldList("Variables"));
             Assert.Contains(graph.GetFactory(UhdmObjectType.RefObj),r=>r.GetFieldRef("Actual_group")==slot);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,515001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(515001),threads:1);
     }
 
     /// <summary>Position controls layout even when the same two actuals appear in reverse named order.</summary>
@@ -1602,7 +1602,7 @@ public sealed class ClassConstraintTests
             Assert.Equal((long)b,fields["second"].GetFieldInt("VpiSize"));
             Assert.Equal(UhdmObjectType.LogicVar,fields["first"].ObjectType);
             Assert.Equal(UhdmObjectType.BitVar,fields["second"].ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,514001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(514001),threads:1);
     }
 
     /// <summary>A later local constant controls a field specialization independently of the parent's default.</summary>
@@ -1621,7 +1621,7 @@ public sealed class ClassConstraintTests
             var word=Assert.Single(store.GetFieldList("Variables")).GetFieldRef("Typespec")!
                 .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
             Assert.Equal((long)n,Assert.Single(word.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,512001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(512001),threads:1);
     }
 
     /// <summary>References through aliases and direct class uses must agree independently of other instances.</summary>
@@ -1638,7 +1638,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var mod=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst));
             Assert.Equal("INT:"+(2*x+y),mod.GetFieldList("Parameters").Single(p=>p.Name=="P").GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,511001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(511001),threads:1);
     }
 
     /// <summary>Class actuals differing only in discarded high bits share exactly one specialization.</summary>
@@ -1663,7 +1663,7 @@ public sealed class ClassConstraintTests
             Assert.Equal((long)width,parameter.GetFieldInt("VpiSize"));
             Assert.False(parameter.GetFieldBool("VpiSigned"));
             Assert.EndsWith("#("+low+")",Owner("b").Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,510001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(510001),threads:1);
     }
 
     /// <summary>Forward and backward instance declarations resolve the same bank identities after reload.</summary>
@@ -1687,7 +1687,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(UhdmObjectType.ArrayVar,array.ObjectType);
                 Assert.EndsWith(".bank["+i+"].leaf",array.Parent!.GetFieldString("VpiFullName"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,506001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(506001),threads:1);
     }
 
     /// <summary>Each pair of packed components belongs to its own unpacked element, including singleton arrays.</summary>
@@ -1705,7 +1705,7 @@ public sealed class ClassConstraintTests
             var items=rhs.GetFieldList("Operands");
             Assert.Equal(n,items.Count);
             Assert.All(items,item=>Assert.Equal(2,item.GetFieldList("Operands").Count));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,504001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(504001),threads:1);
     }
 
     /// <summary>Compare the serialized words with an independent shift-and-OR oracle.</summary>
@@ -1727,7 +1727,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(w+n,words[0].GetFieldInt("VpiSize"));
             Assert.Equal((upper<<n)|lower,Convert.ToInt32(words[0].GetFieldString("VpiValue")[4..],16));
             Assert.Equal(1,Convert.ToInt32(words[1].GetFieldString("VpiValue")[4..],16));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,502001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(502001),threads:1);
     }
 
     /// <summary>The first copied word follows the source's left bound even for reversed destination ranges.</summary>
@@ -1749,7 +1749,7 @@ public sealed class ClassConstraintTests
             var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),x=>x.Name=="t");
             var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
             Assert.Equal("INT:"+(asc ? v+w : v+1),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,501001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(501001),threads:1);
     }
 
     /// <summary>Indexed +: and -: with the same endpoints must yield identical declaration-order lanes.</summary>
@@ -1778,7 +1778,7 @@ public sealed class ClassConstraintTests
                 Assert.EndsWith(":"+bits[i*w],selectNode.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
                 Assert.EndsWith(":"+bits[(i+1)*w-1],selectNode.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,500001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(500001),threads:1);
     }
 
     /// <summary>Unpacked buses use their own element order, independent of instance numbering.</summary>
@@ -1805,7 +1805,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(UhdmObjectType.BitSelect,slot.ObjectType);
                 Assert.EndsWith(":"+words[i],slot.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,499001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(499001),threads:1);
     }
 
     /// <summary>Unroll the declared bit order and compare each lane, independent of numeric lower bounds.</summary>
@@ -1833,7 +1833,7 @@ public sealed class ClassConstraintTests
                 Assert.EndsWith(":"+bits[i*w],value.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
                 Assert.EndsWith(":"+bits[i*w+w-1],value.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,498001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(498001),threads:1);
     }
 
     /// <summary>Check both halves of a forwarded alias while varying the hidden declaration.</summary>
@@ -1851,7 +1851,7 @@ public sealed class ClassConstraintTests
             string High(string name)=>Assert.Single(ports,p=>p.Name==name).GetFieldRef("High_conn")!.GetFieldString("VpiFullName");
             Assert.Equal("i.r"+n,High("q.d"));
             Assert.Equal("q.d",High("p.d"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,496001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(496001),threads:1);
     }
 
     /// <summary>Every emitted literal must refer to its own enum, even for identical encodings.</summary>
@@ -1868,7 +1868,7 @@ public sealed class ClassConstraintTests
             var args=Assert.Single(graph.GetFactory(UhdmObjectType.SysTaskCall),x=>x.Name=="$display").GetFieldList("Tf_call_args");
             Assert.Equal(new[]{"B","A"},args.Skip(1).Select(x=>x.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
                 .GetFieldList("Enum_consts").Single().Name).ToArray());
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,494001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(494001),threads:1);
     }
 
     /// <summary>A queue's default arity and its element width are independent.</summary>
@@ -1890,7 +1890,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(count,io.GetFieldRef("Expr")!.GetFieldList("Operands").Count);
             var type=io.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
             Assert.Equal(UhdmObjectType.BitTypespec,type.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,493001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(493001),threads:1);
     }
 
     /// <summary>Vary the neighbouring field, bit offset and optional parentheses independently.</summary>
@@ -1912,7 +1912,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(UhdmObjectType.PartSelect,slice.ObjectType);
             Assert.EndsWith(":"+width,slice.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
             Assert.Equal("A",prev.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts")[0].Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,492001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(492001),threads:1);
     }
 
     /// <summary>Compute navigation against an independent sparse ordinal table.</summary>
@@ -1934,7 +1934,7 @@ public sealed class ClassConstraintTests
             int[] table={31,3,50,12,7};
             int position=(4+(reverse ? -step : step)+65535)%5;
             Assert.EndsWith(":"+table[position],value.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,491001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(491001),threads:1);
     }
 
     /// <summary>Permuting the numeric ordering does not change either endpoint name.</summary>
@@ -1952,7 +1952,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("STRING:Hi",values[0]);
             Assert.Equal("STRING:Mid",values[1]);
             Assert.EndsWith(":3",values[2]);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,490001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(490001),threads:1);
     }
 
     /// <summary>Aliases share one enum owner even with unrelated same-width declarations.</summary>
@@ -1971,7 +1971,7 @@ public sealed class ClassConstraintTests
             var labels=roots.Select(cls=>Assert.Single(cls.GetFieldList("Parameters"))
                 .GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts")[0].Name);
             Assert.Equal(new[]{"A","C"},labels.Order(StringComparer.Ordinal));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,488001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(488001),threads:1);
     }
 
     /// <summary>Opposite ranges and different state domains remain distinct map key layouts.</summary>
@@ -1996,7 +1996,7 @@ public sealed class ClassConstraintTests
                 var left=Assert.Single(key.GetFieldList("Ranges")).GetFieldRef("Left_expr")!;
                 Assert.EndsWith(":"+(shape.Contains("[0:") ? 0 : n),left.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,487001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(487001),threads:1);
     }
 
     /// <summary>Both argument spellings preserve the same concrete inheritance edge.</summary>
@@ -2016,7 +2016,7 @@ public sealed class ClassConstraintTests
             var b=Assert.Single(roots,c=>c.Name=="B#("+leaf+")");
             Assert.Equal("A#("+leaf+")",b.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.Name);
             Assert.DoesNotContain(roots,c=>c.Name=="A" || c.Name=="B");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,486001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(486001),threads:1);
     }
 
     /// <summary>Indirection through a live class property retains a referenced default.</summary>
@@ -2034,7 +2034,7 @@ public sealed class ClassConstraintTests
             var roots=Assert.Single(graph.GetFactory(UhdmObjectType.Design)).GetFieldList("AllClasses");
             Assert.Equal(live,roots.Any(c=>c.Name=="Box"));
             Assert.Contains(roots,c=>c.Name=="Box#(A)");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,485001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(485001),threads:1);
     }
 
     /// <summary>Package ordering must not conflate like-named classes.</summary>
@@ -2053,7 +2053,7 @@ public sealed class ClassConstraintTests
             foreach (var name in new[]{a,b})
                 Assert.Equal(name+"::C",Assert.Single(graph.GetFactory(UhdmObjectType.RefObj),
                     r=>r.Name==name+"::C::hits").GetFieldRef("Actual_group")!.Parent!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,484001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(484001),threads:1);
     }
 
     /// <summary>Literal and parameter spellings must link to one static function declaration.</summary>
@@ -2071,7 +2071,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,calls.Length);
             Assert.Same(calls[0],calls[1]);
             Assert.Equal("C#("+n+")",calls[0]!.Parent!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,483001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(483001),threads:1);
     }
 
     /// <summary>Record parameters differing only above bit 63 remain distinct.</summary>
@@ -2088,7 +2088,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             Assert.Equal("INT:"+width,Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="N").GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,482001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(482001),threads:1);
     }
 
     /// <summary>Two distinct vectors in the same caller produce independent layouts.</summary>
@@ -2105,7 +2105,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             foreach (var (symbol,n) in new[]{("M",width),("N",width+1)})
                 Assert.Equal("INT:"+(2*n),Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name==symbol).GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,481001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(481001),threads:1);
     }
 
     /// <summary>Alias and direct imports see the same specialized vector.</summary>
@@ -2121,7 +2121,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             foreach (var symbol in new[]{"N","M"})
                 Assert.Equal("INT:"+n,Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name==symbol).GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,480001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(480001),threads:1);
     }
 
     /// <summary>Destination order is independent of the source's numeric index order.</summary>
@@ -2141,7 +2141,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var answer=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),v=>v.Name=="RESULT");
             Assert.Equal("INT:"+n,answer.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,479001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(479001),threads:1);
     }
 
     /// <summary>Explicit keys dominate repeated type keys for both record layouts.</summary>
@@ -2159,7 +2159,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var args=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!.GetFieldList("Operands");
             Assert.Equal("INT:3,INT:"+n+",INT:11",string.Join(",",args.Select(a=>Assert.Single(a.GetFieldList("Operands")).GetFieldString("VpiValue"))));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,476001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(476001),threads:1);
     }
 
     /// <summary>Direct and aliased type queries agree on the selected element's specialization.</summary>
@@ -2178,7 +2178,7 @@ public sealed class ClassConstraintTests
                 var p=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),v=>v.Name==name);
                 Assert.Equal("INT:"+width,p.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,473001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(473001),threads:1);
     }
 
     /// <summary>Changing the definition's parameter changes only the initialized lane.</summary>
@@ -2196,7 +2196,7 @@ public sealed class ClassConstraintTests
             int high=(value%256)*256;
             Assert.Equal(high,Convert.ToInt32(variable.GetFieldRef("Expr")!.GetFieldString("VpiValue")[4..],16));
             Assert.Equal(high+17,Convert.ToInt32(param.GetFieldRef("Expr")!.GetFieldString("VpiValue")[4..],16));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,472001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(472001),threads:1);
     }
 
     /// <summary>Key order cannot alter the cast widths of heterogeneous fields.</summary>
@@ -2215,7 +2215,7 @@ public sealed class ClassConstraintTests
             Assert.Equal((long)a,args[0].GetFieldInt("VpiSize"));
             Assert.Equal((long)b,args[1].GetFieldInt("VpiSize"));
             Assert.Equal("INT:3",Assert.Single(args[0].GetFieldList("Operands")).GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,470001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(470001),threads:1);
     }
 
     /// <summary>A subscript counts whole elements from the declared right endpoint.</summary>
@@ -2235,7 +2235,7 @@ public sealed class ClassConstraintTests
             int first=width*(length-1-pos);
             Assert.Equal("UINT:"+first,lhs.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
             Assert.Equal("UINT:"+(first+width-1),lhs.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,469001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(469001),threads:1);
     }
 
     /// <summary>Generated instances use the parent binding while undeclared scalar actuals still infer nets.</summary>
@@ -2251,7 +2251,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             Assert.Equal(count,graph.GetFactory(UhdmObjectType.LogicNet).Count(n=>n.Name=="scalar"));
             Assert.DoesNotContain(graph.GetFactory(UhdmObjectType.LogicNet),n=>n.Name=="src");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,468001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(468001),threads:1);
     }
 
     /// <summary>Plain generate wrappers preserve member identity and specialized width.</summary>
@@ -2270,7 +2270,7 @@ public sealed class ClassConstraintTests
                 var port=Assert.Single(graph.GetFactory(UhdmObjectType.Port),p=>p.Name==name);
                 Assert.Equal((long)size,port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,467001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(467001),threads:1);
     }
 
     /// <summary>Nested aliases retain the computed width of the innermost specialization.</summary>
@@ -2286,7 +2286,7 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             Assert.Equal((long)width*3,Assert.Single(graph.GetFactory(UhdmObjectType.LogicVar),v=>v.Name=="v").GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,466001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(466001),threads:1);
     }
 
     /// <summary>Read a named constant field at the declared left index in either direction.</summary>
@@ -2306,7 +2306,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var param=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="r");
             Assert.Equal("INT:"+v,param.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,465001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(465001),threads:1);
     }
 
     /// <summary>A parameterized sized cast of an unbased one sets every target bit.</summary>
@@ -2321,7 +2321,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var n=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="v");
             Assert.Equal("INT:"+((1<<width)-1),n.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,462001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(462001),threads:1);
     }
 
     /// <summary>Nested concatenations sum the specialized signal widths without evaluating data.</summary>
@@ -2339,7 +2339,7 @@ public sealed class ClassConstraintTests
             var node=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="r");
             var n=Assert.Single(node.GetFieldList("Parameters"),p=>p.Name=="n");
             Assert.Equal("INT:"+(2*x+y),n.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,461001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(461001),threads:1);
     }
 
     /// <summary>Check nested row positions independently of target range direction.</summary>
@@ -2359,7 +2359,7 @@ public sealed class ClassConstraintTests
             var node=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="p");
             var r=Assert.Single(node.GetFieldList("Parameters"),p=>p.Name=="r");
             Assert.Equal("INT:"+(descending ? (rows-1)*cols+1 : cols),r.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,460001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(460001),threads:1);
     }
 
     /// <summary>Specializations and packed dimensions survive serialization independently.</summary>
@@ -2377,7 +2377,7 @@ public sealed class ClassConstraintTests
             var vars=graph.GetFactory(UhdmObjectType.LogicVar);
             Assert.Equal((long)a,Assert.Single(vars,v=>v.Name=="x").GetFieldInt("VpiSize"));
             Assert.Equal((long)b*n,Assert.Single(vars,v=>v.Name=="y").GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,458001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(458001),threads:1);
     }
 
     /// <summary>Compare every returned element to its source subscript modulo the leaf width.</summary>
@@ -2403,7 +2403,7 @@ public sealed class ClassConstraintTests
                 Assert.StartsWith("HEX:",text);
                 Assert.Equal(((x ? n-1-i : i)+v)&15,Convert.ToInt32(text[4..],16));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,457001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(457001),threads:1);
     }
 
     /// <summary>Vary length and range direction without allowing a fixed-width suffix to replace a string.</summary>
@@ -2423,7 +2423,7 @@ public sealed class ClassConstraintTests
             string wanted=prefix+(x==y ? "B" : "A")+"12345678";
             var value=Assert.Single(graph.GetFactory(UhdmObjectType.Constant),c=>c.GetFieldString("VpiValue")=="STRING:"+wanted);
             Assert.Equal(UhdmObjectType.StringTypespec,value.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,456001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(456001),threads:1);
     }
 
     /// <summary>Formal bounds belong to the instance, while element order belongs to the actual.</summary>
@@ -2443,7 +2443,7 @@ public sealed class ClassConstraintTests
             var child=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="x");
             var value=Assert.Single(child.GetFieldList("Parameters"),p=>p.Name=="R");
             Assert.Equal("INT:"+(x ? v+n-1 : v),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,454001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(454001),threads:1);
     }
 
     /// <summary>Changing a single int element changes equality across opposite range directions.</summary>
@@ -2463,7 +2463,7 @@ public sealed class ClassConstraintTests
             var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="t");
             var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
             Assert.Equal(d ? "INT:0" : "INT:1",value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,452001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(452001),threads:1);
     }
 
     /// <summary>Map one explicit key into the MSB-first operand order independently of its numeric low end.</summary>
@@ -2488,7 +2488,7 @@ public sealed class ClassConstraintTests
                 var value=Assert.Single(parts[i].GetFieldList("Operands")).GetFieldString("VpiValue");
                 Assert.Equal(i==expected ? "1" : "0",value.Split(':').Last());
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,451001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(451001),threads:1);
     }
 
     /// <summary>Coordinates map bijectively into low-index-first flattened storage.</summary>
@@ -2512,7 +2512,7 @@ public sealed class ClassConstraintTests
                 var lhs=writes[i].GetFieldRef("Lhs")!;
                 Assert.Equal("UINT:"+(row*m+col),lhs.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,450001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(450001),threads:1);
     }
 
     /// <summary>Only homogeneous unbounded string records receive the queue layout.</summary>
@@ -2535,7 +2535,7 @@ public sealed class ClassConstraintTests
             var attrs=q.GetFieldList("Attributes").Where(a=>a.Name=="vfe.string_record.1");
             if (mixed || bound) Assert.Empty(attrs);
             else Assert.Equal(n.ToString(),Assert.Single(attrs).GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,448001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(448001),threads:1);
     }
 
     /// <summary>Row typedefs retain their declared direction and the full packed width.</summary>
@@ -2557,7 +2557,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("UINT:"+left,range.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
             Assert.Equal("UINT:"+right,range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
             Assert.Equal((long)w,Assert.Single(row.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,447001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(447001),threads:1);
     }
 
     /// <summary>Reindexing a descending actual for a dynamic formal preserves declaration order.</summary>
@@ -2578,7 +2578,7 @@ public sealed class ClassConstraintTests
             var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="t");
             var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
             Assert.Equal("INT:"+(dyn ? v+1 : v+n),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,445001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(445001),threads:1);
     }
 
     /// <summary>Allocation extent and positional source count are independent, even at zero.</summary>
@@ -2600,7 +2600,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,args.Count);
             Assert.Equal(len,args[1].GetFieldList("Operands").Count);
             Assert.Equal(UhdmVpi.VpiAssignmentPatternOp,args[1].GetFieldInt("VpiOpType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,444001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(444001),threads:1);
     }
 
     /// <summary>Row repetition preserves an empty or singleton pattern and an explicit count.</summary>
@@ -2621,7 +2621,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,ops.Count);
             Assert.Equal("UINT:"+n,ops[0].GetFieldString("VpiValue"));
             Assert.Equal(len,ops[1].GetFieldList("Operands").Count);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,443001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(443001),threads:1);
     }
 
     /// <summary>Adding an outer dimension to a runtime typedef preserves both axes and row arity.</summary>
@@ -2646,7 +2646,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,rows.Count);
             Assert.Equal(len,rows[0].GetFieldList("Operands").Count);
             Assert.Single(rows[1].GetFieldList("Operands"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,442001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(442001),threads:1);
     }
 
     /// <summary>All module string axes survive packed reload in traversal order.</summary>
@@ -2674,7 +2674,7 @@ public sealed class ClassConstraintTests
             var cursors=next.GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")!).ToArray();
             Assert.Equal(keys,cursors.Select(c=>c.Name));
             Assert.Equal(cursors,call.GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")!));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,441001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(441001),threads:1);
     }
 
     /// <summary>Nested patterns retain both queue and dynamic axes, including empty and singleton rows.</summary>
@@ -2697,7 +2697,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,rows.Count);
             Assert.Equal(len,rows[0].GetFieldList("Operands").Count);
             Assert.Single(rows[1].GetFieldList("Operands"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,440001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(440001),threads:1);
     }
 
     /// <summary>Live extent queries cannot depend on a queue's declared capacity or element width.</summary>
@@ -2715,7 +2715,7 @@ public sealed class ClassConstraintTests
             var size=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
             Assert.Equal("q",size.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
             Assert.Equal((long)UhdmVpi.VpiSubOp,size.Parent!.GetFieldInt("VpiOpType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,439001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(439001),threads:1);
     }
 
     /// <summary>Row bounds must survive packing in declaration order, regardless of their origin.</summary>
@@ -2735,7 +2735,7 @@ public sealed class ClassConstraintTests
             var axis=Assert.Single(row.GetFieldList("Ranges"));
             Assert.Equal("UINT:"+left,axis.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
             Assert.Equal("UINT:"+right,axis.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,438001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(438001),threads:1);
     }
 
     /// <summary>The queue bound must refer to the selected queue even when assignment targets differ.</summary>
@@ -2757,7 +2757,7 @@ public sealed class ClassConstraintTests
             var last=part.GetFieldRef("Right_range")!.GetFieldList("Operands")[0];
             Assert.Equal((long)UhdmVpi.VpiSubOp,last.GetFieldInt("VpiOpType"));
             Assert.Equal("INT:1",last.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,437001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(437001),threads:1);
     }
 
     /// <summary>Translate the rightmost lane to bit zero for both directions of a packed enum array.</summary>
@@ -2777,7 +2777,7 @@ public sealed class ClassConstraintTests
             var part=Assert.Single(graph.GetFactory(UhdmObjectType.PartSelect));
             Assert.Equal("UINT:"+(w*n-1),part.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
             Assert.Equal("UINT:"+(w*(n-1)),part.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,436001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(436001),threads:1);
     }
 
     /// <summary>Check dependent module enum labels against integers chosen to fit the declared base type.</summary>
@@ -2795,7 +2795,7 @@ public sealed class ClassConstraintTests
             int start=factor*(1<<shift);
             foreach (var (name,value) in new[]{("Start",start),("Next",start+1),("EndValue",start+9)})
                 Assert.Equal("UINT:"+value,Assert.Single(graph.GetFactory(UhdmObjectType.EnumConst),n=>n.Name==name).GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,435001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(435001),threads:1);
     }
 
     /// <summary>Queue bounds are evaluated in declaration scope without converting the maximum into a length.</summary>
@@ -2820,7 +2820,7 @@ public sealed class ClassConstraintTests
             var queue=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),q=>q.Name=="q");
             var range=Assert.Single(queue.GetFieldList("Ranges"));
             Assert.Equal("UINT:"+limit,range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,433001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(433001),threads:1);
     }
 
     /// <summary>The system function and task differ even if the source expression has the same payload.</summary>
@@ -2841,7 +2841,7 @@ public sealed class ClassConstraintTests
             var cast=Assert.Single(graph.GetFactory(kind),o=>o.Name=="$cast");
             var arg=cast.GetFieldList("Tf_call_args").Last();
             Assert.Equal(text,arg.GetFieldString("VpiDecompile"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,431001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(431001),threads:1);
     }
 
     /// <summary>A locator result always has one queue dimension, independent of key and call spelling.</summary>
@@ -2863,7 +2863,7 @@ public sealed class ClassConstraintTests
             Assert.Equal((long)width,value.GetFieldInt("VpiSize"));
             Assert.Same(value.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),
                 queue.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,430001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(430001),threads:1);
     }
 
     /// <summary>Type-reference casts depend on the declaration even when the operand has a different width.</summary>
@@ -2881,7 +2881,7 @@ public sealed class ClassConstraintTests
             var cast=Assert.Single(graph.GetFactory(UhdmObjectType.Operation),o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiCastOp);
             Assert.Equal((long)width,cast.GetFieldInt("VpiSize"));
             Assert.Equal(signed,cast.GetFieldRef("Typespec")!.GetFieldBool("VpiSigned"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,429001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(429001),threads:1);
     }
 
     /// <summary>Signed and hexadecimal spellings of an int key collide after conversion.</summary>
@@ -2897,7 +2897,7 @@ public sealed class ClassConstraintTests
             bool ok=result.TryGetValue(out _,out var error);
             Assert.Equal(!same,ok);
             if (same) Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,425001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(425001),threads:1);
     }
 
     /// <summary>Default and explicit handle specializations must not share a field declaration.</summary>
@@ -2931,7 +2931,7 @@ public sealed class ClassConstraintTests
                 var target=item.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
                 Assert.Equal(map.Parent!.Name=="Registry" ? a : b,target.Name);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,424001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(424001),threads:1);
     }
 
     /// <summary>Each projection owns its record and signed field slice, including a shadowed iterator.</summary>
@@ -2962,7 +2962,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(UhdmObjectType.PartSelect,member.ObjectType);
             Assert.Same(call,member.GetFieldRef("Actual_group")!.GetFieldRef("Actual_group")!.Parent);
             Assert.Equal(last ? "INT:0" : "INT:32",member.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,423001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(423001),threads:1);
     }
 
     /// <summary>Changing the enum origin must change the map keys, including implicit successors.</summary>
@@ -2992,7 +2992,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(4,items.Count);
             Assert.Equal("INT:"+origin,items[reverse ? 2 : 0].GetFieldString("VpiValue"));
             Assert.Equal("INT:"+(origin+1),items[reverse ? 0 : 2].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,422001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(422001),threads:1);
     }
 
     /// <summary>Pack equivalent numeric and text keys once, independent of typedef spelling.</summary>
@@ -3021,7 +3021,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(4,args.Count);
             for (int i=0;i<2;++i)
                 Assert.Equal((ulong)(packed+i),Convert.ToUInt64(args[2*i].GetFieldString("VpiValue")[4..],16));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,421001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(421001),threads:1);
     }
 
     /// <summary>Typed neighbors cannot supply a cursor or index type to a wildcard map.</summary>
@@ -3054,7 +3054,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(field.Name==name ? "assoc_wildcard" : "assoc_string",ts.Name);
                 Assert.Equal(field.Name==name,ts.GetFieldRef("Index_typespec")==null);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,406001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(406001),threads:1);
     }
 
     /// <summary>Keyed projection is injective over a graph and stable for repeated references.</summary>
@@ -3076,7 +3076,7 @@ public sealed class ClassConstraintTests
             Assert.DoesNotContain("_",refs[0].Name);
             Assert.Equal(data,db.ToIdentifierProtectedBytes("p"+second));
             Assert.Equal("id_"+first,db.GetFactory(UhdmObjectType.RefObj)[0].Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,405001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(405001),threads:1);
     }
 
     /// <summary>A nested foreach projection must use the declaring record and both lexical indices.</summary>
@@ -3106,7 +3106,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("a.row",projection.Name);
             Assert.Equal("0:"+(count-1),projection.GetFieldList("Attributes").Where(attr=>attr.Name=="vfe.fixed_axis.1")
                 .Last().GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,401001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(401001),threads:1);
     }
 
     /// <summary>Resizing one sequence must not give another a specialized plan.</summary>
@@ -3132,7 +3132,7 @@ public sealed class ClassConstraintTests
             var args=items[1].GetFieldList("Operands");
             Assert.Equal("INT:"+count,args[1].GetFieldString("VpiValue"));
             Assert.Equal("a",args[0].GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,391001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(391001),threads:1);
     }
 
     /// <summary>Identical radix digits must preserve the declared signedness on disk.</summary>
@@ -3154,7 +3154,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("BIN:"+digits,arg.GetFieldString("VpiValue"));
             Assert.Equal((long)width,arg.GetFieldInt("VpiSize"));
             Assert.Equal(signed,arg.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned") ?? false);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,387001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(387001),threads:1);
     }
 
     /// <summary>Every sparse key component survives serialization. Partial selections cannot alias a leaf.</summary>
@@ -3181,7 +3181,7 @@ public sealed class ClassConstraintTests
             var args=path.GetFieldList("Tf_call_args");
             Assert.Equal(rank,args.Count);
             for (int i=0;i<rank;i++) Assert.Equal("STRING:k"+i,args[i].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,376001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(376001),threads:1);
     }
 
     /// <summary>A specialized solve edge selects an in-range array element.</summary>
@@ -3208,7 +3208,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("a",cell.GetFieldRef("Actual_group")!.Name);
             Assert.Equal("INT:"+sub,cell.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
             Assert.Equal("y",edge.GetFieldList("Solve_afters").Single().GetFieldRef("Actual_group")!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,368001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(368001),threads:1);
     }
 
     /// <summary>Reject crossed loop variables even under a conditional consequence.</summary>
@@ -3236,7 +3236,7 @@ public sealed class ClassConstraintTests
             var args=leaf.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
             Assert.Equal("data",args[0].GetFieldRef("Actual_group")!.Name);
             Assert.Equal("UINT:"+limit,args[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,364001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(364001),threads:1);
     }
 
     /// <summary>Only selectors in the bound foreach order have affine row semantics.</summary>
@@ -3265,7 +3265,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("q",args[0].GetFieldRef("Actual_group")!.Name);
             Assert.Equal("INT:2,INT:"+scale+",INT:4,INT:8",
                 string.Join(",",args.Skip(1).Select(v=>v.GetFieldString("VpiValue"))));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,360001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(360001),threads:1);
     }
 
     /// <summary>Union arms must resolve to the same active field regardless of declaration order.</summary>
@@ -3292,7 +3292,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(5,values.Count);
             Assert.Equal("a",values[0].GetFieldRef("Actual_group")!.Name);
             Assert.Equal("UINT:"+point,values[2].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,358001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(358001),threads:1);
     }
 
     /// <summary>Vary direction and offset independently from the element count.</summary>
@@ -3316,7 +3316,7 @@ public sealed class ClassConstraintTests
                 Assert.False(result.TryGetValue(out _,out var error));
                 Assert.Contains($"extent {size} exceeds {limit}",error!.Message);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,355001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(355001),threads:1);
     }
 
     /// <summary>A guarded predecessor must move along the bound axis only.</summary>
@@ -3345,7 +3345,7 @@ public sealed class ClassConstraintTests
             var edge=loop.GetFieldList("Constraint_exprs").Single();
             Assert.Same(loop.GetFieldList("VpiLoopVars")[column?1:0],
                 edge.GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,350001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(350001),threads:1);
     }
 
     /// <summary>Mix unbounded queue and dynamic axes. Nested bounded queues remain unsupported.</summary>
@@ -3376,7 +3376,7 @@ public sealed class ClassConstraintTests
                 axis=axis.GetFieldList("Variables").Single();
             }
             Assert.Equal(UhdmObjectType.IntVar,axis.ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,345001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(345001),threads:1);
     }
 
     /// <summary>Both source orientations must survive packing, including negative pins.</summary>
@@ -3399,7 +3399,7 @@ public sealed class ClassConstraintTests
             var pin=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="randomize")
                 .GetFieldRef("With")!.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
             Assert.Equal("INT:"+(4294967296L-n),pin.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,340001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(340001),threads:1);
     }
 
     /// <summary>Direct recursion must have no following continuation.</summary>
@@ -3424,7 +3424,7 @@ public sealed class ClassConstraintTests
             Assert.Single(graph.GetFactory(UhdmObjectType.WhileStmt));
             var target=graph.GetFactory(UhdmObjectType.Disable).Single().GetFieldRef("VpiExpr")!.GetFieldRef("Actual_group");
             Assert.Same(graph.GetFactory(UhdmObjectType.NamedBegin).Single(),target);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,336001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(336001),threads:1);
     }
 
     /// <summary>Guard polarity is part of the rule, independent of the selected mass.</summary>
@@ -3445,7 +3445,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("INT:"+n,args[3].GetFieldString("VpiValue"));
             Assert.Equal("g",args[4].Name);
             Assert.Equal(invert?"INT:0":"INT:1",args[5].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,332001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(332001),threads:1);
     }
 
     /// <summary>Two distributions of one target must hold together, so the general solver draws them.</summary>
@@ -3469,7 +3469,7 @@ public sealed class ClassConstraintTests
             var rows=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
             Assert.Equal("INT:"+n,rows[0].GetFieldList("Tf_call_args")[3].GetFieldString("VpiValue"));
             Assert.Equal("y",rows[1].GetFieldList("Tf_call_args")[0].GetFieldRef("Actual_group")!.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,333001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(333001),threads:1);
     }
 
     /// <summary>Member qualifiers must prevent an enclosing whole-struct draw.</summary>
@@ -3490,7 +3490,7 @@ public sealed class ClassConstraintTests
             var members=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Members");
             Assert.Equal(partial,members[0].GetFieldBool("VpiRandType"));
             Assert.False(members[1].GetFieldBool("VpiRandType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,330001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(330001),threads:1);
     }
 
     /// <summary>Omitting a required actual must never select a fabricated default width.</summary>
@@ -3514,7 +3514,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var field=graph.GetFactory(UhdmObjectType.ClassDefn).SelectMany(c=>c.GetFieldList("Variables")).Single();
             Assert.Equal(n,field.GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,325001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(325001),threads:1);
     }
 
     /// <summary>Every static foreach stops one step beyond the declared index range.</summary>
@@ -3537,7 +3537,7 @@ public sealed class ClassConstraintTests
             int stride=left>right ? -1 : 1;
             int count=Math.Abs(right-left)+1;
             Assert.Equal("INT:"+(left+stride*count),end);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,326001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(326001),threads:1);
     }
 
     /// <summary>Reject a predecessor selected by an unrelated identifier.</summary>
@@ -3563,7 +3563,7 @@ public sealed class ClassConstraintTests
             var previous=row.GetFieldList("Operands")[1];
             Assert.Equal("vfe.array.previous",previous.Name);
             Assert.Equal("INT:"+n,previous.GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,323001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(323001),threads:1);
     }
 
     /// <summary>Direct interface edges must be distinct even through a diamond.</summary>
@@ -3589,7 +3589,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var d=graph.GetFactory(UhdmObjectType.ClassDefn).Single(x=>x.Name=="D");
             Assert.Equal(3,d.GetFieldList("Class_typespecs").Count);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,324001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(324001),threads:1);
     }
 
     /// <summary>A soft qualifier must not silently propagate to a hard sibling, which the general solver keeps.</summary>
@@ -3613,7 +3613,7 @@ public sealed class ClassConstraintTests
             var rows=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
             Assert.Equal("INT:"+n,rows[0].GetFieldList("Operands")[1].GetFieldString("VpiValue"));
             Assert.Equal("INT:42",rows[1].GetFieldList("Operands")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,322001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(322001),threads:1);
     }
 
     /// <summary>An unrelated live count has no specialized plan even when both fields have the same type.</summary>
@@ -3638,7 +3638,7 @@ public sealed class ClassConstraintTests
             var guard=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
             var shift=guard.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
             Assert.Equal(count,shift.GetFieldList("Operands")[1].GetFieldRef("Actual_group")?.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,321001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(321001),threads:1);
     }
 
     /// <summary>The predecessor has a specialized plan only with an index-zero exclusion.</summary>
@@ -3662,7 +3662,7 @@ public sealed class ClassConstraintTests
             var loop=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
             var condition=loop.GetFieldList("Constraint_exprs").Single().GetFieldRef("Condition")!;
             Assert.Equal("INT:0",condition.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,319001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(319001),threads:1);
     }
 
     /// <summary>Loop indices must be resolved locally when their names change.</summary>
@@ -3688,7 +3688,7 @@ public sealed class ClassConstraintTests
             var loop=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items")[0];
             var index=loop.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
             Assert.Equal(name,index.GetFieldRef("Actual_group")?.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,320001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(320001),threads:1);
     }
 
     /// <summary>A specialized comparison refers to the array in the uniqueness group.</summary>
@@ -3713,7 +3713,7 @@ public sealed class ClassConstraintTests
             var sub=terms[1].GetFieldList("Operands")[0];
             Assert.Equal("INT:"+n,sub.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"));
             Assert.Equal("a",sub.GetFieldRef("Actual_group")?.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,318001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(318001),threads:1);
     }
 
     /// <summary>Round-trip rand markers independently for adjacent unpacked members.</summary>
@@ -3733,7 +3733,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,members.Count);
             Assert.Equal(first,members[0].GetFieldBool("VpiRandType"));
             Assert.Equal(!first,members[1].GetFieldBool("VpiRandType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,317001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(317001),threads:1);
     }
 
     /// <summary>Keep solve direction independent of field declaration order.</summary>
@@ -3756,7 +3756,7 @@ public sealed class ClassConstraintTests
             Assert.NotNull(before);
             Assert.Same(operands[rev?1:0].GetFieldRef("Actual_group"),before);
             Assert.Equal(rev?"b":"a",before.Name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,316001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(316001),threads:1);
     }
 
     /// <summary>Keep nested comparisons and signed ranges together in either source order.</summary>
@@ -3780,7 +3780,7 @@ public sealed class ClassConstraintTests
             Assert.Equal("INT:-"+n,range.GetFieldRef("Left_expr")?.GetFieldString("VpiValue"));
             var path=terms[first?1:0].GetFieldList("Operands")[1];
             Assert.Equal("child.x",string.Join(".",path.GetFieldList("Path_elems").Select(x=>x.Name)));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,315001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(315001),threads:1);
     }
 
     /// <summary>The exponent of a specialized power is the range declaration.</summary>
@@ -3804,7 +3804,7 @@ public sealed class ClassConstraintTests
             var term=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").First();
             var range=term.GetFieldList("Operands")[1];
             Assert.Equal("INT:-"+n,range.GetFieldRef("Left_expr")?.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,314001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(314001),threads:1);
     }
 
     /// <summary>Guards may read live state, never invoke a mutating queue operation.</summary>
@@ -3832,7 +3832,7 @@ public sealed class ClassConstraintTests
             var decl=method.GetFieldRef("Prefix")?.GetFieldRef("Actual_group");
             Assert.Equal(q,decl?.Name);
             Assert.Equal(UhdmObjectType.ModuleInst,decl?.Parent?.ObjectType);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,313001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(313001),threads:1);
     }
 
     /// <summary>Repeated local spellings in sibling processes must retain distinct identities.</summary>
@@ -3862,7 +3862,7 @@ public sealed class ClassConstraintTests
                 Assert.Same(local,statements.First().GetFieldRef("Lhs")?.GetFieldRef("Actual_group"));
                 Assert.Same(local,statements.Last().GetFieldRef("Prefix")?.GetFieldRef("Actual_group"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,312001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(312001),threads:1);
     }
 
     /// <summary>Static activation is a per-declaration property independent of declaration order.</summary>
@@ -3886,7 +3886,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal("c"+i,blocks[i].Name);
                 Assert.Equal((mask & (1<<i))!=0 ? 3 : 2,(int)blocks[i].GetFieldInt("VpiAllocScheme"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,311001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(311001),threads:1);
     }
 
     /// <summary>Only a matching definition may discharge an inherited pure prototype.</summary>
@@ -3912,7 +3912,7 @@ public sealed class ClassConstraintTests
             var type=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="C");
             Assert.Equal("required"+n,type.GetFieldList("Constraints").Single().Name);
             Assert.DoesNotContain(type.GetFieldList("Attributes"),a=>a.Name=="vfe.pure_constraint.1");
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,310001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(310001),threads:1);
     }
 
     /// <summary>Keep X fill constants distinguishable from explicit bit values across widths.</summary>
@@ -3931,7 +3931,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(-1,x.GetFieldInt("VpiSize"));
             var data=Assert.Single(graph.GetFactory(UhdmObjectType.LogicVar),n=>n.Name=="data");
             Assert.Equal(width,data.GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,309001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(309001),threads:1);
     }
 
     /// <summary>Zero divisors and mismatched binders must never become specialized queue dimensions.</summary>
@@ -3961,7 +3961,7 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var selector=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(n=>n.Name=="vfe.array.size_div");
             Assert.Equal("INT:"+d,selector.GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,308001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(308001),threads:1);
     }
 
     /// <summary>Explicit unique lists retain both order and aliases across serialization.</summary>
@@ -3983,7 +3983,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,group.Count);
             Assert.EndsWith(":"+a,group[0].GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
             Assert.EndsWith(":"+b,group[1].GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,307001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(307001),threads:1);
     }
 
     /// <summary>Only an argument-free call is allowed to encode the empty tuple.</summary>
@@ -4003,7 +4003,7 @@ public sealed class ClassConstraintTests
             var args=draw.GetFieldList("Tf_call_args").ToList();
             if (draw.GetFieldRef("Prefix") is { } first) args.Insert(0,first);
             Assert.Equal(variables,args.Select(a=>a.GetFieldRef("Actual_group")!.Name));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,305001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(305001),threads:1);
     }
 
     /// <summary>Input aliases resolve by specialization, including widths different from the default.</summary>
@@ -4026,7 +4026,7 @@ public sealed class ClassConstraintTests
             var specialization=ClassOf(Assert.Single(link.GetFieldList("Variables")));
             Assert.Same(specialization,ClassOf(Assert.Single(vars,n=>n.Name=="same")));
             Assert.Equal((long)width,Assert.Single(specialization.GetFieldList("Variables")).GetFieldInt("VpiSize"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,304001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(304001),threads:1);
     }
 
     /// <summary>Base handle identity follows the actual type across packages and sibling specializations.</summary>
@@ -4055,7 +4055,7 @@ public sealed class ClassConstraintTests
                 var field=Assert.Single(parent.GetFieldList("Variables"));
                 Assert.Same(classes["p::"+item],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,303001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(303001),threads:1);
     }
 
     /// <summary>Bound projection calls preserve the positional order of every input.</summary>
@@ -4083,7 +4083,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(count,inputs.Count);
             for(int i=0;i<count;i++)
                 Assert.Same(Assert.Single(cls.GetFieldList("Variables"),v=>v.Name==actual[i]),inputs[i].GetFieldRef("Actual_group"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,302001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(302001),threads:1);
     }
 
     /// <summary>Set endpoints and operand identity survive packing alongside a comparison.</summary>
@@ -4109,7 +4109,7 @@ public sealed class ClassConstraintTests
             var range=terms[1].GetFieldList("Operands")[2];
             Assert.Equal("INT:"+lo,range.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
             Assert.Equal("INT:"+(lo+size),range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,301001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(301001),threads:1);
     }
 
     /// <summary>All process declarations refer to one built-in class, independent of source names.</summary>
@@ -4134,7 +4134,7 @@ public sealed class ClassConstraintTests
                 Assert.Same(cls,decl.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"));
             }
             Assert.Equal(count,graph.GetFactory(UhdmObjectType.SysFuncCall).Count(n=>n.Name=="vfe.process.self"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,299001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(299001),threads:1);
     }
 
     /// <summary>Preserve the control bit and the exact field across packed round trips.</summary>
@@ -4155,7 +4155,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(2,args.Count);
             Assert.Same(Assert.Single(cls.GetFieldList("Variables")),args[0].GetFieldRef("Actual_group"));
             Assert.Equal("BIN:"+control,args[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,298001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(298001),threads:1);
     }
 
 
@@ -4180,7 +4180,7 @@ public sealed class ClassConstraintTests
             var use=Assert.Single(graph.GetFactory(UhdmObjectType.RefObj),x=>x.Name==selected+"::value");
             Assert.Same(Assert.Single(owner.GetFieldList("Task_funcs")),call.GetFieldRef("Function"));
             Assert.Same(Assert.Single(owner.GetFieldList("Variables")),use.GetFieldRef("Actual_group"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,297001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(297001),threads:1);
     }
 
     /// <summary>Keep preference order, hard flags and scalar endpoints across packed round trips.</summary>
@@ -4206,7 +4206,7 @@ public sealed class ClassConstraintTests
                 var rhs=Assert.Single(blocks[i].GetFieldList("Constraint_items")).GetFieldList("Operands")[1];
                 Assert.Equal("UINT:"+(value+i),rhs.GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,295001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(295001),threads:1);
     }
 
     /// <summary>Check declaration identity and exact literal width for a whole-sequence draw.</summary>
@@ -4244,7 +4244,7 @@ public sealed class ClassConstraintTests
                 Assert.Equal(width,args[1].GetFieldInt("VpiSize"));
                 Assert.Equal("UINT:"+value,args[1].GetFieldString("VpiValue"));
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,294001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(294001),threads:1);
     }
 
     /// <summary>Vary sparse labels and all ordering operators across packed round-trips.</summary>
@@ -4278,7 +4278,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(expected,op.GetFieldInt("VpiOpType"));
             Assert.Same(labels[target],op.GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
             Assert.Equal(3L,field.GetFieldInt("VpiRandType"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,292001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(292001),threads:1);
     }
 
     [Fact]
@@ -4310,7 +4310,7 @@ public sealed class ClassConstraintTests
             Assert.Equal(width,rhs.GetFieldInt("VpiSize"));
             Assert.EndsWith(":"+value,rhs.GetFieldString("VpiValue"));
             Assert.False(rhs.GetFieldBool("VpiSigned"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,290001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(290001),threads:1);
     }
 
     [Fact]
@@ -4362,7 +4362,7 @@ public sealed class ClassConstraintTests
                 if (!hold || !path.Contains("12") || !path.Contains("21")) expected.Add(path);
             }
             Assert.Equal(expected.Order().ToArray(),seen.Order().ToArray());
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,288001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(288001),threads:1);
     }
 
     [Fact]
@@ -4396,7 +4396,7 @@ public sealed class ClassConstraintTests
             var branch=branches[swap ? 0 : 1];
             Assert.Equal(UhdmObjectType.Assignment,branch.GetFieldRef("Stmt")!.ObjectType);
             Assert.EndsWith(":"+weight,Assert.Single(branch.GetFieldList("VpiExprs")).GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,287001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(287001),threads:1);
     }
 
     [Fact]
@@ -4433,7 +4433,7 @@ public sealed class ClassConstraintTests
             }
             else Assert.Empty(array.GetFieldList("Ranges"));
             Assert.Single(graph.GetFactory(UhdmObjectType.Operation),op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiInsideOp);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,286001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(286001),threads:1);
     }
 
     [Fact]
@@ -4469,7 +4469,7 @@ public sealed class ClassConstraintTests
             }
             Assert.DoesNotContain(strings,x=>x.Name=="counter");
             Assert.Single(graph.GetFactory(UhdmObjectType.TaskCall),x=>x.Name==name);
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,285001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(285001),threads:1);
     }
 
     [Fact]
@@ -4503,7 +4503,7 @@ public sealed class ClassConstraintTests
             var axis=Assert.Single(map.GetFieldList("Ranges"));
             Assert.EndsWith(":0",axis.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
             Assert.EndsWith(":"+(size-1),axis.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,284001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(284001),threads:1);
     }
 
     [Fact]
@@ -4543,7 +4543,7 @@ public sealed class ClassConstraintTests
             var rhs=call.Parent!.GetFieldList("Operands")[1];
             Assert.Equal((long)UhdmVpi.VpiSubOp,rhs.GetFieldInt("VpiOpType"));
             Assert.Equal("INT:"+limit,rhs.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,283001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(283001),threads:1);
     }
 
     [Fact]
@@ -4576,7 +4576,7 @@ public sealed class ClassConstraintTests
                 .Single(n=>n.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
             Assert.Equal(4,operands.Count);
             Assert.NotEqual(operands[0].GetFieldString("VpiValue"),operands[2].GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,282001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(282001),threads:1);
     }
 
     [Fact]
@@ -4613,7 +4613,7 @@ public sealed class ClassConstraintTests
                     System.Globalization.NumberStyles.HexNumber,System.Globalization.CultureInfo.InvariantCulture);
                 Assert.Equal((high << inner)+suffix,value);
             }
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,281001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(281001),threads:1);
     }
 
     [Fact]
@@ -4649,7 +4649,7 @@ public sealed class ClassConstraintTests
             Assert.Equal((long)element,Assert.Single(map.GetFieldList("Variables")).GetFieldInt("VpiSize"));
             var left=Assert.Single(key.GetFieldList("Ranges")).GetFieldRef("Left_expr")!;
             Assert.EndsWith(":"+(bits-1),left.GetFieldString("VpiValue"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,280001).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(280001),threads:1);
     }
 
     [Fact]
@@ -4696,7 +4696,7 @@ public sealed class ClassConstraintTests
             // Only a listed, unqualified name resolves inside P.
             Assert.Equal(swap || mode!=3,rhs.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.IoDecl);
             Assert.Null(items[1].GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
-        },iter:FuzzConfig.IterCount,seed:new PCG(1,266005).ToString(),threads:1);
+        },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(266005),threads:1);
     }
 
     [Fact]
@@ -4756,7 +4756,7 @@ public sealed class ClassConstraintTests
                 new ElaborationOptions { TopModule = "t" });
             Assert.False(badRes.TryGetValue(out _, out var err));
             Assert.Contains(expectedErr, err!.Message);
-        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 574001).ToString(), threads: 1);
+        }, iter: FuzzConfig.IterCount, seed: FuzzConfig.Seed(574001), threads: 1);
     }
 
     [Fact]
@@ -4853,7 +4853,7 @@ public sealed class ClassConstraintTests
                 new ElaborationOptions { TopModule = "t" });
             Assert.False(badRes.TryGetValue(out _, out var badErr));
             Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
-        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 575001).ToString(), threads: 1);
+        }, iter: FuzzConfig.IterCount, seed: FuzzConfig.Seed(575001), threads: 1);
     }
 
     [Fact]
@@ -4930,7 +4930,7 @@ public sealed class ClassConstraintTests
             var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badSrc)], new ElaborationOptions { TopModule = "t" });
             Assert.False(badRes.TryGetValue(out _, out var badErr));
             Assert.Contains("VFE_INVALID_CALL_ARGUMENT", badErr!.Message);
-        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 576001).ToString(), threads: 1);
+        }, iter: FuzzConfig.IterCount, seed: FuzzConfig.Seed(576001), threads: 1);
     }
 
     [Fact]
@@ -4974,7 +4974,7 @@ public sealed class ClassConstraintTests
             var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)], new ElaborationOptions { TopModule = "t" });
             Assert.False(badRes.TryGetValue(out _, out var badErr));
             Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
-        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 577001).ToString(), threads: 1);
+        }, iter: FuzzConfig.IterCount, seed: FuzzConfig.Seed(577001), threads: 1);
     }
 
     [Fact]
@@ -5044,7 +5044,7 @@ public sealed class ClassConstraintTests
             var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)], new ElaborationOptions { TopModule = "t" });
             Assert.False(badRes.TryGetValue(out _, out var badErr));
             Assert.Contains("VFE_STREAM_SLICE", badErr!.Message);
-        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 578001).ToString(), threads: 1);
+        }, iter: FuzzConfig.IterCount, seed: FuzzConfig.Seed(578001), threads: 1);
     }
 }
 

@@ -19,10 +19,10 @@ public sealed class HedgehogFuzzTests
         RunSVInt(FuzzConfig.IterCount);
     }
 
-    private static IPropertyConfig MakeCfg(int tests, ulong? seed)
+    internal static IPropertyConfig MakeCfg(int tests, ulong? seed)
     {
         var cfg = PropertyConfig.Default.WithTests(tests);
-        return seed is ulong s ? PropertyConfig.withSeed(SeedModule.from(s), cfg) : cfg;
+        return (seed ?? FuzzConfig.HedgehogSeed) is ulong s ? PropertyConfig.withSeed(SeedModule.from(s), cfg) : cfg;
     }
 
     internal static void RunSVInt(int tests, ulong? seed = null)
