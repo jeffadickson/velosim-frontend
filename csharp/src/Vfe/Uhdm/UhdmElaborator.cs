@@ -339,6 +339,7 @@ public sealed partial class UhdmElaborator
                 if (from.LookupChildScope(name) is { } child) return child;
                 var unit=from;
                 while (unit!=null && unit.Instance==null) unit=unit.Parent;
+                if (unit is { Caller: null } && name=="$root."+unit.Instance) return unit;
                 if (unit==null || from.LookupDecl(name)!=null) return null;
                 if (unit.Instance==name || unit.Definition==name) return unit;
                 from=unit.Caller;
@@ -1800,6 +1801,7 @@ public sealed partial class UhdmElaborator
             NoteTimeLiteralScales(design);
             PublishCoveragePragmas(design);
             ResolvePendingDisables();
+            ResolveLateSelects();
             ValidatePairedUses();
             ReportLint();
             return new ElaborationResult(db, db.Errors);

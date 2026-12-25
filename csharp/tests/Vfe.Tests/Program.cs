@@ -17631,6 +17631,21 @@ RunTest("a_primitive_may_be_the_top_beside_modules", () =>
     AssertTrue(!UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "q" }).Ok, "an unknown top is still an error");
 });
 
+RunTest("selects_in_later_instances_use_the_declared_dimensions", () =>
+{
+    static string Lowered(string instances)
+    {
+        var db = ElabOk("""
+            module data; logic [3:0][7:0] p; logic [7:0] m[2][3]; endmodule
+            module user; int i; wire [7:0] a = t.d.p[2], b = $root.t.d.m[1][i]; wire [3:0] c = t.d.p[i][3:0]; endmodule
+            """ + "\nmodule t; " + instances + " endmodule", "later.sv");
+        return string.Join("|", db.GetFactory(UhdmObjectType.ContAssign).Select(a => Describe(a.GetFieldRef("Rhs"))));
+        static string Describe(UhdmNode? n) => n is null ? "" : n.ObjectType + ":" + n.Name + n.GetFieldString("VpiValue") + "(" +
+            string.Join(",", new[] { "VpiIndex", "Left_range", "Right_range", "Base_expr", "Width_expr" }.Select(f => { try { return Describe(n.GetFieldRef(f)); } catch (Exception) { return ""; } })) + ")";
+    }
+    AssertEq(Lowered("user u(); data d();"), Lowered("data d(); user u();"));
+});
+
 RunTest("specify_parameters_are_local_parameters", () =>
 {
     var db = ElabOk("""

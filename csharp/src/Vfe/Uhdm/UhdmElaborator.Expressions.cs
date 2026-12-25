@@ -1619,7 +1619,7 @@ public sealed partial class UhdmElaborator
                                 return MakeWideOrIntConst(in vifConst, sc, parent, sm);
                         }
                         var parts = new List<string>();
-                        if (CollectDottedPartsEval(sc, scope, parts) && parts.Count >= 2)
+                        if (CollectDottedPartsEval(sc, scope, parts) && (parts.Count >= 2 || parts[0].StartsWith("$root.", StringComparison.Ordinal)))
                         {
                             string dotted = string.Join('.', parts);
                             if (TryInterfaceConstant(scope, parts, out var ifcConst))
@@ -1774,6 +1774,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (cur!=null && HierarchicalArraySelect(cur,sels,ese,scope,parent,sm) is { } selectedArray)
                         return selectedArray;
+                    if (AwaitsInstance(ese,scope)) return LowerUntilKnown(ese,scope,parent,sm);
                     string baseName = string.Empty;
                     UhdmNode? baseActual = null;
                     if (cur is IdentifierNameSyntax id)
@@ -1876,6 +1877,7 @@ public sealed partial class UhdmElaborator
                 case MemberAccessExpressionSyntax mae:
                 {
                     if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
+                    if (AwaitsInstance(mae,scope)) return LowerUntilKnown(mae,scope,parent,sm);
                     if (IndexedRecordPath(mae, scope, parent, sm) is { } indexed) return indexed;
                     if (mae.Name.ValueText == "triggered" &&
                         TryLowerTriggered(mae.Left, mae, scope, parent, sm) is { } triggeredOp)
@@ -1908,7 +1910,7 @@ public sealed partial class UhdmElaborator
                     if (TryVifTypeParam(mae.Left, mae.Name.ValueText, scope, sm, out var vifParamConst))
                         return MakeWideOrIntConst(in vifParamConst, mae, parent, sm);
                     var parts = new List<string>();
-                    if (CollectDottedPartsEval(mae, scope, parts) && parts.Count >= 2)
+                    if (CollectDottedPartsEval(mae, scope, parts) && (parts.Count >= 2 || parts[0].StartsWith("$root.", StringComparison.Ordinal)))
                     {
                         string dotted = string.Join('.', parts);
                         if (TryInterfaceConstant(scope, parts, out var ifcConst))
@@ -3924,7 +3926,7 @@ public sealed partial class UhdmElaborator
                     child=binding.Instance ?? binding.Elements?.FirstOrDefault();
                     if (path.Count>2 && interfaces.TryGetValue(binding.Type,out var definition) && InterfaceHasModport(definition,path[1])) first=2;
                 }
-                else child=scope.LookupInstanceScope(path[0]);
+                else child=InstanceNamed(path[0],scope);
             }
             for (int i=first;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
@@ -4018,7 +4020,7 @@ public sealed partial class UhdmElaborator
                 !escapedDotNames.Contains(own) && scope.LookupArrayDims(member) is { } ownShape && sels.Count>=ownShape.Dims.Length &&
                 sels.Take(ownShape.Dims.Length).All(s=>s.Selector is BitSelectSyntax))
                 return LowerSelectorsOnDecl(member,own,sels,location,scope,parent,sm,resolvedShape:ownShape);
-            var child=scope.LookupInstanceScope(path[0]);
+            var child=InstanceNamed(path[0],scope);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
             if (child!=null && child.TextArrays.TryGetValue(path[^1],out var text))
@@ -4426,6 +4428,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode BuildHierPath(List<string> parts, SyntaxNode locSyn, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (parts[0].StartsWith("$root.", StringComparison.Ordinal)) parts = ["$root", parts[0]["$root.".Length..], .. parts.Skip(1)];
             var hp = db.Create(UhdmObjectType.HierPath);
             hp.Parent = parent;
             SetLoc(hp, locSyn, sm);
