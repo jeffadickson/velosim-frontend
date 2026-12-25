@@ -3008,6 +3008,7 @@ public sealed partial class UhdmElaborator
             parameter.SetInt("VpiSize",value.Length*8);
             parameter.SetRef("Typespec",WrapRefTypespec(type,parameter));
             cls.AddListRef("Parameters",parameter);
+            scope.DynamicTextParameters.Add(name);
             scope.StringParams[name]=value;
             scope.DeclTypes[name]=new TypeInfo {Typespec=type,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
             scope.Decls[name]=parameter;

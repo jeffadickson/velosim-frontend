@@ -49,7 +49,11 @@ public sealed record ElaborationOptions
     /// <summary>Report code that is legal but easily misread, in Verilator's warning codes. A warning fails elaboration.</summary>
     public bool Lint { get; init; }
     public int MaxDepth { get; init; } = 64;
-    public int MaxGenerateIterations { get; init; } = 4096;
+    /// <summary>Default maximum rounds of one generate loop from VFE_GENERATE_LIMIT or 262144.</summary>
+    public static int DefaultGenerateLimit =>
+        int.TryParse(Environment.GetEnvironmentVariable("VFE_GENERATE_LIMIT"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) && v > 0 ? v : 262144;
+    /// <summary>Maximum rounds of one generate loop. A longer loop fails elaboration.</summary>
+    public int MaxGenerateIterations { get; init; } = DefaultGenerateLimit;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
     public bool AutoElaborateBindWrappers { get; init; } = true;
     /// <summary>Flatten multi-dimensional unpacked arrays into 1D memories and linearize multi-index accesses.</summary>
@@ -1428,6 +1432,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     if (EvalParamText(ie, rootScope, design, sm) is string sv)
                                     {
+                                        if (pd.Type.Kind == SyntaxKind.StringType) rootScope.DynamicTextParameters.Add(pname);
                                         rootScope.StringParams[pname] = sv;
                                         continue;
                                     }

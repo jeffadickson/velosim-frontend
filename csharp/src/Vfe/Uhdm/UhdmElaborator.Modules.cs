@@ -2527,7 +2527,11 @@ public sealed partial class UhdmElaborator
                         scope.Params[name] = packed.ToI64();
                         scope.WideParams[name] = packed;
                     }
-                    else scope.StringParams[name] = text;
+                    else
+                    {
+                        if (pd.Type.Kind == SyntaxKind.StringType) scope.DynamicTextParameters.Add(name);
+                        scope.StringParams[name] = text;
+                    }
                 }
                 else if (EvalConstStructParam(pd.Type, value, scope) is { } record)
                 {
@@ -2969,7 +2973,11 @@ public sealed partial class UhdmElaborator
         {
             ulong genNum = ++parent.GenBlockCounter;
             string varName = lg.Identifier.ValueText;
-            if (EvalConst(lg.InitialExpr, parent) is not long initV) return;
+            if (EvalConst(lg.InitialExpr, parent) is not long initV)
+            {
+                GenerateError(lg.InitialExpr, "the first value of a generate loop isn't a constant", parentNode, sm);
+                return;
+            }
 
             string arrName = GetGenBlockName(lg.Block, "genblk" + genNum);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
@@ -2981,11 +2989,27 @@ public sealed partial class UhdmElaborator
 
             parent.ModuleArrays.Add(arrName);
             long cur = initV;
-            for (int iter = 0; iter < options.MaxGenerateIterations; iter++)
+            HashSet<long> used = [];
+            while (true)
             {
                 var iterScope = new ScopeContext { Parent = parent };
                 iterScope.Params[varName] = cur;
-                if (EvalConst(lg.StopExpr, iterScope) is not long cond || cond == 0) break;
+                if (GenerateCondition(lg.StopExpr, iterScope) is not bool more)
+                {
+                    GenerateError(lg.StopExpr, "the condition of a generate loop isn't a constant", parentNode, sm);
+                    break;
+                }
+                if (!more) break;
+                if (!used.Add(cur))
+                {
+                    GenerateError(lg, $"the generate loop reaches {varName} = {cur} twice (IEEE 1800-2023 27.4)", parentNode, sm);
+                    break;
+                }
+                if (used.Count > options.MaxGenerateIterations)
+                {
+                    GenerateError(lg, $"the generate loop runs more than {options.MaxGenerateIterations} times; VFE_GENERATE_LIMIT sets another limit", parentNode, sm);
+                    break;
+                }
 
                 string scName = $"{arrName}[{cur}]";
                 var gs = db.Create(UhdmObjectType.GenScope);
@@ -3042,16 +3066,79 @@ public sealed partial class UhdmElaborator
                     { Kind: SyntaxKind.PostdecrementExpression or SyntaxKind.UnaryPredecrementExpression } => cur - 1,
                     _ => null,
                 };
-                if (next is not long nv) break;
+                if (next is not long nv)
+                {
+                    GenerateError(lg.IterationExpr, "the next value of a generate loop isn't a constant", parentNode, sm);
+                    break;
+                }
                 cur = nv;
             }
+        }
+
+        // Each instance of a module meets the same error again.
+        private readonly HashSet<string> generateErrors = new(StringComparer.Ordinal);
+
+        // Leaving the generated part out without a word would change the design.
+        private void GenerateError(SyntaxNode at, string why, UhdmNode parentNode, SourceManager sm)
+        {
+            var place = at.FirstToken() is { } token ? sm.GetLineNumber(token.Location) : 0;
+            string message = $"VFE_GENERATE {parentNode.File}:{place} {why}";
+            if (generateErrors.Add(message)) AddError(message);
+        }
+
+        // The condition of a generate construct: a vector of any width, or a real. An unknown value is false (12.4).
+        private bool? GenerateCondition(ExpressionSyntax condition, ScopeContext scope)
+        {
+            // The 64-bit value of a wider vector lacks its upper bits.
+            if (EvalConst(condition, scope) is not (null or 0)) return true;
+            if (EvalConstBits(condition, scope, null) is ConstBits bits) return bits.IsNonZero;
+            if (EvalConst(condition, scope) is not null) return false;
+            if (TryEvalConstRealBool(condition, scope, 0, null, null, out bool truth)) return truth;
+            return TryEvalFourStatePart(condition, scope, null) is { } unknown ? unknown.Bin.Contains('1') : EvalConstString(condition, scope) is string text ? text.Length > 0 : null;
+        }
+
+        // Whether an item of a case generate has the selected value: text, a real, or bits compared with ===.
+        private bool? GenerateItemMatches(ExpressionSyntax selector, ExpressionSyntax item, ScopeContext scope)
+        {
+            if (EvalConstString(selector, scope) is string text && EvalConstString(item, scope) is string other)
+                return text.TrimStart('\0') == other.TrimStart('\0');
+            double? real = EvalConstReal(selector, scope), otherReal = EvalConstReal(item, scope);
+            if (real is not null || otherReal is not null)
+                return (real ?? EvalConst(selector, scope)) is double a && (otherReal ?? EvalConst(item, scope)) is double b ? a == b : null;
+            if (EvalConstBits(selector, scope, null) is ConstBits bits && EvalConstBits(item, scope, null) is ConstBits otherBits)
+            {
+                uint width = Math.Max(bits.Width, otherBits.Width);
+                bool signed = bits.IsSigned && otherBits.IsSigned;
+                if (EvalConstBits(selector, scope, null, 0, width) is ConstBits wide) bits = wide;
+                if (EvalConstBits(item, scope, null, 0, width) is ConstBits otherWide) otherBits = otherWide;
+                bits = bits.ResizeWithExt(width, signed, false);
+                otherBits = otherBits.ResizeWithExt(width, signed, false);
+                for (uint i = 0; i < width; i++)
+                    if (bits.GetBit(i) != otherBits.GetBit(i)) return false;
+                return true;
+            }
+            var unknown = TryEvalFourStatePart(selector, scope, null);
+            var otherUnknown = TryEvalFourStatePart(item, scope, null);
+            if (unknown is { } p && otherUnknown is { } q)
+            {
+                int width = Math.Max(p.Bin.Length, q.Bin.Length);
+                return TryEvalFourStateEnumInit(selector, scope, width) == TryEvalFourStateEnumInit(item, scope, width);
+            }
+            if (EvalConst(selector, scope) is long known && EvalConst(item, scope) is long otherKnown) return known == otherKnown;
+            // Only one of the two has unknown bits.
+            bool one = unknown is not null || EvalConst(selector, scope) is not null, two = otherUnknown is not null || EvalConst(item, scope) is not null;
+            return one && two ? false : null;
         }
 
         private void ElaborateIfGenerate(IfGenerateSyntax ig, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth, ulong? inheritedGenNum = null)
         {
             ulong genNum = inheritedGenNum ?? ++parent.GenBlockCounter;
-            if (EvalConst(ig.Condition, parent) is not long cond) return;
-            MemberSyntax? branch = cond != 0 ? ig.Block : ig.ElseClause?.Clause as MemberSyntax;
+            if (GenerateCondition(ig.Condition, parent) is not bool cond)
+            {
+                GenerateError(ig.Condition, "the condition of a generate block isn't a constant", parentNode, sm);
+                return;
+            }
+            MemberSyntax? branch = cond ? ig.Block : ig.ElseClause?.Clause as MemberSyntax;
             if (branch is null) return;
             if (branch is IfGenerateSyntax nested) { ElaborateIfGenerate(nested, parent, parentNode, sm, depth, genNum); return; }
 
@@ -3097,14 +3184,18 @@ public sealed partial class UhdmElaborator
             }
             else
             {
-                if (EvalConst(cg.Condition, parent) is not long sel) return;
                 foreach (var item in cg.Items.Items)
                 {
                     if (item is DefaultCaseItemSyntax dci) defBranch = dci.Clause as MemberSyntax;
                     else if (item is StandardCaseItemSyntax sci)
                     {
                         foreach (var e in sci.Expressions.Nodes)
-                            if (EvalConst(e, parent) is long v && v == sel) { matched = sci.Clause as MemberSyntax; break; }
+                            if (GenerateItemMatches(cg.Condition, e, parent) is not bool same)
+                            {
+                                GenerateError(e, "a case generate compares values that aren't constants", parentNode, sm);
+                                return;
+                            }
+                            else if (same) { matched = sci.Clause as MemberSyntax; break; }
                         if (matched is not null) break;
                     }
                 }

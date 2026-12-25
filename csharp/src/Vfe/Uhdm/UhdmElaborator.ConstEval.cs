@@ -3044,6 +3044,20 @@ public sealed partial class UhdmElaborator
                     packedDimsForBase = arr.ElemDims;
                     selIdx = nd;
                 }
+                else if (frame?.Vars.ContainsKey(bname) != true &&
+                    (frame?.Strings?.GetValueOrDefault(bname) ?? scope.LookupStringParam(bname)) is string text)
+                {
+                    if (frame?.Strings?.ContainsKey(bname) != true && scope.IsPackedTextParameter(bname)) val = StringToConstBits(text);
+                    else
+                    {
+                        // A character of a string. One that isn't there reads as 0 (6.16).
+                        if (sels[0].Selector is not BitSelectSyntax character ||
+                            !TryEvalConstBits(character.Expr, scope, frame, depth + 1, out var place)) return false;
+                        long at = place.ToI64();
+                        val = ConstBits.FromU64(at >= 0 && at < text.Length ? (byte)text[(int)at] : 0UL, 8, false);
+                        selIdx = 1;
+                    }
+                }
                 else if (scope.LookupConstArray(bname) is { } carr)
                 {
                     int nd = carr.Dims.Length;
@@ -3633,9 +3647,10 @@ public sealed partial class UhdmElaborator
                 {
                     var ce = Unsafe.As<ConcatenationExpressionSyntax>(expr);
                     List<ConstBits> parts = [with(capacity: 4)];
+                    ulong total = 0;
                     foreach (var e in ce.Expressions.Nodes)
                     {
-                        if (!TryEvalConstBits(e, scope, frame, depth + 1, out var pv)) return false;
+                        if (!TryEvalConstBits(e, scope, frame, depth + 1, out var pv) || (total += pv.Width) > ConstBits.MaxWidth) return false;
                         if (pv.Width > 0) parts.Add(pv);
                     }
                     result = ConstBits.Concat(CollectionsMarshal.AsSpan(parts));
@@ -3653,7 +3668,8 @@ public sealed partial class UhdmElaborator
                         return false;
                     }
                     if (c == 0) { result = ConstBits.Zero(0, false); return true; }
-                    if (!TryEvalConstBits(mce.Concatenation, scope, frame, depth + 1, out var body)) return false;
+                    if (!TryEvalConstBits(mce.Concatenation, scope, frame, depth + 1, out var body) ||
+                        (ulong)c * body.Width > ConstBits.MaxWidth) return false;
                     result = ConstBits.Replicate((uint)c, in body);
                     return true;
                 }
@@ -5354,7 +5370,11 @@ public sealed partial class UhdmElaborator
                                 if (d.Initializer?.Expr is { } ie)
                                 {
                                     string pn = d.Name.ValueText;
-                                    if (EvalConstString(ie, fscope) is string sv) fscope.StringParams[pn] = sv;
+                                    if (EvalConstString(ie, fscope) is string sv)
+                                    {
+                                        if (pd.Type.Kind == SyntaxKind.StringType) fscope.DynamicTextParameters.Add(pn);
+                                        fscope.StringParams[pn] = sv;
+                                    }
                                     else if (EvalConstForTarget(ie, fscope, localWs, frame, depth + 1) is ConstBits iv)
                                     {
                                         fscope.Params[pn] = iv.ToI64();
