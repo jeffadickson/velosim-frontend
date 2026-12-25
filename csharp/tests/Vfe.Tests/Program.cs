@@ -18289,6 +18289,40 @@ RunTest("constants_wider_than_65536_bits", () =>
     AssertTrue(string.Join('|', result.Database.ElaborationMessages).Contains("right"), string.Join('|', result.Errors));
 });
 
+RunTest("unknown_digits_reach_every_constant", () =>
+{
+    static (string Errors, string Said) Run(string text)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "digits.sv"), new ElaborationOptions { TopModule = "t" });
+        return (string.Join('|', result.Errors), string.Join('|', result.Database.ElaborationMessages));
+    }
+    void Holds(string declarations, string name, string digits)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {declarations} endmodule", "digits.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{declarations}: {error?.Message}");
+        AssertEq(graph!.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue"), "BIN:" + digits, declarations);
+    }
+
+    const string Rows = "localparam logic [1:0][7:0] T = {8'h1?, 8'hx5}; ";
+    Holds(Rows + "localparam logic [7:0] A = T[1];", "A", "0001zzzz");
+    Holds(Rows + "localparam logic [7:0] A = T[0];", "A", "xxxx0101");
+    Holds(Rows + "localparam logic [7:0] A = {T[1][5:2], T[0][3:0]};", "A", "01zz0101");
+    Holds(Rows + "localparam logic [7:0] A = 1 > 2 ? T[0] : T[1];", "A", "0001zzzz");
+    Holds("typedef struct packed {logic [3:0] a; logic [3:0] b;} s; localparam s S = '{b: 4'b1?, a: 4'bx0}; localparam logic [3:0] A = S.a;", "A", "xxx0");
+    Holds("function automatic logic [7:0] f(input logic [3:0] x); return {x, 4'h3}; endfunction localparam logic [7:0] A = f(4'b1??0);", "A", "1zz00011");
+    Holds("localparam bit [3:0] A = 4'b1?x1;", "A", "1001");
+
+    Holds("typedef enum logic [7:0] {L = 8'h1?, M = 8'h20} e; localparam e A = L;", "A", "0001zzzz");
+
+    // An operator on an unknown digit has no such digit as its result.
+    AssertTrue(Run("module t; localparam logic [7:0] A = 8'h1? + 8'h1; endmodule").Errors.Contains("cannot evaluate"));
+    AssertTrue(Run("module c; parameter logic [7:0] P = 0; endmodule module t; c u(); defparam u.P = 8'h1?; endmodule").Errors.Contains("cannot evaluate the value given to P"));
+
+    const string Kinds = "function automatic int f(input logic [7:0] x); casez (x) 8'b1???_????: return 1; 8'b0x??_????: return 9; 8'h0?: return 2; default: return 3; endcase endfunction " +
+        "function automatic int g(input logic [7:0] x); if (x ==? 8'h?a) return 4; case (x) inside 8'h2?: return 5; [8'h50:8'h52]: return 6; default: return 7; endcase endfunction ";
+    AssertTrue(Run("module t; " + Kinds + "$info(\"%0d %0d %0d %0d %0d %0d %0d\", f(8'h80), f(8'h07), f(8'h45), g(8'h3a), g(8'h21), g(8'h51), g(8'h60)); endmodule").Said.Contains("1 2 3 4 5 6 7"));
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

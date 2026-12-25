@@ -210,7 +210,10 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private bool ApplyContext(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result)
+        private bool ApplyContext(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result) =>
+            Traced(StripConstWrappers(expr)!, ApplyOperator(expr, width, signed, ref next, out result), in result);
+
+        private bool ApplyOperator(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result)
         {
             expr = StripConstWrappers(expr);
             result = default;
@@ -291,6 +294,7 @@ public sealed partial class UhdmElaborator
                 any = true;
                 if (condition.MatchesClause is not null ||
                     !TryEvalConstBits(condition.Expr, scope, frame, depth, out var value)) return false;
+                TraceUnknown(ConstBits.FromU64(value.IsNonZero ? 1UL : 0UL, 1));
                 if (!value.IsNonZero) return true;
             }
             holds = any;
@@ -529,7 +533,7 @@ public sealed partial class UhdmElaborator
                 EmitParameter(scope, inst, type, decl, name, value.ToI64(), false, true, sm, value);
                 return true;
             }
-            if (TryLowerFourStateParamConst(actual, caller, inst, target, sm) is { } fourState)
+            if (TryLowerFourStateParamConst(actual, caller, inst, target, sm, type, typeInfo, scope) is { } fourState)
             {
                 EmitParameter(scope, inst, type, decl, name, 0, false, true, sm, null, fourState);
                 return true;
@@ -628,8 +632,7 @@ public sealed partial class UhdmElaborator
             return CoerceParamBits(null, bound, target);
         }
 
-        // IEEE 1800-2023 11.4.13. Items with X or Z bits are wildcards and are not
-        // representable here, so they leave the expression unfolded.
+        // IEEE 1800-2023 11.4.13. X and Z digits of an item match anything.
         private bool TryEvalInsideBits(InsideExpressionSyntax inside, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             result = default;
@@ -660,7 +663,13 @@ public sealed partial class UhdmElaborator
                 }
                 else
                 {
-                    if (!TryEvalOperandPair(inside.Expr, item, scope, frame, depth, out var value, out var match)) return false;
+                    if (!TryEvalOperandPair(inside.Expr, item, scope, frame, depth, out var value, out var match))
+                    {
+                        if (!TryEvalConstBits(inside.Expr, scope, frame, depth + 1, out value) ||
+                            !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches)) return false;
+                        hit |= matches;
+                        continue;
+                    }
                     hit |= ConstBits.Cmp(in value, in match) == 0;
                 }
             }
