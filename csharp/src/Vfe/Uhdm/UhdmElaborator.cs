@@ -352,6 +352,7 @@ public sealed partial class UhdmElaborator
         private ScopeMap<Dictionary<string, (long Val, ConstBits? Bits)>>? _ifaceInstParams;
         public ScopeMap<Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams => _ifaceInstParams ??= new();
         public SyntaxNode? DefaultClockingEvent;
+        public GlobalClock? GlobalClock;
         public ExpressionSyntax? DefaultDisableExpr;
         public ScopeContext? DefaultDisableScope;
 
@@ -562,7 +563,11 @@ public sealed partial class UhdmElaborator
         int? CuUnitExp=null, int? CuPrecExp=null, int? DirUnitExp=null, int? DirPrecExp=null,
         TokenKind UnconnectedDrive=TokenKind.Unknown, string Library="work");
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
-    private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
+    // Instance is a listed instance, looked up from the module that holds the directive (null for the compilation unit).
+    private sealed record BindEntry(string TargetModule, string RawTarget, string? Instance, string? Within, HierarchyInstantiationSyntax Instantiation, SourceManager Sm)
+    {
+        public bool Used;
+    }
 
     private sealed partial class Impl(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
     {
@@ -1173,7 +1178,7 @@ public sealed partial class UhdmElaborator
                     }
                     else if (member is BindDirectiveSyntax bd)
                     {
-                        CollectBindDirective(bd, sm);
+                        CollectBindDirective(bd, null, sm);
                     }
                     else if (member is ConfigDeclarationSyntax cfg)
                     {
@@ -1601,7 +1606,7 @@ public sealed partial class UhdmElaborator
             foreach (var name in moduleOrder)
             {
                 var def = modules[name];
-                CollectBindsInMembers(def.Syntax.Members.Items, def.Sm);
+                CollectBindsInMembers(def.Syntax.Members.Items, def.Syntax.Header.Name.ValueText, def.Sm);
                 if (options.AutoElaborateBindWrappers && IsPortlessBindWrapper(name, def.Syntax))
                 {
                     bindWrappers.Add(name);
@@ -1723,6 +1728,7 @@ public sealed partial class UhdmElaborator
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             CheckProceduralAssigns();
+            CheckBindInstances();
             DeclareAllPackages(design);
             PublishClasses(design);
             if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
@@ -2166,7 +2172,7 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        private void CollectBindDirective(BindDirectiveSyntax bd, SourceManager sm)
+        private void CollectBindDirective(BindDirectiveSyntax bd, string? within, SourceManager sm)
         {
             if (bd.Instantiation is not HierarchyInstantiationSyntax hi) return;
             string raw = ExtractNameText(bd.Target);
@@ -2174,17 +2180,47 @@ public sealed partial class UhdmElaborator
             int dot = raw.LastIndexOf('.');
             if (dot >= 0) tgt = raw[(dot + 1)..];
             if (tgt.Length == 0) return;
-            bindEntries.Add(new BindEntry(tgt, raw, hi, sm));
+            if (bd.TargetInstances is not { } listed) bindEntries.Add(new BindEntry(tgt, raw, null, within, hi, sm));
+            else
+                foreach (var name in listed.Targets.Nodes)
+                    bindEntries.Add(new BindEntry(tgt, raw, InstancePath(name), within, hi, sm));
         }
 
-        private void CollectBindsInMembers(IReadOnlyList<MemberSyntax> members, SourceManager sm)
+        private static string InstancePath(NameSyntax name)
+        {
+            string path = string.Concat(CovergroupWriter.Text(name).Split(' '));
+            return path.StartsWith("$root.", StringComparison.Ordinal) ? path["$root.".Length..] : path;
+        }
+
+        private void CollectBindsInMembers(IReadOnlyList<MemberSyntax> members, string? within, SourceManager sm)
         {
             foreach (var m in members)
             {
-                if (m is BindDirectiveSyntax bd) CollectBindDirective(bd, sm);
-                else if (m is GenerateRegionSyntax gr) CollectBindsInMembers(gr.Members.Items, sm);
-                else if (m is GenerateBlockSyntax gb) CollectBindsInMembers(gb.Members.Items, sm);
+                if (m is BindDirectiveSyntax bd) CollectBindDirective(bd, within, sm);
+                else if (m is GenerateRegionSyntax gr) CollectBindsInMembers(gr.Members.Items, within, sm);
+                else if (m is GenerateBlockSyntax gb) CollectBindsInMembers(gb.Members.Items, within, sm);
             }
+        }
+
+        // The module of every instance elaborated so far, by path.
+        private readonly Dictionary<string, string> moduleOfInstance = new(StringComparer.Ordinal);
+
+        // A listed name is a path from the top, or from the instance or generate block that holds the directive.
+        private bool BindsInstance(BindEntry entry, string path)
+        {
+            if (entry.Instance == path) return true;
+            if (entry.Within is null || entry.Instance is null || !path.EndsWith("." + entry.Instance, StringComparison.Ordinal)) return false;
+            string from = path[..^(entry.Instance.Length + 1)];
+            string? module;
+            while (!moduleOfInstance.TryGetValue(from, out module) && from.LastIndexOf('.') is > 0 and var dot) from = from[..dot];
+            return module == entry.Within;
+        }
+
+        private void CheckBindInstances()
+        {
+            foreach (var entry in bindEntries)
+                if (entry is { Instance: not null, Used: false })
+                    AddError($"VFE_BIND {Place(entry.Instantiation, entry.Sm)} bind lists {entry.Instance}, but there is no instance of {entry.RawTarget} with that name");
         }
 
         private static void CollectInstantiated(IReadOnlyList<MemberSyntax> members, HashSet<string> outSet)

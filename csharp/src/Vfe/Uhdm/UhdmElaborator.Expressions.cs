@@ -2176,6 +2176,7 @@ public sealed partial class UhdmElaborator
                         tnConst.SetString("VpiDecompile", "\"" + tnStr + "\"");
                         return tnConst;
                     }
+                    if (isSys && LowerClockedSample(fn, inv, scope, parent, sm) is { } sampled) return sampled;
                     var call = db.Create(isSys ? UhdmObjectType.SysFuncCall : UhdmObjectType.FuncCall);
                     call.Parent = parent;
                     SetLoc(call, inv, sm);

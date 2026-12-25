@@ -243,7 +243,7 @@ public sealed partial class UhdmElaborator
             }
             else if (clk is EventControlSyntax ecn && ecn.EventName is not null)
             {
-                ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+                ec.SetRef("VpiCondition", LowerEventName(ecn.EventName, scope, ec, sm));
             }
             else if (clk is EventExpressionSyntax ev && LowerEventExpr(ev, scope, ec, sm) is { } cond2)
             {
@@ -262,7 +262,12 @@ public sealed partial class UhdmElaborator
             if (ps.Disable?.Expr is not null)
                 node.SetRef("VpiDisableCondition", LowerExpr(ps.Disable.Expr, scope, node, sm));
             if (ps.Expr is not null)
+            {
+                var around = propertyClock;
+                propertyClock = ps.Clocking ?? currentProcClock ?? scope.LookupDefaultClockingEvent();
                 node.SetRef("VpiPropertyExpr", LowerPropertyExpr(ps.Expr, scope, node, sm));
+                propertyClock = around;
+            }
             return node;
         }
 
