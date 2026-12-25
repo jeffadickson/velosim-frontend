@@ -18545,6 +18545,36 @@ RunTest("concatenation_of_one_signed_value_is_kept", () =>
     AssertTrue(!Kept("logic [7:0] a; logic [15:0] y", "a"), "an unsigned variable");
 });
 
+RunTest("bits_of_a_local_variable_in_a_constant_function", () =>
+{
+    var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; function automatic int f(input logic [6:0] a); logic [92:0] w; byte b[3]; w = 1; " +
+        "return $bits(w) * 10000 + $bits(a + 9'd1) * 100 + $bits({w, a}) + $bits(b); endfunction localparam int P = f(3); endmodule", "bits.sv"),
+        new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
+    AssertEq(graph!.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "P").GetFieldString("VpiValue").Split(':')[1], "931024", "P");
+});
+
+RunTest("directives_and_macros_keep_their_text", () =>
+{
+    foreach (var text in new[]
+    {
+        "`define A 1\nmodule t; string s = `\"x `A y`\"; endmodule\n",
+        "`define A 1\nmodule t; int x = `A\n`default_nettype none\n; endmodule\n",
+        "`define A 1\n  // note\n  `A /* kept */ `A\n",
+        "`define B(x) x+x\n`define A 1\nmodule t; int x = `B(`A) + `B(`B( `A )) ; endmodule\n",
+        "`define T 1ns\n`timescale `T / `T\nmodule t; endmodule\n",
+    })
+        AssertEq(SyntaxTree.FromText(text, "kept.sv").ToSourceString(), text, text);
+});
+
+RunTest("automatic_array_in_a_static_block", () =>
+{
+    static bool Accepted(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "auto.sv"), new ElaborationOptions { TopModule = "t" }).Ok;
+    const string Make = "module t; typedef int row_t[4]; function automatic row_t make(int k); row_t r; r[k] = 1; return r; endfunction ";
+    AssertTrue(Accepted(Make + "initial begin automatic row_t r = make(1); $display(r[1]); end endmodule"), "a block");
+    AssertTrue(Accepted(Make + "function int f(); automatic row_t r = make(1); return r[1]; endfunction initial $display(f()); endmodule"), "a function");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

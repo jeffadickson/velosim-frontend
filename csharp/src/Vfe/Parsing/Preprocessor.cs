@@ -145,6 +145,12 @@ public sealed class Preprocessor
             var orig = tok.TriviaList;
             var combined = new Trivia[_pendingTrivia.Count + orig.Length];
             _pendingTrivia.CopyTo(combined, 0);
+            // The text of an expansion isn't printed, and neither is the white space before it. White space of the
+            // source that waited for this token has to stay.
+            if (_sourceManager.IsMacroLoc(tok.Location))
+                for (int i = 0; i < _pendingTrivia.Count; i++)
+                    if (combined[i].Kind is not (TriviaKind.Directive or TriviaKind.SkippedTokens or TriviaKind.SkippedSyntax or TriviaKind.DisabledText))
+                        combined[i] = Trivia.FromText(TriviaKind.SkippedTokens, combined[i].RawText);
             Array.Copy(orig, 0, combined, _pendingTrivia.Count, orig.Length);
             _pendingTrivia.Clear();
             return tok.WithTrivia(combined);
@@ -213,9 +219,11 @@ public sealed class Preprocessor
     }
 
     // `"text`" outside the text of a macro is a string literal in which macros are expanded, as inside one.
+    // The literal stands for the source like the expansion of a macro does, so the tree keeps what was written.
     private Token StringOutsideMacro(Token start)
     {
         List<Token> body = [];
+        var written = new System.Text.StringBuilder(start.RawText);
         while (true)
         {
             bool sameLine = IsNextRawOnSameLine(allowDirectives: true);
@@ -224,10 +232,22 @@ public sealed class Preprocessor
             {
                 if (tok is not null) _scratchTokens.Push(tok);
                 _diagnostics.Add(DiagCode.ExpectedClosingQuote, start.Location);
-                return Lexer.Stringify(_options.LexerOptions, start, ExpandActualArg(body), null);
+                return Literal(null);
             }
-            if (tok.Kind == start.Kind) return Lexer.Stringify(_options.LexerOptions, start, ExpandActualArg(body), tok);
+            written.Append(tok.ToFullString());
+            if (tok.Kind == start.Kind) return Literal(tok);
             body.Add(tok);
+        }
+
+        Token Literal(Token? end)
+        {
+            var literal = Lexer.Stringify(_options.LexerOptions, start, ExpandActualArg(body), end);
+            if (_sourceManager.IsMacroLoc(start.Location)) return literal;
+            _pendingTrivia.AddRange(start.TriviaList);
+            _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, written.ToString()));
+            var range = new SourceRange(start.Location, start.Location.Add(written.Length));
+            var expansion = _sourceManager.CreateExpansionSource(start.Location, range, "", false);
+            return literal.WithTrivia([]).WithLocation(new SourceLocation(expansion, 0));
         }
     }
 
@@ -393,10 +413,22 @@ public sealed class Preprocessor
             _pendingTrivia.Add(Trivia.FromDirective(node));
     }
 
+    // A directive in the text of a macro isn't in the source, and one in an argument is written with the use that has the
+    // argument. The expansion stack alone doesn't tell, because a macro that was used before the directive may leave its
+    // spent expansion there.
     private void PushDirectiveTrivia(SyntaxNode node)
     {
-        if (_expansionStack.Count == 0)
+        if (_expansionStack.Count == 0 || _actualArgFloors.Count == 0 && node.FirstToken() is { } first && !_sourceManager.IsMacroLoc(first.Location))
             _pendingTrivia.Add(Trivia.FromDirective(node));
+    }
+
+    // A macro that stands for a part of another directive belongs to that part, not in front of the directive.
+    private Token TakeTrivia(int start, Token part)
+    {
+        if (_pendingTrivia.Count == start) return part;
+        Trivia[] taken = [.. _pendingTrivia.Skip(start), .. part.TriviaList];
+        _pendingTrivia.RemoveRange(start, _pendingTrivia.Count - start);
+        return part.WithTrivia(taken);
     }
 
     private void HandleDirective(Token directive)
@@ -892,6 +924,7 @@ public sealed class Preprocessor
 
         if (fileTok.Kind == TokenKind.Directive && fileTok.DirectiveKind == SyntaxKind.MacroUsage)
         {
+            int start = _pendingTrivia.Count;
             HandleMacroUsage(fileTok);
             fileTok = NextFromExpansion() ?? Token.Missing(TokenKind.IncludeFileName, dirLoc);
             if (fileTok.Kind == TokenKind.LessThan)
@@ -904,6 +937,7 @@ public sealed class Preprocessor
                 }
                 fileTok = new Token(TokenKind.IncludeFileName, sb.ToString(), fileTok.Location, fileTok.TriviaList);
             }
+            fileTok = TakeTrivia(start, fileTok);
         }
 
         bool isSystem = fileTok.RawText.StartsWith('<');
@@ -958,6 +992,7 @@ public sealed class Preprocessor
 
     private Token ParseTimeScaleToken(SourceLocation fallback)
     {
+        int start = _pendingTrivia.Count;
         var tok = NextRawOnSameLine();
         // IEEE 1800-2023 22.5.1: a text macro may stand for any part of another directive.
         while (tok is { Kind: TokenKind.Directive, DirectiveKind: SyntaxKind.MacroUsage })
@@ -965,7 +1000,7 @@ public sealed class Preprocessor
             HandleMacroUsage(tok);
             tok = NextFromExpansion() ?? NextRawOnSameLine();
         }
-        if (tok is null) return Token.Missing(TokenKind.TimeLiteral, fallback);
+        tok = TakeTrivia(start, tok ?? Token.Missing(TokenKind.TimeLiteral, fallback));
         if (tok.Kind == TokenKind.TimeLiteral) return tok;
         if (tok.Kind == TokenKind.IntegerLiteral && NextRawOnSameLine() is Token next)
         {
