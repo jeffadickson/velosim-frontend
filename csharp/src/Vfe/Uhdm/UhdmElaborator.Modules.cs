@@ -3075,11 +3075,15 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Each instance of a module meets the same error again.
+        private readonly HashSet<string> generateErrors = new(StringComparer.Ordinal);
+
         // Leaving the generated part out without a word would change the design.
         private void GenerateError(SyntaxNode at, string why, UhdmNode parentNode, SourceManager sm)
         {
             var place = at.FirstToken() is { } token ? sm.GetLineNumber(token.Location) : 0;
-            AddError($"VFE_GENERATE {parentNode.File}:{place} {why}");
+            string message = $"VFE_GENERATE {parentNode.File}:{place} {why}";
+            if (generateErrors.Add(message)) AddError(message);
         }
 
         // The condition of a generate construct: a vector of any width, or a real. An unknown value is false (12.4).

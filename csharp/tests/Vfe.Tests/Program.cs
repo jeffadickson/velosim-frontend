@@ -18202,6 +18202,7 @@ RunTest("generate_constructs_drop_nothing_silently", () =>
     Refuses("int n; for (genvar i = n; i < 4; i++) wire a;", "first value");
     Refuses("int n; for (genvar i = 0; i < 4; i = i + n) wire a;", "next value");
     Refuses("int n; case (n) 0: wire a; endcase", "aren't constants");
+    AssertEq(Run("int n; for (genvar i = 0; i < 9; i++) if (n) wire a;").Errors.Split('|').Length, 1);
 });
 
 RunTest("constants_wider_than_65536_bits", () =>
