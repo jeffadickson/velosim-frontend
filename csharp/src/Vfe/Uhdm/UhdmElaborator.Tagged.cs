@@ -154,7 +154,7 @@ public sealed partial class UhdmElaborator
                 case IdentifierSelectNameSyntax select:
                     return scope.LookupDeclType(select.Identifier.ValueText) is { } element ? new MemberType(element, null) : null;
                 case ElementSelectExpressionSyntax select:
-                    return TypeOfOperand(select.Left, scope, depth + 1) is { } whole ? new MemberType(whole.Type, null) : null;
+                    return (TypeOfOperand(select.Left, scope, depth + 1)?.Type ?? HierarchicalType(select.Left, scope, arrays: true)) is { } whole ? new MemberType(whole, null) : null;
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Left: KeywordNameSyntax } self:
                     return TypeOfOperand(self.Right, scope, depth + 1);
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot } name:
@@ -162,7 +162,8 @@ public sealed partial class UhdmElaborator
                     {
                         IdentifierNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth) ??
                             (HierarchicalType(name, scope) is { } remote ? new MemberType(remote, null) : null),
-                        IdentifierSelectNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth) is { } array ? new MemberType(array.Type, null) : null,
+                        IdentifierSelectNameSyntax member => (TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth)?.Type ??
+                            HierarchicalType(WithoutSelects(name), scope, arrays: true)) is { } array ? new MemberType(array, null) : null,
                         _ => null,
                     };
                 case MemberAccessExpressionSyntax access:
@@ -172,6 +173,10 @@ public sealed partial class UhdmElaborator
                     return null;
             }
         }
+
+        // bus.a for bus.a[1][2].
+        private static ScopedNameSyntax WithoutSelects(ScopedNameSyntax name) => name.Right is IdentifierSelectNameSyntax member
+            ? new ScopedNameSyntax(name.Left, name.Separator, new IdentifierNameSyntax(member.Identifier)) : name;
 
         private MemberType? TypeOfMember(ExpressionSyntax owner, string name, ScopeContext scope, int depth) =>
             TypeOfOperand(owner, scope, depth + 1) is { } type && UnwrapToStructTypespec(type.Type.Typespec) is { } record &&

@@ -44,7 +44,7 @@ public sealed partial class UhdmElaborator
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
             if (PackedElementRecord(target, scope) is { } packedElement) return packedElement;
             if (name is null) return ResolveMemberTypespec(target, scope) ?? ClassFieldRecord(target, scope) ?? MemberTarget(target, scope, 0) ??
-                RecordOf(HierarchicalType(target, scope)?.Typespec);
+                RecordOf(HierarchicalType(target, scope)?.Typespec) ?? HierarchicalElement(target, scope);
             if (scope.LookupDeclType(name) is not { } type) return null;
             var variable = scope.LookupDecl(name);
             bool array = variable?.ObjectType == UhdmObjectType.ArrayVar;
@@ -54,6 +54,21 @@ public sealed partial class UhdmElaborator
             bool element = target is IdentifierSelectNameSyntax select && scope.LookupArrayDims(name) is { } shape &&
                 select.Selectors.Count == shape.Dims.Length && select.Selectors.Items.All(s => s.Selector is BitSelectSyntax);
             return array == element && (element || type.AliasKind is null) ? UnwrapRefTypespec(type.Typespec) : null;
+        }
+
+        // The structure that one element of an unpacked array in another scope holds, as in bus.requests[1].
+        private UhdmNode? HierarchicalElement(ExpressionSyntax target, ScopeContext scope)
+        {
+            int selects = 0;
+            for (; target is ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } element; target = StripParens(element.Left)) selects++;
+            if (target is ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } path)
+            {
+                if (!member.Selectors.Items.All(s => s.Selector is BitSelectSyntax)) return null;
+                selects += member.Selectors.Count;
+                target = WithoutSelects(path);
+            }
+            return selects > 0 && HierarchicalOwner(target, scope) is var (home, name) && home.LookupArrayDims(name)?.Dims.Length == selects &&
+                home.LookupDeclType(name) is { } type && PackedRecordAxes(type) == 0 ? RecordOf(type.Typespec) : null;
         }
 
         // The type of a path through structure members, some of which may be fixed arrays.
@@ -135,10 +150,11 @@ public sealed partial class UhdmElaborator
                 selects++;
                 target = element.Left;
             }
-            if (selects == 0 || TypeOfOperand(target, scope) is not { } operand || operand.Type.ElemStructTs is not { } record) return null;
+            if (selects == 0 || (TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } operand ||
+                operand.ElemStructTs is not { } record) return null;
             int unpacked = target is IdentifierSelectNameSyntax variable ? scope.LookupArrayDims(variable.Identifier.ValueText)?.Dims.Length ?? 0
                 : UnpackedAxes(target, scope);
-            return unpacked >= 0 && selects > unpacked && PackedRecordAxes(operand.Type) == selects - unpacked ? record : null;
+            return unpacked >= 0 && selects > unpacked && PackedRecordAxes(operand) == selects - unpacked ? record : null;
         }
 
         private int UnpackedAxes(ExpressionSyntax target, ScopeContext scope)
@@ -150,7 +166,10 @@ public sealed partial class UhdmElaborator
                 MemberAccessExpressionSyntax access => (access.Left, access.Name.ValueText),
                 _ => (null, ""),
             };
-            return owner is not null && TypeOfMember(owner, name, scope, 0) is { } type ? type.Declarator?.Dimensions.Count ?? 0 : -1;
+            if (owner is null) return -1;
+            if (TypeOfMember(owner, name, scope, 0) is { } type) return type.Declarator?.Dimensions.Count ?? 0;
+            return HierarchicalOwner(target is ScopedNameSyntax path ? WithoutSelects(path) : target, scope) is var (home, signal)
+                ? home.LookupArrayDims(signal)?.Dims.Length ?? (home.LookupDecl(signal)?.ObjectType == UhdmObjectType.ArrayVar ? -1 : 0) : -1;
         }
 
         // How many packed dimensions enclose the struct. The recorded dimensions end with

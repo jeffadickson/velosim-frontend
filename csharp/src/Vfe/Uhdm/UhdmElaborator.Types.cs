@@ -802,7 +802,7 @@ public sealed partial class UhdmElaborator
                 allDims.AddRange(btd.PackedDims);
             else if (btd.HasExplicitRange)
                 allDims.Add((btd.Left, btd.Right));
-            else if (baseW > 1)
+            else if (baseW > 1 || (btd.IsSigned && UnwrapToStructTypespec(btd.Typespec) is null)) // One signed bit needs a level to carry its sign
                 allDims.Add((baseW - 1, 0));
             long tw = 1;
             foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
@@ -834,6 +834,7 @@ public sealed partial class UhdmElaborator
             }
             wrapped.PackedLevelSigned = pls;
             packedSignsByTs[pts] = pls;
+            if (Array.IndexOf(pls, true) >= 0) signedElements[wrapped.PackedDims] = pls;
             if (wrapped.ElemStructTs is not null)
             {
                 elemStructTsByTs[pts] = wrapped.ElemStructTs;
@@ -2041,7 +2042,7 @@ public sealed partial class UhdmElaborator
             pnode.SetString("VpiFullName", pkgName);
             designNode?.AddListRef("AllPackages", pnode);
 
-            var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName,
+            var pscope = new ScopeContext { ScopeNode = pnode, Parent = ModuleTypeParent(def), HierPath = pkgName,
                 AutomaticUnit = def.Syntax.Header.Lifetime.Kind == TokenKind.AutomaticKeyword };
             ExtractLocalTimeUnits(def.Syntax.Members.Items, out var pkgLocalTu, out var pkgLocalTp);
             var (pkgTu, pkgTp) = ResolveEffectiveTimeScale(pkgLocalTu, pkgLocalTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
@@ -2560,7 +2561,7 @@ public sealed partial class UhdmElaborator
             SourceManager? sm = null,
             UhdmNode? owner = null)
         {
-            var ifaceScope = new ScopeContext { Parent = rootScope };
+            var ifaceScope = new ScopeContext { Parent = ModuleTypeParent(ifaceDef) };
             int paramPos = 0;
             void ProcessNode(SyntaxNode pnode, bool inHeader)
             {

@@ -69,8 +69,8 @@ public sealed partial class UhdmElaborator
             return selected < axes.Length && axes.Length <= 32 ? new PackedShape(axes[selected..], record) : null;
         }
 
-        // The shape of the variable, element or member that an assignment writes.
-        private PackedShape? ShapeOfTarget(ExpressionSyntax target, ScopeContext scope)
+        // The shape of the variable, element or member that an assignment writes, or of the array that holds it.
+        private PackedShape? ShapeOfTarget(ExpressionSyntax target, ScopeContext scope, bool holder = false)
         {
             List<ElementSelectSyntax> selects = [];
             target = StripParens(target);
@@ -85,7 +85,12 @@ public sealed partial class UhdmElaborator
                 ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } => member.Selectors.Items,
                 _ => []
             });
-            if (TypeOfOperand(target, scope) is not { } operand) return null;
+            if (holder)
+            {
+                if (selects is not [.., { Selector: BitSelectSyntax }]) return null;
+                selects.RemoveAt(selects.Count - 1);
+            }
+            if ((TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } type) return null;
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
             int unpacked;
             if (name is null) unpacked = UnpackedAxes(target, scope);
@@ -97,7 +102,7 @@ public sealed partial class UhdmElaborator
             int elements = selects.Count - (part is null ? 0 : 1);
             for (int i = 0; i < elements; i++)
                 if (selects[i].Selector is not BitSelectSyntax) return null;
-            var whole = ShapeOf(operand.Type, elements - unpacked);
+            var whole = ShapeOf(type, elements - unpacked);
             if (part is null || whole is null) return whole;
             if (EvalConst(part.Right, scope) is not { } right) return null;
             (long, long) range;
@@ -203,6 +208,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode NetValue(ExpressionSyntax value, UhdmNode target, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
             NeedsShape(value) && target.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet)
-                ? LowerTyped(value, target.GetFieldRef("Typespec"), scope, parent, sm) : LowerExpr(value, scope, parent, sm);
+                ? LowerTyped(value, target.GetFieldRef("Typespec"), scope, parent, sm)
+                : FixedArrayPattern(target, value, scope, parent, sm) ?? LowerExpr(value, scope, parent, sm);
     }
 }
