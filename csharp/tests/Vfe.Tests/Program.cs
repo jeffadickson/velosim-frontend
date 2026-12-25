@@ -17561,6 +17561,78 @@ RunTest("verilator_public_comments_and_systemc_blocks_are_collected", () =>
     AssertEq(string.Join("|", found.Blocks.Select(b => $"{b.Section}={b.Text.Trim()}")), "header=extern \"C\" int check(); // `RW stays text");
 });
 
+RunTest("command_line_macros_win_over_the_source", () =>
+{
+    var options = new ParseOptions { Preprocessor = new PreprocessorOptions { Predefines = ["SIZE=20", "SIZE=50", "KEEP=3", "F(x)=x*2"] } };
+    var tree = SyntaxTree.FromText("""
+        `define SIZE 10
+        `define KEEP 3
+        `define F(x) x+1
+        `define OTHER 1
+        `undefineall
+        module t; localparam A = `SIZE, B = `F(4), C = `KEEP;
+        `ifdef OTHER
+          wrong
+        `endif
+        `undef SIZE
+        `define SIZE 7
+          localparam D = `SIZE;
+        endmodule
+        """, "macros.sv", options);
+    AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+    // The same text again is no conflict.
+    AssertEq(tree.Diagnostics.Items.Count(d => d.Code == DiagCode.OverriddenMacro), 2);
+    var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", DeclareAllParameters = true });
+    AssertTrue(elaborated.Ok, "elaborates");
+    AssertEq(string.Join(" ", elaborated.Database.GetFactory(UhdmObjectType.Parameter).Select(p => p.Name + p.GetFieldString("VpiValue"))),
+        "AINT:50 BINT:8 CINT:3 DINT:7");
+});
+
+RunTest("macros_expand_in_strings_and_keep_their_spaces", () =>
+{
+    static string Strings(string text, LexerOptions? lexer = null)
+    {
+        var tree = SyntaxTree.FromText(text, "text.sv", new ParseOptions { Preprocessor = new PreprocessorOptions { LexerOptions = lexer ?? new LexerOptions() } });
+        AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return string.Join("|", elaborated.Database.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue"))
+            .Where(v => v.StartsWith("STRING:")).Select(v => v["STRING:".Length..]));
+    }
+    AssertEq(Strings("""
+        `define LS left
+        `define A `"x `LS y`"
+        `define B(p) `"x `LS p`"
+        `define C(p) `"p`"
+        `define LINES first\
+        second
+        `define SELF `"`SELF`"
+        module t; initial begin
+          $display(`A); $display(`B(q)); $display(`C(m `LS  n)); $display(`C(`LS `LS)); $display(`C(`LINES)); $display(`SELF);
+          $display(`"alone `LS  `\`"q`\`"`");
+        end endmodule
+        """), "x left y|x left q|m left  n|left left|first second|`SELF|alone left  \"q\"");
+    const string triple = "module t; initial $display(\"\"\"a \"b\"\nc\"\"\"); endmodule";
+    AssertEq(Strings(triple, new LexerOptions { AllowTripleQuotes = true }), "a \"b\"\nc");
+    AssertTrue(SyntaxTree.FromText(triple).Diagnostics.HasErrors, "IEEE 1800-2017 has no such strings");
+    AssertTrue(SyntaxTree.FromText("module t; initial $display(`\"open); endmodule").Diagnostics.HasErrors, "a string must end");
+});
+
+RunTest("directives_of_other_tools_are_skipped", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `suppress_faults
+        `uselib dir=/a/b libext=.v
+        `accelerate
+        `define inline 8
+        module t; localparam A = `inline; `remove_gatenames
+        endmodule
+        `verilog
+        """, "xl.sv");
+    AssertTrue(tree.Diagnostics.Count == 0, tree.FormatDiagnostics());
+    AssertTrue(SyntaxTree.FromText("`supress_faults\nmodule t; endmodule").Diagnostics.HasErrors, "an unknown name is still an error");
+});
+
 RunTest("macros_expand_inside_a_timescale_directive", () =>
 {
     var tree = SyntaxTree.FromText("""

@@ -80,6 +80,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     bool preprocessOnly = false;
     bool roundtrip = false;
     var langVer = LanguageVersion.V1800_2017;
+    bool languageChosen = false;
     KeywordVersion? explicitKeywords = null;
 
     for (int i = 0; i < args.Length; i++)
@@ -209,6 +210,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     if (LexerFacts.ParseLanguageVersion(args[i]) is not LanguageVersion v)
                         return new VfeError.InvalidOption("--std", args[i], $"unsupported --std '{args[i]}'");
                     langVer = v;
+                    languageChosen = true;
                     explicitKeywords = null;
                 }
                 break;
@@ -219,6 +221,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 if (LexerFacts.ParseLanguageSpec(args[i]) is not { } spec)
                     return new VfeError.InvalidOption(args[i - 1], args[i], $"unsupported language '{args[i]}'");
                 langVer = spec.Lang;
+                languageChosen = true;
                 explicitKeywords = spec.Keywords;
                 break;
             }
@@ -231,6 +234,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 if (LexerFacts.ParseLanguageSpec(val) is not { } spec)
                     return new VfeError.InvalidOption(optName, val, $"unsupported language '{val}'");
                 langVer = spec.Lang;
+                languageChosen = true;
                 explicitKeywords = spec.Keywords;
                 break;
             }
@@ -360,7 +364,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         {
             LanguageVersion = langVer,
             InitialKeywordVersion = explicitKeywords,
-            LexerOptions = new LexerOptions { LanguageVersion = langVer, ShortrealAsReal = shortrealAsReal },
+            LexerOptions = new LexerOptions { LanguageVersion = langVer, AllowTripleQuotes = !languageChosen, ShortrealAsReal = shortrealAsReal },
             Predefines = predefines,
             Undefines = undefines,
             Metacomments = metacommentsOut is null ? null : new VerilatorMetacomments(),

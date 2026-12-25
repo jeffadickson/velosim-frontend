@@ -12,6 +12,11 @@ public sealed class LexerOptions
 {
     public int MaxErrors { get; init; } = 16;
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
+    /// <summary>
+    /// Take the """ strings of IEEE 1800-2023 in earlier versions as well. No earlier text has that meaning:
+    /// two strings never follow each other there.
+    /// </summary>
+    public bool AllowTripleQuotes { get; init; }
     public bool EnableLegacyProtect { get; init; } = false;
     public bool AllowMacroTrailingSpace { get; init; } = false;
     /// <summary>Read <c>shortreal</c> as <c>real</c>, as Verilator does. IEEE 1800-2023 6.12 gives it 32 bits, which is the default.</summary>
@@ -363,6 +368,8 @@ public sealed class Lexer
             {
                 if (tr[i].Kind == TriviaKind.Whitespace || (triple && tr[i].Kind == TriviaKind.EndOfLine))
                     sb.Append(tr[i].RawText);
+                else if (tr[i].Kind == TriviaKind.EndOfLine)
+                    sb.Append(' '); // A line that a macro continues with a backslash. The string has to stay on one line.
             }
         }
 
@@ -802,7 +809,7 @@ public sealed class Lexer
         bool triple = false;
         if (Peek(0) == '"' && Peek(1) == '"')
         {
-            if (Options.LanguageVersion < LanguageVersion.V1800_2023)
+            if (Options.LanguageVersion < LanguageVersion.V1800_2023 && !Options.AllowTripleQuotes)
             {
                 string ver = Options.LanguageVersion == LanguageVersion.V1364_2005 ? "1364-2005" : "1800-2017";
                 _diagnostics.Add(DiagCode.WrongLanguageVersion, new SourceLocation(_bufferId, _markPos)).AddArg(ver);

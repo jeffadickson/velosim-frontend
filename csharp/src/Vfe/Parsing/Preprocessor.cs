@@ -50,6 +50,9 @@ public sealed class Preprocessor
     private readonly DiagnosticCollection _diagnostics;
     private readonly PreprocessorOptions _options;
     private readonly Dictionary<string, MacroDefinition> _macros = [with(StringComparer.Ordinal)];
+    // Macros of the command line. A `define in the source doesn't change them, as in Verilator and other simulators.
+    private readonly HashSet<string> _commandLineMacros = [with(StringComparer.Ordinal)];
+    private bool _readingCommandLine;
     private readonly HashSet<string> _activeMacros = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, IReadOnlyList<Token>> _macroArgs = [with(StringComparer.Ordinal)];
     private readonly VerilatorMetacomments.Scanner? _metacomments;
@@ -121,7 +124,9 @@ public sealed class Preprocessor
             string name = (eq >= 0 ? def[..eq] : def).Trim();
             string val = eq >= 0 ? def[(eq + 1)..] : "1";
             if (name.Length == 0) continue;
+            _readingCommandLine = true;
             DefineOne(name, val);
+            _readingCommandLine = false;
         }
         foreach (string undef in _options.Undefines)
             _macros.Remove(undef.Trim());
@@ -198,9 +203,31 @@ public sealed class Preprocessor
                     _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, raw.RawText));
                     break;
 
+                case TokenKind.MacroQuote or TokenKind.MacroTripleQuote:
+                    return StringOutsideMacro(raw);
+
                 default:
                     return raw;
             }
+        }
+    }
+
+    // `"text`" outside the text of a macro is a string literal in which macros are expanded, as inside one.
+    private Token StringOutsideMacro(Token start)
+    {
+        List<Token> body = [];
+        while (true)
+        {
+            bool sameLine = IsNextRawOnSameLine(allowDirectives: true);
+            var tok = sameLine || start.Kind == TokenKind.MacroTripleQuote ? NextRawToken() : null;
+            if (tok is null || tok.Kind == TokenKind.EndOfFile)
+            {
+                if (tok is not null) _scratchTokens.Push(tok);
+                _diagnostics.Add(DiagCode.ExpectedClosingQuote, start.Location);
+                return Lexer.Stringify(_options.LexerOptions, start, ExpandActualArg(body), null);
+            }
+            if (tok.Kind == start.Kind) return Lexer.Stringify(_options.LexerOptions, start, ExpandActualArg(body), tok);
+            body.Add(tok);
         }
     }
 
@@ -380,7 +407,7 @@ public sealed class Preprocessor
             case SyntaxKind.DefineDirective: HandleDefine(directive); break;
             case SyntaxKind.UndefDirective: HandleUndef(directive); break;
             case SyntaxKind.UndefineAllDirective:
-                foreach (string k in _macros.Where(static kv => !kv.Value.IsIntrinsic).Select(static kv => kv.Key).ToList())
+                foreach (string k in _macros.Where(kv => !kv.Value.IsIntrinsic && !_commandLineMacros.Contains(kv.Key)).Select(static kv => kv.Key).ToList())
                     _macros.Remove(k);
                 PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.UndefineAllDirective, directive));
                 break;
@@ -581,10 +608,17 @@ public sealed class Preprocessor
             trailing = lexer.PeekCommentsOnLine();
             _metacomments.SkipComments(trailing.Count);
         }
-        _macros[macroName] = new MacroDefinition(macroName, formalDefs, bodyForDef, nameTok.Location,
-            TrailingComments: trailing is { Count: > 0 } ? trailing : null);
+        if (_readingCommandLine) _commandLineMacros.Add(macroName);
+        if (_readingCommandLine || !_commandLineMacros.Contains(macroName))
+            _macros[macroName] = new MacroDefinition(macroName, formalDefs, bodyForDef, nameTok.Location,
+                TrailingComments: trailing is { Count: > 0 } ? trailing : null);
+        else if (!SameText(_macros[macroName].Body, bodyForDef))
+            _diagnostics.Add(DiagCode.OverriddenMacro, nameTok.Location).AddArg(macroName);
         PushDirectiveTrivia(new DefineDirectiveSyntax(directive, nameTok, formalSyntax, new TokenList(body)));
     }
+
+    private static bool SameText(IReadOnlyList<Token> a, IReadOnlyList<Token> b) =>
+        a.Select(static t => t.RawText).SequenceEqual(b.Select(static t => t.RawText));
 
     private void HandleUndef(Token directive)
     {
@@ -597,6 +631,7 @@ public sealed class Preprocessor
         else
         {
             _macros.Remove(name.ValueText);
+            _commandLineMacros.Remove(name.ValueText);
         }
         PushDirectiveTrivia(new UndefDirectiveSyntax(directive, name));
     }
@@ -1044,6 +1079,16 @@ public sealed class Preprocessor
 
     // --- Macro Expansion ---
 
+    // Directives of Verilog-XL and tools like it. They concern netlists, fault simulation or speed, never a result,
+    // and Verilator skips them too.
+    private static readonly HashSet<string> s_otherToolDirectives = new(StringComparer.Ordinal)
+    {
+        "accelerate", "noaccelerate", "autoexpand_vectornets", "expand_vectornets", "noexpand_vectornets",
+        "suppress_faults", "nosuppress_faults", "enable_portfaults", "disable_portfaults",
+        "remove_gatenames", "noremove_gatenames", "remove_netnames", "noremove_netnames",
+        "portcoerce", "inline", "protect", "endprotect", "uselib", "verilog",
+    };
+
     private SourceLocation _outerUsage = SourceLocation.NoLocation;
 
     private void HandleMacroUsage(Token directive)
@@ -1055,6 +1100,16 @@ public sealed class Preprocessor
         if (!_macros.TryGetValue(name, out var def))
         {
             if (HandleSystemCBlock(name)) return;
+            if (s_otherToolDirectives.Contains(name))
+            {
+                // `uselib names libraries on the rest of its line.
+                var text = new System.Text.StringBuilder(directive.RawText);
+                if (name == "uselib")
+                    while (NextRawOnSameLine() is { Kind: not TokenKind.EndOfFile } operand) text.Append(operand.ToFullString());
+                _pendingTrivia.AddRange(directive.TriviaList);
+                _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, text.ToString()));
+                return;
+            }
             _diagnostics.Add(DiagCode.UnknownDirective, loc).AddArg(name);
             PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
             return;
@@ -1260,6 +1315,21 @@ public sealed class Preprocessor
         return NextFromExpansion() ?? NextRawToken();
     }
 
+    // The text of a macro starts without a space, so one that stands before its use goes to the first token of the text.
+    // It counts between `" and `".
+    private static Trivia[] SpaceBefore(Token usage) =>
+        Array.FindAll(usage.TriviaList, static t => t.Kind is TriviaKind.Whitespace or TriviaKind.EndOfLine);
+
+    private static void AddExpanded(List<Token> result, Token token, ref Trivia[] space)
+    {
+        if (space.Length > 0)
+        {
+            if (result.Count == 0 || result[^1].Kind != TokenKind.MacroPaste) token = token.WithTrivia([.. space, .. token.TriviaList]);
+            space = [];
+        }
+        result.Add(token);
+    }
+
     private List<Token> ExpandActualArg(IReadOnlyList<Token> argToks)
     {
         int savedDepth = _expansionStack.Count;
@@ -1268,6 +1338,7 @@ public sealed class Preprocessor
         try
         {
         List<Token> result = [];
+        Trivia[] space = [];
         while (_expansionStack.Count > savedDepth)
         {
             var frame = _expansionStack.Peek();
@@ -1285,11 +1356,12 @@ public sealed class Preprocessor
                 string mname = rawName.StartsWith('\\') ? rawName[1..] : rawName;
                 if (IsMacroDefined(mname))
                 {
+                    space = [.. space, .. SpaceBefore(tok)];
                     HandleMacroUsage(tok);
                     continue;
                 }
             }
-            result.Add(tok);
+            AddExpanded(result, tok, ref space);
         }
         return result;
         }
@@ -1309,6 +1381,7 @@ public sealed class Preprocessor
         {
             List<Token> result = [with(capacity: inputToks.Count)];
             TokenKind? quoteCloseKind = null;
+            Trivia[] space = [];
             bool inDefineLine = false;
             bool skipDirectiveTarget = false;
             while (_expansionStack.Count > savedDepth)
@@ -1339,19 +1412,24 @@ public sealed class Preprocessor
                     if (quoteCloseKind is TokenKind qk)
                     {
                         if (tok.Kind == qk) quoteCloseKind = null;
-                        result.Add(tok);
-                        continue;
+                        // Macros are expanded between `" and `" too (22.5.1). One that is being expanded stays as text.
+                        if (tok.Kind != TokenKind.Directive || tok.DirectiveKind != SyntaxKind.MacroUsage ||
+                            _activeMacros.Contains(tok.RawText.TrimStart('`').TrimStart('\\')))
+                        {
+                            AddExpanded(result, tok, ref space);
+                            continue;
+                        }
                     }
-                    if (tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+                    else if (tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
                     {
                         quoteCloseKind = tok.Kind;
-                        result.Add(tok);
+                        AddExpanded(result, tok, ref space);
                         continue;
                     }
                     if (skipDirectiveTarget)
                     {
                         skipDirectiveTarget = false;
-                        result.Add(tok);
+                        AddExpanded(result, tok, ref space);
                         continue;
                     }
                     if (tok.Kind == TokenKind.Directive && tok.DirectiveKind != SyntaxKind.MacroUsage)
@@ -1361,7 +1439,7 @@ public sealed class Preprocessor
                         else if (tok.DirectiveKind is SyntaxKind.UndefDirective or SyntaxKind.IfDefDirective
                             or SyntaxKind.IfNDefDirective or SyntaxKind.ElsIfDirective)
                             skipDirectiveTarget = true;
-                        result.Add(tok);
+                        AddExpanded(result, tok, ref space);
                         continue;
                     }
                 }
@@ -1375,11 +1453,13 @@ public sealed class Preprocessor
                         int depthBefore = _expansionStack.Count;
                         HandleMacroUsage(tok);
                         if (!alreadyActive && _expansionStack.Count == depthBefore)
-                            result.Add(new Token(TokenKind.EmptyMacroArgument, string.Empty, tok.Location, tok.TriviaList));
+                            AddExpanded(result, new Token(TokenKind.EmptyMacroArgument, string.Empty, tok.Location, tok.TriviaList), ref space);
+                        else
+                            space = [.. space, .. SpaceBefore(tok)];
                         continue;
                     }
                 }
-                result.Add(tok);
+                AddExpanded(result, tok, ref space);
             }
             return result;
         }
@@ -1487,27 +1567,22 @@ public sealed class Preprocessor
         argMap.Clear();
 
         // Pass 1.5: expand defined macro calls in the body before token pasting (undefined `NAME stays intact)
-        bool hasMacroUsageOutsideQuotes = false;
-        TokenKind? scanQuote = null;
+        bool hasMacroUsage = false;
         for (int s = 0; s < substituted.Count; s++)
         {
             var st = substituted[s];
-            if (scanQuote is null && st.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
-                scanQuote = st.Kind;
-            else if (scanQuote is TokenKind sq && st.Kind == sq)
-                scanQuote = null;
-            else if (scanQuote is null && st.Kind == TokenKind.Directive && st.DirectiveKind == SyntaxKind.MacroUsage)
+            if (st.Kind == TokenKind.Directive && st.DirectiveKind == SyntaxKind.MacroUsage)
             {
                 string rawName = st.RawText.TrimStart('`');
                 string mname = rawName.StartsWith('\\') ? rawName[1..] : rawName;
                 if (IsMacroDefined(mname))
                 {
-                    hasMacroUsageOutsideQuotes = true;
+                    hasMacroUsage = true;
                     break;
                 }
             }
         }
-        List<Token> expandedBody = hasMacroUsageOutsideQuotes ? ExpandMacroTokensPass(substituted) : substituted;
+        List<Token> expandedBody = hasMacroUsage ? ExpandMacroTokensPass(substituted) : substituted;
 
         // Most bodies have nothing to paste or stringify, so those passes would only copy the list.
         bool hasPaste = false;
