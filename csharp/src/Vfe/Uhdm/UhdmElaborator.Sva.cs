@@ -236,6 +236,15 @@ public sealed partial class UhdmElaborator
             if (cas.PropertySpec is not null)
             {
                 var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
+                // Without a clock of its own, a property has that of the sequence it starts with, and that clock also
+                // holds for what follows (IEEE 1800-2023 16.13.3).
+                if (pspec.One(UhdmVpi.VpiClockingEvent) is null &&
+                    pspec.GetFieldRef("VpiPropertyExpr") is { ObjectType: UhdmObjectType.Operation } body && LeadingClock(body) is { } first)
+                {
+                    pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm, first);
+                    first.Parent = pspec;
+                    pspec.SetRef("VpiClockingEvent", first);
+                }
                 if (!UhdmHasDisable(pspec) && scope.LookupDefaultDisable() is var (de, deScope))
                     pspec.SetRef("VpiDisableCondition", LowerExpr(de, deScope, pspec, sm));
                 if (!UhdmHasClocking(pspec) && (currentProcClock ?? scope.LookupDefaultClockingEvent()) is { } ev)
@@ -279,7 +288,75 @@ public sealed partial class UhdmElaborator
             return ec;
         }
 
-        private UhdmNode LowerPropertySpec(PropertySpecSyntax ps, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        // The clock that holds for the part of a property being lowered.
+        private UhdmNode? flowingClock;
+
+        // The clock of the first term of a property, when one is written there.
+        private static UhdmNode? LeadingClock(UhdmNode? node)
+        {
+            while (node is { ObjectType: UhdmObjectType.Operation })
+                node = node.Many(UhdmVpi.VpiOperand).FirstOrDefault(part => part.ObjectType != UhdmObjectType.Range);
+            return node is { ObjectType: UhdmObjectType.ClockedProperty } ? node.One(UhdmVpi.VpiClockingEvent) : null;
+        }
+
+        private static bool SameClock(UhdmNode? a, UhdmNode? b)
+        {
+            if (a is null || b is null || a.ObjectType != b.ObjectType) return false;
+            switch (a.ObjectType)
+            {
+                case UhdmObjectType.EventControl:
+                    return SameClock(a.GetFieldRef("VpiCondition"), b.GetFieldRef("VpiCondition"));
+                case UhdmObjectType.RefObj:
+                    return a.GetFieldRef("Actual_group") is { } signal && ReferenceEquals(signal, b.GetFieldRef("Actual_group"));
+                case UhdmObjectType.Operation:
+                    var left = a.Many(UhdmVpi.VpiOperand).ToList();
+                    var right = b.Many(UhdmVpi.VpiOperand).ToList();
+                    return a.GetFieldInt("VpiOpType") == b.GetFieldInt("VpiOpType") && left.Count == right.Count &&
+                        left.Zip(right).All(pair => SameClock(pair.First, pair.Second));
+                default:
+                    return false;
+            }
+        }
+
+        // Declarations with a clock that are being written out where they are used. A property can name itself.
+        private readonly HashSet<UhdmNode> clockedInlines = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// Whether a sequence or property names a clock. The clock that holds where it is used decides what that means,
+        /// so it can't be shared between its uses.
+        /// </summary>
+        private static bool DependsOnClock(UhdmNode decl)
+        {
+            if (decl.ObjectType is not (UhdmObjectType.PropertyDecl or UhdmObjectType.SequenceDecl) || decl.Many(UhdmVpi.VpiVariables).Any()) return false;
+            return decl.ObjectType == UhdmObjectType.PropertyDecl
+                ? decl.GetFieldRef("Property_spec") is { } spec && spec.GetFieldRef("VpiDisableCondition") is null &&
+                  (spec.GetFieldRef("VpiClockingEvent") is not null || Clocked(spec.GetFieldRef("VpiPropertyExpr")))
+                : Clocked(decl.GetFieldRef("Sequence_expr_multiclock_group"));
+
+            static bool Clocked(UhdmNode? node) => node is not null && (node.ObjectType == UhdmObjectType.ClockedProperty ||
+                node.ObjectType == UhdmObjectType.Operation && node.Many(UhdmVpi.VpiOperand).Any(Clocked));
+        }
+
+        private UhdmNode LowerClocked(SyntaxNode clock, SyntaxNode? body, SyntaxNode locSyn, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var node = db.Create(UhdmObjectType.ClockedProperty);
+            node.Parent = parent;
+            SetLoc(node, locSyn, sm);
+            var own = LowerClockingEvent(clock, scope, node, sm);
+            // Naming the clock that holds already changes nothing.
+            if (body is not null && SameClock(own, flowingClock)) return LowerPropertyExpr(body, scope, parent, sm);
+            node.SetRef("VpiClockingEvent", own);
+            if (body is not null)
+            {
+                var around = flowingClock;
+                flowingClock = own;
+                node.SetRef("VpiPropertyExpr", LowerPropertyExpr(body, scope, node, sm));
+                flowingClock = around;
+            }
+            return node;
+        }
+
+        private UhdmNode LowerPropertySpec(PropertySpecSyntax ps, ScopeContext scope, UhdmNode parent, SourceManager sm, UhdmNode? clock = null)
         {
             var node = db.Create(UhdmObjectType.PropertySpec);
             node.Parent = parent;
@@ -291,9 +368,12 @@ public sealed partial class UhdmElaborator
             if (ps.Expr is not null)
             {
                 var around = propertyClock;
+                var flowed = flowingClock;
+                flowingClock = clock ?? node.One(UhdmVpi.VpiClockingEvent);
                 propertyClock = ps.Clocking ?? currentProcClock ?? scope.LookupDefaultClockingEvent();
                 node.SetRef("VpiPropertyExpr", LowerPropertyExpr(ps.Expr, scope, node, sm));
                 propertyClock = around;
+                flowingClock = flowed;
             }
             return node;
         }
@@ -367,15 +447,7 @@ public sealed partial class UhdmElaborator
             if (ps.Disable?.Expr is not null)
                 return LowerPropertySpec(ps, scope, parent, sm);
             if (ps.Clocking is not null)
-            {
-                var cp = db.Create(UhdmObjectType.ClockedProperty);
-                cp.Parent = parent;
-                SetLoc(cp, ps, sm);
-                cp.SetRef("VpiClockingEvent", LowerClockingEvent(ps.Clocking, scope, cp, sm));
-                if (ps.Expr is not null)
-                    cp.SetRef("VpiPropertyExpr", LowerPropertyExpr(ps.Expr, scope, cp, sm));
-                return cp;
-            }
+                return LowerClocked(ps.Clocking, ps.Expr, ps, scope, parent, sm);
             return ps.Expr is not null ? LowerPropertyExpr(ps.Expr, scope, parent, sm) : MakeSvaIntConst(1, 1, parent);
         }
 
@@ -534,27 +606,9 @@ public sealed partial class UhdmElaborator
                         : inner;
                 }
                 case ClockingPropertyExprSyntax cp:
-                {
-                    var node = db.Create(UhdmObjectType.ClockedProperty);
-                    node.Parent = parent;
-                    SetLoc(node, expr, sm);
-                    if (cp.Event is not null)
-                        node.SetRef("VpiClockingEvent", LowerClockingEvent(cp.Event, scope, node, sm));
-                    if (cp.Expr is not null)
-                        node.SetRef("VpiPropertyExpr", LowerPropertyExpr(cp.Expr, scope, node, sm));
-                    return node;
-                }
+                    return LowerClocked(cp.Event, cp.Expr, expr, scope, parent, sm);
                 case ClockingSequenceExprSyntax cs:
-                {
-                    var node = db.Create(UhdmObjectType.ClockedProperty);
-                    node.Parent = parent;
-                    SetLoc(node, expr, sm);
-                    if (cs.Event is not null)
-                        node.SetRef("VpiClockingEvent", LowerClockingEvent(cs.Event, scope, node, sm));
-                    if (cs.Expr is not null)
-                        node.SetRef("VpiPropertyExpr", LowerPropertyExpr(cs.Expr, scope, node, sm));
-                    return node;
-                }
+                    return LowerClocked(cs.Event, cs.Expr, expr, scope, parent, sm);
                 case BinaryPropertyExprSyntax bp:
                 {
                     int opType = bp.Op.Kind switch
@@ -831,7 +885,7 @@ public sealed partial class UhdmElaborator
                         RestoreLetArgFrames(tail);
                         return outN;
                     }
-                    if (scope.LookupDecl(nm) is { } decl)
+                    if (scope.LookupDecl(nm) is { } decl && !(letDepth < 16 && DependsOnClock(decl) && clockedInlines.Add(decl)))
                     {
                         if (decl.ObjectType == UhdmObjectType.PropertyDecl)
                         {
@@ -861,6 +915,7 @@ public sealed partial class UhdmElaborator
                                 ? LowerPropertyDeclWithLocals(pd, scope, parent, sm)
                                 : LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                             letDepth--;
+                            if (scope.LookupDecl(nm) is { } done) clockedInlines.Remove(done);
                             return outN;
                         }
                         if (LookupSeqDecl(null, nm, scope) is { } sd)
@@ -868,6 +923,7 @@ public sealed partial class UhdmElaborator
                             letDepth++;
                             var outN = LowerPropertyExpr(sd.SeqExpr, scope, parent, sm);
                             letDepth--;
+                            if (scope.LookupDecl(nm) is { } done) clockedInlines.Remove(done);
                             return outN;
                         }
                     }

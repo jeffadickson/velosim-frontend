@@ -106,12 +106,18 @@ public sealed partial class UhdmElaborator
         private static string? LocalName(IEnumerable<ArgumentSyntax> arguments, ScopeContext scope, ScopeContext outer)
         {
             string? local = null;
-            foreach (var argument in arguments)
-                SyntaxPrinter.VisitTokens(argument, token =>
-                {
-                    if (local is null && token.Kind == TokenKind.Identifier && scope.LookupDecl(token.ValueText) is { } known && !ReferenceEquals(known, outer.LookupDecl(token.ValueText)))
-                        local = token.ValueText;
-                });
+            foreach (var argument in arguments) local ??= LocalToken(argument, scope, outer);
+            return local;
+        }
+
+        private static string? LocalToken(SyntaxNode node, ScopeContext scope, ScopeContext outer)
+        {
+            string? local = null;
+            SyntaxPrinter.VisitTokens(node, token =>
+            {
+                if (local is null && token.Kind == TokenKind.Identifier && scope.LookupDecl(token.ValueText) is { } known && !ReferenceEquals(known, outer.LookupDecl(token.ValueText)))
+                    local = token.ValueText;
+            });
             return local;
         }
     }

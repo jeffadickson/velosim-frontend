@@ -1081,6 +1081,14 @@ public sealed partial class Parser
         if (!Base.EnterRecursion())
             return new SimpleSequenceExprSyntax(MissingExpression(), null);
 
+        // A clock at the start is that of the whole sequence, not only of its first term (IEEE 1800-2023 16.7).
+        if (minPrec == 0 && Base.PeekKind() == TokenKind.At)
+        {
+            var clocked = new ClockingSequenceExprSyntax(ParseEventControl(), ParseSequenceSubExpr(0));
+            Base.LeaveRecursion();
+            return clocked;
+        }
+
         int outerTree = Base.BeginTree();
         var left = ParseSequenceDelayed();
         while (true)

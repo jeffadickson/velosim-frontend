@@ -10918,14 +10918,15 @@ RunTest("delay_1step_and_intra_assignment_timing_controls", () =>
     AssertTrue(asgns.Any(x => x.GetFieldRef("Lhs")?.Name == "c" && !x.GetFieldBool("VpiBlocking") &&
         x.GetFieldRef("Event_control") != null), "expected c <= @(posedge clk) d Event_control");
 
-    const string badRepeat = """
+    const string repeated = """
         module t(input clk, input d);
           logic q;
           initial q <= repeat(2) @(posedge clk) d;
         endmodule
         """;
-    var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badRepeat, "bad_rep.sv")], new ElaborationOptions { TopModule = "t" });
-    AssertTrue(badRes.IsError && badRes.ToString().Contains("VFE_UNSUPPORTED_TIMING_CONTROL"), "expected VFE_UNSUPPORTED_TIMING_CONTROL for repeat intra-assign");
+    AssertTrue(UhdmElaborator.ElaborateResult([SyntaxTree.FromText(repeated, "rep.sv")], new ElaborationOptions { TopModule = "t" })
+        .TryGetValue(out var counted, out _), "repeat (n) @(event) as an intra-assignment control is legal (9.4.5)");
+    AssertTrue(counted!.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Event_control") is not null, "expected the event of the repeat");
 });
 
 RunTest("config_top_single_and_multitop_resolution", () =>
@@ -18573,6 +18574,112 @@ RunTest("automatic_array_in_a_static_block", () =>
     const string Make = "module t; typedef int row_t[4]; function automatic row_t make(int k); row_t r; r[k] = 1; return r; endfunction ";
     AssertTrue(Accepted(Make + "initial begin automatic row_t r = make(1); $display(r[1]); end endmodule"), "a block");
     AssertTrue(Accepted(Make + "function int f(); automatic row_t r = make(1); return r[1]; endfunction initial $display(f()); endmodule"), "a function");
+});
+
+RunTest("a_clock_belongs_to_the_whole_sequence", () =>
+{
+    static UhdmDatabase Graph(string property)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t(input logic clk, clk2, a, b); sequence s; @(posedge clk) a ##1 b; endsequence " +
+            "property p; @(posedge clk) a |-> b; endproperty sequence c(ck); @(posedge ck) a; endsequence " +
+            $"assert property ({property}); endmodule", "clock.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{property}: {error?.Message}");
+        return graph!;
+    }
+    static string Clock(UhdmNode? control) => control?.GetFieldRef("VpiCondition")?.GetFieldList("Operands")[0].Name ?? "none";
+    static int Clocked(UhdmNode? node) => node is null ? 0 : (node.ObjectType == UhdmObjectType.ClockedProperty ? 1 + Clocked(node.GetFieldRef("VpiPropertyExpr")) : 0) +
+        (node.ObjectType == UhdmObjectType.Operation ? node.GetFieldList("Operands").Sum(Clocked) : 0);
+    // The property's own clock, and how many clocks are left inside of it.
+    foreach (var (property, clock, inside) in new[]
+    {
+        ("@(posedge clk) s", "clk", 0), ("@(posedge clk) a ##1 b", "clk", 0), ("s |-> a", "clk", 0), ("s |-> s", "clk", 0), ("c(clk) ##1 b", "clk", 0),
+        ("@(posedge clk2) s", "clk2", 1), ("@(posedge clk2) p", "clk2", 1), ("s |=> @(posedge clk2) b", "clk", 1),
+    })
+    {
+        var spec = Graph(property).GetFactory(UhdmObjectType.AssertStmt).Single().GetFieldRef("VpiProperty")!;
+        AssertEq(Clock(spec.GetFieldRef("VpiClockingEvent")), clock, property);
+        AssertEq(Clocked(spec.GetFieldRef("VpiPropertyExpr")), inside, property);
+    }
+    // One clock for the whole of s, not only for a.
+    var body = Graph("s").GetFactory(UhdmObjectType.SequenceDecl).First(d => d.Name == "s").GetFieldRef("Sequence_expr_multiclock_group")!;
+    AssertEq(body.ObjectType, UhdmObjectType.ClockedProperty, "the body of s");
+    AssertEq(body.GetFieldRef("VpiPropertyExpr")!.GetFieldInt("VpiOpType"), UhdmVpi.VpiCycleDelayOp, "the clocked part of s");
+});
+
+RunTest("procedural_code_waits_for_sequences", () =>
+{
+    static ElaborationResult Elaborate(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText("module t(input logic clk, a, b); int n; " +
+        "sequence s(x); @(posedge clk) a ##1 x; endsequence " + text + " endmodule", "wait.sv"), new ElaborationOptions { TopModule = "t" });
+    var result = Elaborate("always @(s(b)) n++; initial begin wait (s(b).triggered); @(s(a) or negedge clk); end assert property (s(b) |-> a);").ToResult();
+    AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
+    // One event for each sequence with its arguments, however often it is used.
+    AssertEq(graph!.GetFactory(UhdmObjectType.Cover).Count(), 2, "sequences that are waited for");
+    AssertTrue(graph.GetFactory(UhdmObjectType.Cover).All(c => c.GetFieldBool("VpiIsCoverSequence")), "every match counts");
+    AssertTrue(!Elaborate("task automatic f; bit k; @(s(k)); endtask").Ok, "an automatic variable can't be an argument (9.4.2.4)");
+});
+
+RunTest("detached_processes_and_references", () =>
+{
+    static string? Refused(string formals, string body)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; task automatic f({formals}); {body} endtask endmodule", "refs.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult();
+        return result.TryGetValue(out _, out var error) ? null : error!.Message;
+    }
+    foreach (var end in new[] { "join_any", "join_none" })
+    {
+        AssertTrue(Refused("ref int a", $"fork #1 a = 1; {end}")?.Contains("VFE_DETACHED_REFERENCE") == true, $"written, {end}");
+        AssertTrue(Refused("ref int a[2]", $"fork begin if (a[0] > 1) $display; end {end}")?.Contains("VFE_DETACHED_REFERENCE") == true, $"read, {end}");
+        AssertEq(Refused("ref int a", $"fork automatic int b = a; #1 $display(b); {end} a = 2;"), null, $"an initializer of the fork, {end}");
+        AssertEq(Refused("ref static int a", $"fork #1 a = 1; {end}"), null, $"ref static, {end}");
+        AssertEq(Refused("input int a, output int c", $"fork #1 $display(a); {end}"), null, $"an input, {end}");
+        AssertEq(Refused("ref int a", $"fork begin automatic int a; a = 1; end {end}"), null, $"another variable of that name, {end}");
+    }
+    AssertEq(Refused("ref int a", "fork #1 a = 1; #2 a = 2; join"), null, "join waits");
+});
+
+RunTest("counted_events_in_assignments", () =>
+{
+    var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t(input logic clk); int a, n; initial begin a <= repeat (n) @(posedge clk) 5; a = repeat (3) @(negedge clk) 6; end endmodule", "count.sv"),
+        new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
+    var stores = graph!.GetFactory(UhdmObjectType.Assignment).Where(a => a.GetFieldRef("Event_control") is not null).ToList();
+    AssertEq(stores.Count, 2, "timed assignments");
+    foreach (var store in stores)
+        AssertTrue(store.GetFieldRef("Delay_control")!.GetFieldList("Attributes").Any(a => a.Name == "vfe.repeat_event.1"), "the number of events is marked");
+    AssertEq(stores[0].GetFieldRef("Delay_control")!.GetFieldRef("Delay")!.Name, "n", "the number");
+});
+
+RunTest("arrays_of_records_in_constant_functions", () =>
+{
+    static string Value(string body, string type = "logic [31:0]")
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; typedef struct packed { logic [7:0] a; logic [3:0] b; } r_t; typedef struct { int x; int y; } u_t; " +
+            $"function automatic {type} f(int n); {body} endfunction localparam {type} P = f(3); endmodule", "records.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{body}: {error?.Message}");
+        return graph!.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "P").GetFieldString("VpiValue").Split(':')[1];
+    }
+    AssertEq(Value("r_t l[4]; l[n - 1].a = 5; l[2].b = 6; return l[2];"), "56", "members");
+    AssertEq(Value("r_t l[2]; l = '{'{a: 3, b: 4}, '{a: 5, b: 6}}; l[0] = l[1]; return l[0];"), "56", "a pattern and a whole element");
+    AssertEq(Value("u_t l[2], m[2]; l[1].x = n; m = l; m[1].y = 2; return m[1].x * 10 + m[1].y + l[1].y;"), "20", "unpacked records and a copy");
+});
+
+RunTest("members_of_the_result_of_a_call", () =>
+{
+    var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; typedef struct packed { logic signed [7:0] a; logic [3:0] b; } r_t; function automatic r_t f(int n); f = n; endfunction " +
+        "int n, x; initial begin x = f(n).a; x = f(n).b[1:0]; end endmodule", "call.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
+    var member = graph!.GetFactory(UhdmObjectType.PartSelect).First(p => p.GetFieldBool("VpiStructMember"));
+    AssertEq(member.GetFieldInt("VpiSize"), 8L, "the width of a");
+    AssertEq(member.GetFieldRef("Actual_group")!.ObjectType, UhdmObjectType.FuncCall, "the call itself");
+});
+
+RunTest("formats_in_messages_of_the_elaboration", () =>
+{
+    var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; localparam C = 5; localparam logic [3:0] K = 4'b1010; " +
+        "$info(\"%b|%o|%h|%4d|%-4d|%0b|%x\", K, K, C, C, C, C, K); endmodule", "info.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
+    AssertTrue(graph!.ElaborationMessages.Any(m => m.Contains("1010|12|00000005|   5|5   |101|a")), string.Join(" / ", graph.ElaborationMessages));
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

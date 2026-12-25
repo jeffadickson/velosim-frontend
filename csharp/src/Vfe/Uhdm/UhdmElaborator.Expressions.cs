@@ -1368,8 +1368,10 @@ public sealed partial class UhdmElaborator
                             queue = pathStorage.GetValueOrDefault(path) ??
                                 (leaf?.ObjectType == UhdmObjectType.RefObj ? leaf.GetFieldRef("Actual_group") : leaf);
                         }
-                        if (queue?.ObjectType != UhdmObjectType.ArrayVar ||
-                            queue.GetFieldInt("VpiArrayType") != UhdmVpi.VpiQueueArray) break;
+                        // The type of an argument tells whether it is a queue.
+                        var container = queue?.ObjectType == UhdmObjectType.IoDecl ? UnwrapRefTypespec(queue.GetFieldRef("Typespec")) : queue;
+                        if (queue == null || container?.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayTypespec) ||
+                            container.GetFieldInt("VpiArrayType") != UhdmVpi.VpiQueueArray) break;
                         last.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
                         var size = db.Create(UhdmObjectType.MethodFuncCall);
                         size.Parent = last;
@@ -1979,7 +1981,12 @@ public sealed partial class UhdmElaborator
                     var hp = db.Create(UhdmObjectType.HierPath);
                     hp.Parent = parent;
                     SetLoc(hp, mae, sm);
-                    hp.AddListRef("Path_elems", LowerExpr(mae.Left, scope, hp, sm));
+                    var receiver = LowerExpr(mae.Left, scope, hp, sm);
+                    // A call that was worked out already is a number. Its type says where the member is.
+                    if (receiver.ObjectType == UhdmObjectType.Constant && receiver.GetFieldRef("Typespec") is null &&
+                        TryInferExprType(mae.Left, scope, receiver, sm)?.Typespec is { } folded)
+                        receiver.SetRef("Typespec", WrapRefTypespec(folded, receiver));
+                    hp.AddListRef("Path_elems", receiver);
                     hp.AddListRef("Path_elems", MakeRefObj(fieldName, null, hp));
                     if (LookupContainer(mae, scope) is { } storage) pathStorage[hp] = storage;
                     return hp;
@@ -3386,8 +3393,8 @@ public sealed partial class UhdmElaborator
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             var probe = db.Create(UhdmObjectType.Operation);
-            var recv = LowerExpr(receiverExpr, scope, probe, sm);
-            if (!IsEventNode(recv)) return null;
+            var recv = LowerSequenceEvent(receiverExpr, scope, probe, sm) ?? LowerExpr(receiverExpr, scope, probe, sm);
+            if (!sequenceEventUses.Contains(recv) && !IsEventNode(recv)) return null;
             var op = db.Create(UhdmObjectType.Operation);
             op.Parent = parent;
             SetLoc(op, fullSyn, sm);
@@ -3627,6 +3634,10 @@ public sealed partial class UhdmElaborator
                 }
                 return null;
             }
+            // The value of a call is a vector when its record is packed.
+            if (expr is InvocationExpressionSyntax {Left:not SystemNameSyntax} call)
+                return UnwrapToStructTypespec(TryInferExprType(call, scope, null, new SourceManager())?.Typespec) is { } returned &&
+                    returned.GetFieldBool("VpiPacked") ? returned : null;
             if (expr is ElementSelectExpressionSyntax ese)
                 return HierarchicalPackedType(ese.Left, scope) is { } remote
                     ? UnwrapToStructTypespec(remote.ElemStructTs) : ResolveExprStructTypespec(ese.Left, scope) ?? ClassFieldRecord(ese, scope);
@@ -4073,6 +4084,7 @@ public sealed partial class UhdmElaborator
             UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null,
             (long Left, long Right)[]? valueAxes = null)
         {
+            if (detachedFork is not null && baseActual is not null) CheckDetachedReference(baseActual, parent);
             if (baseName.Length > 0 && sels.Count > 0)
             {
                 if (baseActual!=null && associativeKeys.ContainsKey(baseActual) &&
