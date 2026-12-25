@@ -17,13 +17,37 @@ public sealed partial class UhdmElaborator
     {
         // A bare generate region has no scope. Conditional and loop generate
         // constructs still require their own elaboration and instance paths.
-        private static void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
+        private void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
         {
             foreach (var mem in mems)
             {
                 if (mem is GenerateRegionSyntax gr) FlattenGenRegions(gr.Members.Items, dst);
-                else dst.Add(mem);
+                else if (mem is SpecparamDeclarationSyntax sp) dst.Add(SpecparamConstant(sp));
+                else
+                {
+                    if (mem is SpecifyBlockSyntax block)
+                        foreach (var item in block.Items.Items)
+                            if (item is SpecparamDeclarationSyntax inner) dst.Add(SpecparamConstant(inner));
+                    dst.Add(mem);
+                }
             }
+        }
+
+        private readonly Dictionary<SpecparamDeclarationSyntax, ParameterDeclarationStatementSyntax> specparamConstants =
+            new(ReferenceEqualityComparer.Instance);
+
+        // A specify parameter is a constant of its module that no instance can override (IEEE 1800-2017 6.20.5), so
+        // the rest of the elaborator sees a local parameter. Of a pulse limit's pair it is the first, the reject limit.
+        private ParameterDeclarationStatementSyntax SpecparamConstant(SpecparamDeclarationSyntax specparam)
+        {
+            if (specparamConstants.TryGetValue(specparam, out var known)) return known;
+            List<SyntaxElement<DeclaratorSyntax>> declarators = [];
+            foreach (var declarator in specparam.Declarators.Nodes)
+                declarators.Add(new DeclaratorSyntax(declarator.Name, SyntaxList<VariableDimensionSyntax>.Empty,
+                    new EqualsValueClauseSyntax(declarator.EqualsToken, declarator.Value1)));
+            var keyword = new Token(TokenKind.LocalParamKeyword, "localparam", specparam.Keyword.Location, specparam.Keyword.TriviaList);
+            return specparamConstants[specparam] = new ParameterDeclarationStatementSyntax(specparam.Attributes,
+                new ParameterDeclarationSyntax(keyword, specparam.Type, new SeparatedSyntaxList<DeclaratorSyntax>(declarators)), specparam.Semi);
         }
 
         private sealed record PendingDefParam(string[] Path, ExpressionSyntax Expr, ScopeContext SrcScope, SourceManager SrcSm);

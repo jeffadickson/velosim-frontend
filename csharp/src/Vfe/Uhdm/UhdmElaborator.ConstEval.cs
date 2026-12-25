@@ -2066,6 +2066,13 @@ public sealed partial class UhdmElaborator
                 receiver.WrappedLoops?.GetValueOrDefault(name)!=null);
         }
 
+        // `$root.top` is one part, which LookupInstanceScope() knows.
+        private static void AddPart(List<string> parts, string name)
+        {
+            if (parts is ["$root"]) parts[0] += "." + name;
+            else parts.Add(name);
+        }
+
         private bool CollectDottedPartsEval(ExpressionSyntax? expr, ScopeContext scope, List<string> parts)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
@@ -2078,7 +2085,7 @@ public sealed partial class UhdmElaborator
                     parts.Add("$root");
                     return true;
                 case IdentifierNameSyntax id:
-                    parts.Add(id.Identifier.ValueText);
+                    AddPart(parts, id.Identifier.ValueText);
                     return true;
                 case IdentifierSelectNameSyntax isn:
                 {
@@ -2093,7 +2100,7 @@ public sealed partial class UhdmElaborator
                         }
                         return false;
                     }
-                    parts.Add(name);
+                    AddPart(parts, name);
                     return true;
                 }
                 case ElementSelectExpressionSyntax es:
@@ -2109,7 +2116,7 @@ public sealed partial class UhdmElaborator
                 }
                 case MemberAccessExpressionSyntax ma:
                     if (!CollectDottedPartsEval(ma.Left, scope, parts)) return false;
-                    parts.Add(ma.Name.ValueText);
+                    AddPart(parts, ma.Name.ValueText);
                     return true;
                 case ScopedNameSyntax sc when sc.Separator.Kind == TokenKind.Dot:
                     if (!CollectDottedPartsEval(sc.Left, scope, parts)) return false;

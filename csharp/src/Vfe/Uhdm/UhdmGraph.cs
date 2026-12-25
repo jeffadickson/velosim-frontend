@@ -98,6 +98,8 @@ public sealed class UhdmNode
     /// <summary>The fields that have been set, in field order.</summary>
     internal ReadOnlySpan<UhdmSlot> SetSlots => slots.AsSpan(0, (int)UInt128.PopCount(present));
 
+    internal Span<UhdmSlot> MutableSlots => slots.AsSpan(0, (int)UInt128.PopCount(present));
+
     /// <summary>The field's slot, or an empty one when the field was never set.</summary>
     internal ref readonly UhdmSlot GetSlot(int field)
     {
@@ -442,6 +444,23 @@ public sealed class UhdmDatabase
         if (!exists || list is null) list = [];
         list.Add(node);
         return node;
+    }
+
+    /// <summary>Puts other nodes in the place of some, wherever a field refers to them.</summary>
+    internal void Replace(IReadOnlyDictionary<UhdmNode, UhdmNode> replaced)
+    {
+        foreach (var nodes in factories.Values)
+            foreach (var node in nodes)
+            {
+                foreach (ref var slot in node.MutableSlots)
+                {
+                    if (slot.Ref is UhdmNode one && replaced.TryGetValue(one, out var other)) slot.Ref = other;
+                    else if (slot.Ref is List<UhdmNode> list)
+                        for (int i = 0; i < list.Count; i++)
+                            if (replaced.TryGetValue(list[i], out var element)) list[i] = element;
+                }
+                if (node.Parent is { } parent && replaced.TryGetValue(parent, out var owner)) node.Parent = owner;
+            }
     }
 
     public IReadOnlyList<UhdmNode> GetFactory(UhdmObjectType type) =>

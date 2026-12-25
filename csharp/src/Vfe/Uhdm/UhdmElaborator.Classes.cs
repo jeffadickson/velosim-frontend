@@ -471,7 +471,7 @@ public sealed partial class UhdmElaborator
                 else
                 {
                     if (ClassArgument(port.Layout,arg,site,source) is not long value ||
-                        port.IsExtent && value is <1 or >64) return null;
+                        port.IsExtent && value<1) return null;
                     var bits=ConstBits.FromI64(value,port.Layout.Width,port.Layout.Signed);
                     values[i]=new(null,bits,supplied!=null);
                     keys[i]=value.ToString(CultureInfo.InvariantCulture);
@@ -614,7 +614,7 @@ public sealed partial class UhdmElaborator
                     item is ClassMethodPrototypeSyntax or ConstraintPrototypeSyntax ||
                     item is ClassDeclarationSyntax { Parameters: null } or ForwardTypedefDeclarationSyntax or CovergroupDeclarationSyntax ||
                     item is ParameterDeclarationStatementSyntax {Parameter:ParameterDeclarationSyntax {Keyword.Kind:TokenKind.LocalParamKeyword}} ||
-                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax}} ||
+                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax or ScopedNameSyntax or IdentifierNameSyntax}} ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax data } &&
                         data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))

@@ -6513,9 +6513,8 @@ RunTest("keyed_class_projection_preserves_bindings_without_mutating_plain_graph"
     catch (ArgumentException) { invalid=true; }
     AssertTrue(invalid,"blank key");
     foreach (var (kind,field,value) in new[]{
-        (UhdmObjectType.Attribute,"VpiName","private_attribute"),
         (UhdmObjectType.Constant,"VpiValue","STRING:%m"),
-        (UhdmObjectType.Function,"VpiName","randomize")})
+        (UhdmObjectType.Constant,"VpiDecompile","%m")})
     {
         var other=new UhdmDatabase();
         other.Create(kind).SetString(field,value);
@@ -7727,7 +7726,7 @@ RunTest("mixed_parameter_forwarding_tracks_input_identity", () =>
             c.GetFieldRef("With")?.GetFieldList("Constraint_items")[1].GetFieldList("Operands")[1].GetFieldRef("Actual_group"),actual)),
             "wrong capture");
     }
-    foreach(var invalid in new[]{"int,0","int,65","int,missing",".W(2),.W(7)",".T(int),.BAD(9)"})
+    foreach(var invalid in new[]{"int,0","int,missing",".W(2),.W(7)",".T(int),.BAD(9)"})
     {
         var tree=SyntaxTree.FromText(source.Replace("Driver #(int,13)","Driver #("+invalid+")",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
@@ -17564,6 +17563,120 @@ RunTest("verilator_public_comments_and_systemc_blocks_are_collected", () =>
     AssertEq(string.Join("|", found.Blocks.Select(b => $"{b.Section}={b.Text.Trim()}")), "header=extern \"C\" int check(); // `RW stays text");
 });
 
+RunTest("command_line_macros_win_over_the_source", () =>
+{
+    var options = new ParseOptions { Preprocessor = new PreprocessorOptions { Predefines = ["SIZE=20", "SIZE=50", "KEEP=3", "F(x)=x*2"] } };
+    var tree = SyntaxTree.FromText("""
+        `define SIZE 10
+        `define KEEP 3
+        `define F(x) x+1
+        `define OTHER 1
+        `undefineall
+        module t; localparam A = `SIZE, B = `F(4), C = `KEEP;
+        `ifdef OTHER
+          wrong
+        `endif
+        `undef SIZE
+        `define SIZE 7
+          localparam D = `SIZE;
+        endmodule
+        """, "macros.sv", options);
+    AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+    // The same text again is no conflict.
+    AssertEq(tree.Diagnostics.Items.Count(d => d.Code == DiagCode.OverriddenMacro), 2);
+    var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", DeclareAllParameters = true });
+    AssertTrue(elaborated.Ok, "elaborates");
+    AssertEq(string.Join(" ", elaborated.Database.GetFactory(UhdmObjectType.Parameter).Select(p => p.Name + p.GetFieldString("VpiValue"))),
+        "AINT:50 BINT:8 CINT:3 DINT:7");
+});
+
+RunTest("macros_expand_in_strings_and_keep_their_spaces", () =>
+{
+    static string Strings(string text, LexerOptions? lexer = null)
+    {
+        var tree = SyntaxTree.FromText(text, "text.sv", new ParseOptions { Preprocessor = new PreprocessorOptions { LexerOptions = lexer ?? new LexerOptions() } });
+        AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return string.Join("|", elaborated.Database.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue"))
+            .Where(v => v.StartsWith("STRING:")).Select(v => v["STRING:".Length..]));
+    }
+    AssertEq(Strings("""
+        `define LS left
+        `define A `"x `LS y`"
+        `define B(p) `"x `LS p`"
+        `define C(p) `"p`"
+        `define LINES first\
+        second
+        `define SPACED one \
+         two
+        `define SELF `"`SELF`"
+        module t; initial begin
+          $display(`A); $display(`B(q)); $display(`C(m `LS  n)); $display(`C(`LS `LS)); $display(`C(`LINES)); $display(`C(`SPACED)); $display(`SELF);
+          $display(`"alone `LS  `\`"q`\`"`");
+        end endmodule
+        """), "x left y|x left q|m left  n|left left|first second|one   two|`SELF|alone left  \"q\"");
+    const string triple = "module t; initial $display(\"\"\"a \"b\"\nc\"\"\"); endmodule";
+    AssertEq(Strings(triple, new LexerOptions { AllowTripleQuotes = true }), "a \"b\"\nc");
+    AssertTrue(SyntaxTree.FromText(triple).Diagnostics.HasErrors, "IEEE 1800-2017 has no such strings");
+    AssertTrue(SyntaxTree.FromText("module t; initial $display(`\"open); endmodule").Diagnostics.HasErrors, "a string must end");
+});
+
+RunTest("a_primitive_may_be_the_top_beside_modules", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        primitive p(output o, input i); table 1 : 0; 0 : 1; endtable endprimitive
+        module t; initial $stop; endmodule
+        """, "udp.sv");
+    var chosen = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "p" });
+    AssertTrue(chosen.Ok, "elaborates");
+    AssertEq(chosen.Database.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.GetFieldBool("VpiTopModule")).Name, "p");
+    AssertTrue(!UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "q" }).Ok, "an unknown top is still an error");
+});
+
+RunTest("selects_in_later_instances_use_the_declared_dimensions", () =>
+{
+    static string Lowered(string instances)
+    {
+        var db = ElabOk("""
+            module data; logic [3:0][7:0] p; logic [7:0] m[2][3]; endmodule
+            module user; int i; wire [7:0] a = t.d.p[2], b = $root.t.d.m[1][i]; wire [3:0] c = t.d.p[i][3:0]; endmodule
+            """ + "\nmodule t; " + instances + " endmodule", "later.sv");
+        return string.Join("|", db.GetFactory(UhdmObjectType.ContAssign).Select(a => Describe(a.GetFieldRef("Rhs"))));
+        static string Describe(UhdmNode? n) => n is null ? "" : n.ObjectType + ":" + n.Name + n.GetFieldString("VpiValue") + "(" +
+            string.Join(",", new[] { "VpiIndex", "Left_range", "Right_range", "Base_expr", "Width_expr" }.Select(f => { try { return Describe(n.GetFieldRef(f)); } catch (Exception) { return ""; } })) + ")";
+    }
+    AssertEq(Lowered("user u(); data d();"), Lowered("data d(); user u();"));
+});
+
+RunTest("specify_parameters_are_local_parameters", () =>
+{
+    var db = ElabOk("""
+        module t; specparam [3:0] W = 21; specparam R = 2.5;
+          specify specparam tR = 1:2:3, PATHPULSE$ = (4, 5); endspecify
+          logic [W-1:0] v; logic [tR+PATHPULSE$-1:0] x; real r = R;
+        endmodule
+        """, "spec.sv");
+    var widths = db.GetFactory(UhdmObjectType.LogicVar).Concat(db.GetFactory(UhdmObjectType.LogicNet)).ToDictionary(v => v.Name, v => v.GetFieldInt("VpiSize"));
+    AssertEq(widths["v"], 5L);
+    AssertEq(widths["x"], 6L);
+});
+
+RunTest("directives_of_other_tools_are_skipped", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `suppress_faults
+        `uselib dir=/a/b libext=.v
+        `accelerate
+        `define inline 8
+        module t; localparam A = `inline; `remove_gatenames
+        endmodule
+        `verilog
+        """, "xl.sv");
+    AssertTrue(tree.Diagnostics.Count == 0, tree.FormatDiagnostics());
+    AssertTrue(SyntaxTree.FromText("`supress_faults\nmodule t; endmodule").Diagnostics.HasErrors, "an unknown name is still an error");
+});
+
 RunTest("macros_expand_inside_a_timescale_directive", () =>
 {
     var tree = SyntaxTree.FromText("""
@@ -17831,6 +17944,27 @@ RunTest("protected_names_keep_numbered_unnamed_blocks", () =>
         AssertTrue(names.GetFactory(UhdmObjectType.IntVar).All(x => x.Name != "secret_count"), "names from the source are hidden");
     }
     finally { File.Delete(path); }
+});
+
+RunTest("protected_names_cover_members_calls_and_notes", () =>
+{
+    var db = ElabOk("""
+        virtual class secret_base;
+          local int secret_a = 1; protected int secret_b = 2; int secret_q[$]; int secret_map[string];
+          pure virtual function int secret_f();
+          static protected task secret_s; endtask
+          virtual task secret_t; secret_s(); secret_q.push_back(secret_a); secret_map["key"] = secret_q.size(); endtask : secret_t
+        endclass
+        class secret_next extends secret_base; virtual function int secret_f(); return super.secret_b + this.secret_b; endfunction endclass
+        module t; (* secret_note = "secret_text" *) logic secret_v; localparam secret_d = 3; secret_next secret_o;
+          initial begin secret_o = new; #secret_d secret_o.secret_t(); #2.5 $display("%0d", secret_o.secret_f()); end
+        endmodule
+        """, "secret.sv");
+    byte[] bytes = db.ToIdentifierProtectedBytes("demo-key");
+    AssertTrue(!System.Text.Encoding.Latin1.GetString(bytes).Contains("secret"), "no name of the source is left");
+    var graph = UhdmDatabase.Load(bytes);
+    AssertTrue(graph.GetFactory(UhdmObjectType.MethodTaskCall).Concat(graph.GetFactory(UhdmObjectType.MethodFuncCall))
+        .Select(x => x.Name).ToHashSet().IsSupersetOf(["push_back", "size"]), "names of the language stay");
 });
 
 RunTest("protected_names_keep_general_constraints", () =>

@@ -102,6 +102,7 @@ error MacroTokensAfterPragmaProtect "unexpected macro expansion after pragma pro
 note NoteDirectiveHere "after protect directive here"
 warning ignored-macro-paste IgnoredMacroPaste "paste token is pointless because it is adjacent to whitespace"
 warning redef-macro RedefiningMacro "macro '{}' redefined"
+warning override-macro OverriddenMacro "`define of '{}' has no effect, because the command line defines it"
 warning header-guard HeaderGuardMismatch "header guard `define of '{}' does not match `ifndef condition '{}'"
 warning unknown-pragma UnknownPragma "unknown pragma '{}'"
 warning extra-pragma-args ExtraPragmaArgs "too many arguments provided for pragma '{}'"
