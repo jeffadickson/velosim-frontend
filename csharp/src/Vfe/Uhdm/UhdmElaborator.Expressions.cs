@@ -1846,7 +1846,7 @@ public sealed partial class UhdmElaborator
                             int rank=matrix.Axes.Length;
                             if (sels.Count<=rank) return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm);
                             var element=LowerSelectorsOnDecl(baseName, baseActual, sels.GetRange(0,rank), ese, scope, parent, sm);
-                            return LowerSelectorsOnDecl(baseName, element, sels.GetRange(rank,sels.Count-rank), ese, scope, parent, sm, ElementAxes(matrix.Element));
+                            return LowerSelectorsOnDecl(baseName, element, sels.GetRange(rank,sels.Count-rank), ese, scope, parent, sm, ElementAxes(matrix.Element), baseSigns: matrix.Element.PackedLevelSigned);
                         }
                         basePdims=[..matrix.Axes.Select(a=>(a.Left,a.Right)),..ElementAxes(matrix.Element)];
                         baseSigns=ElementSigns(matrix.Axes.Length,matrix.Element);
@@ -2578,7 +2578,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (se.WithRange is not null || IsStreamableUnpackedExpr(se.Expression, scope, sm))
                             anyUnpackedOrWith = true;
-                        else if (EvalBitsOfExpr(se.Expression, scope) is long iw && iw > 0 && iw <= long.MaxValue - totalW)
+                        else if (PackedBits(se.Expression, scope, sm) is long iw && iw > 0 && iw <= long.MaxValue - totalW)
                             totalW += iw;
                         else
                             return RejectStream("unknown packed source width");
@@ -3209,6 +3209,9 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        private long? PackedBits(ExpressionSyntax item, ScopeContext scope, SourceManager sm) => EvalBitsOfExpr(item, scope) ??
+            (TryInferExprType(item, scope, null, sm) is { AliasKind: null, Typespec: { } type } inferred && IsIntegralTypespec(type) ? inferred.Width : null);
+
         private UhdmNode LowerStreamLhs(StreamingConcatenationExpressionSyntax stc, ScopeContext scope,
             UhdmNode parent, SourceManager sm)
         {
@@ -3643,6 +3646,8 @@ public sealed partial class UhdmElaborator
                 elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
             long loIdx = Math.Min(dl, dr);
             long hiIdx = Math.Max(dl, dr);
+            var signs = ElementSigns(pdims);
+            bool signed = selectors.Count == 1 && signs?[1] == true;
             var idxNode = LowerExpr(bs0.Expr, scope, parent, sm);
             UhdmNode? curExpr = null;
             for (long i = hiIdx; i >= loIdx; i--)
@@ -3651,6 +3656,7 @@ public sealed partial class UhdmElaborator
                 long lo = off * elemW;
                 long hi = lo + elemW - 1;
                 var elemBits = wb.Slice((uint)Math.Max(0L, hi), (uint)Math.Max(0L, lo));
+                if (signed) elemBits = elemBits.Resize(elemBits.Width, true);
                 var elemC = MakeBitsConst(in elemBits);
                 if (curExpr is not null)
                 {
@@ -3683,7 +3689,7 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == 1) return curExpr;
             var rem = new ElementSelectSyntax[selectors.Count - 1];
             for (int k = 1; k < selectors.Count; k++) rem[k - 1] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curExpr, rem, locSyn, scope, parent, sm, valueAxes: pdims[1..]);
+            return LowerSelectorsOnDecl(string.Empty, curExpr, rem, locSyn, scope, parent, sm, baseSigns: signs?[1..], valueAxes: pdims[1..]);
         }
 
         private UhdmNode? TryLowerScopedPackedParamMux(
@@ -3842,7 +3848,8 @@ public sealed partial class UhdmElaborator
                 if (consumed == selectors.Count) return c;
                 var rem = new ElementSelectSyntax[selectors.Count - consumed];
                 for (int k = consumed; k < selectors.Count; k++) rem[k - consumed] = selectors[k];
-                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm, valueAxes: consumed == nd ? carr.ElemDims : null);
+                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm,
+                    valueAxes: consumed == nd ? carr.ElemDims : null, baseSigns: consumed == nd ? ElementSigns(carr.ElemDims) : null);
             }
             if (carr.Elems.Length == 0 || carr.Elems.Length > 1024) return null;
             var idxExprs = new UhdmNode[nd];
@@ -3906,7 +3913,7 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == nd) return curNode;
             var remTail = new ElementSelectSyntax[selectors.Count - nd];
             for (int k = nd; k < selectors.Count; k++) remTail[k - nd] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm, valueAxes: carr.ElemDims);
+            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm, valueAxes: carr.ElemDims, baseSigns: ElementSigns(carr.ElemDims));
         }
 
         // The declared type of a packed array in a child instance, such as

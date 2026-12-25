@@ -3937,6 +3937,12 @@ public sealed partial class UhdmElaborator
             foreach (var p in childPorts) childPortMap[p.Name] = p;
             ifacePorts.TryGetValue(child, out var subIfacePorts);
             logicalPorts.TryGetValue(child, out var subLogicalPorts);
+            var connected = new Dictionary<UhdmNode, ExpressionSyntax>(ReferenceEqualityComparer.Instance);
+            void Connect(UhdmNode port, ExpressionSyntax value)
+            {
+                connected[port] = value;
+                port.SetRef("High_conn", PortValue(value, parent, port, sm));
+            }
 
             // Explicit opens such as .clk() take priority over .* in
             // either order. An empty positional slot also consumes a port.
@@ -3956,7 +3962,7 @@ public sealed partial class UhdmElaborator
                     else if (childPortMap.TryGetValue(pname, out var port))
                     {
                         port.SetBool("VpiConnByName", true);
-                        if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", PortValue(e, parent, port, sm));
+                        if (UnwrapPropExpr(npc.Expr) is { } e) Connect(port, e);
                         else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
                             port.SetRef("High_conn", MakeRefObj(pname, d, port));
                     }
@@ -3970,8 +3976,7 @@ public sealed partial class UhdmElaborator
                             var lp = subLogicalPorts[ordIdx];
                             if (lp.ScalarPort is { } sp)
                             {
-                                if (UnwrapPropExpr(opc.Expr) is { } e)
-                                    sp.SetRef("High_conn", PortValue(e, parent, sp, sm));
+                                if (UnwrapPropExpr(opc.Expr) is { } e) Connect(sp, e);
                             }
                             else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
                             {
@@ -3981,8 +3986,7 @@ public sealed partial class UhdmElaborator
                     }
                     else if (ordIdx < childPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
                     {
-                        var p2 = childPorts[ordIdx];
-                        p2.SetRef("High_conn", PortValue(e, parent, p2, sm));
+                        Connect(childPorts[ordIdx], e);
                     }
                     ordIdx++;
                 }
@@ -4014,7 +4018,7 @@ public sealed partial class UhdmElaborator
             {
                 // Interface members were already wired to their own element.
                 if (count>1 && !interfaceMembers.Contains(p2) && p2.GetFieldRef("High_conn") is { } actual)
-                    BindInstanceLane(p2,actual,parent,position,count);
+                    BindInstanceLane(p2,actual,connected.GetValueOrDefault(p2),parent,position,count,sm);
                 if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
                 {
                     p2.SetRef("High_conn", PortValue(defInfo.Expr, parent, p2, defInfo.Sm));
@@ -4036,7 +4040,7 @@ public sealed partial class UhdmElaborator
         // The first array element takes the leftmost packed lane, even
         // for ascending ranges or nonzero bounds. Equal-width inputs are
         // broadcast. Output slices must remain writable in the parent.
-        private void BindInstanceLane(UhdmNode port,UhdmNode actual,ScopeContext parent,int position,int count)
+        private void BindInstanceLane(UhdmNode port,UhdmNode actual,ExpressionSyntax? value,ScopeContext parent,int position,int count,SourceManager sm)
         {
             long width=port.GetFieldInt("VpiSize");
             long direction=port.GetFieldInt("VpiDirection");
@@ -4066,9 +4070,40 @@ public sealed partial class UhdmElaborator
             if (actual.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect ||
                 actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp)
             {
-                if (width<=0 || direction is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) ||
-                    !BindSelectedLane(port,actual,parent,position,count,width,direction==UhdmVpi.VpiInput))
+                if (width>0 && direction is (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) &&
+                    BindSelectedLane(port,actual,parent,position,count,width,direction==UhdmVpi.VpiInput)) return;
+                if (direction!=UhdmVpi.VpiInput || actual.ObjectType!=UhdmObjectType.Operation)
+                {
                     Reject("expected constant, in-range packed slices aligned to whole instance ports");
+                    return;
+                }
+            }
+            if (actual.ObjectType is UhdmObjectType.Operation or UhdmObjectType.Constant && direction==UhdmVpi.VpiInput && width>0 && value is not null)
+            {
+                // The value of an expression is divided like a vector: the last instance gets its lowest bits.
+                long bits=actual.ObjectType==UhdmObjectType.Constant ? actual.GetFieldInt("VpiSize") : PackedBits(value,parent,sm) ?? 0;
+                if (bits==width) return;
+                if (bits!=(Int128)width*count)
+                {
+                    Reject($"expected a {width}-bit broadcast input or {count} packed lanes of {width} bits, got {bits} bits");
+                    return;
+                }
+                var lane=db.Create(UhdmObjectType.Operation);
+                lane.Parent=port;
+                lane.File=port.File;
+                lane.LineNo=port.LineNo;
+                lane.SetInt("VpiOpType",UhdmVpi.VpiRShiftOp);
+                // Braces keep the width of the expression away from the width of the port.
+                var whole=db.Create(UhdmObjectType.Operation);
+                whole.Parent=lane;
+                whole.SetInt("VpiOpType",UhdmVpi.VpiConcatOp);
+                actual.Parent=whole;
+                whole.AddListRef("Operands",actual);
+                lane.AddListRef("Operands",whole);
+                var distance=MakeUIntConst(width*(count-1-position));
+                distance.Parent=lane;
+                lane.AddListRef("Operands",distance);
+                port.SetRef("High_conn",lane);
                 return;
             }
             if (actual.ObjectType!=UhdmObjectType.RefObj ||

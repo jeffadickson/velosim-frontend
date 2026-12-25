@@ -194,7 +194,9 @@ public sealed partial class UhdmElaborator
                     // The branch not taken still contributes its type. It must not
                     // be evaluated, because it can hold the recursive call that the
                     // condition is there to stop.
-                    if (TryGetConstOperandType(take ? cond.Right : cond.Left, scope, frame, depth + 1, out uint otherW, out bool otherS))
+                    var other = take ? cond.Right : cond.Left;
+                    if (TryGetConstOperandType(other, scope, frame, depth + 1, out uint otherW, out bool otherS) ||
+                        frame is null && TryGetVariableType(other, scope, depth + 1, out otherW, out otherS))
                     {
                         width = Math.Max(width, otherW);
                         signed &= otherS;
@@ -299,6 +301,16 @@ public sealed partial class UhdmElaborator
             }
             holds = any;
             return any;
+        }
+
+        // The type of an operand that reads variables.
+        private bool TryGetVariableType(ExpressionSyntax expr, ScopeContext scope, int depth, out uint width, out bool signed)
+        {
+            (width, signed) = (0, false);
+            if (TryInferExprType(expr, scope, null, new SourceManager(), depth) is not { AliasKind: null, Width: > 0 and <= uint.MaxValue, Typespec: { } typespec } type ||
+                !IsIntegralTypespec(typespec)) return false;
+            (width, signed) = ((uint)type.Width, type.IsSigned);
+            return true;
         }
 
         // The type of an operand that is not evaluated. User functions report

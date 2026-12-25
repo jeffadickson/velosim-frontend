@@ -834,6 +834,7 @@ public sealed partial class UhdmElaborator
             }
             wrapped.PackedLevelSigned = pls;
             packedSignsByTs[pts] = pls;
+            if (Array.IndexOf(pls, true) >= 0) signedElements[wrapped.PackedDims] = pls;
             if (wrapped.ElemStructTs is not null)
             {
                 elemStructTsByTs[pts] = wrapped.ElemStructTs;
