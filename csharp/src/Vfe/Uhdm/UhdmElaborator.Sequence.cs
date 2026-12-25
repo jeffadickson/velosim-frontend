@@ -683,6 +683,10 @@ public sealed partial class UhdmElaborator
             // scalar relations to the declaration-aware binding path.
             if (!clauses.Any(c=>c.Left.Kind!="") &&
                 (clauses.Count==0 || clauses.Any(c=>c.Values==null))) return null;
+            // An index that is declared nowhere is left to the general form, which refuses it.
+            bool Unknown(SequenceOperand? operand) => operand?.Symbol is { } symbol && scope!=null &&
+                scope.LookupDecl(symbol)==null && scope.LookupWideParam(symbol)==null && !HasMember(owner,symbol);
+            if (clauses.Any(clause=>Unknown(clause.Left) || Unknown(clause.Right))) return null;
             // Report only after the whole block has matched. Other
             // constraint recognizers must be free to decline speculatively.
             if (options.ConstraintArrayLimit is int configuredLimit && scope!=null)
