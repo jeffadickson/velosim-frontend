@@ -656,6 +656,8 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> shiftedAxisByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, bool[]> packedSignsByTs = new(ReferenceEqualityComparer.Instance);
+        // Which levels of an array of a named type are signed (7.4.1), by the list of its packed dimensions.
+        private readonly Dictionary<(long Left, long Right)[], bool[]> signedElements = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
@@ -1165,11 +1167,11 @@ public sealed partial class UhdmElaborator
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
-                            packages[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            packages[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
                         {
-                            interfaces[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            interfaces[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else
                         {

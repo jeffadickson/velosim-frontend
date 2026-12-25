@@ -143,6 +143,99 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // The statement that a case statement runs, null for none. IEEE 1800-2023 12.5: the selector and all items take the
+        // width of the widest, and are signed only if all are.
+        private bool TryChooseCase(CaseStatementSyntax choice, ScopeContext scope, ConstEvalFrame? frame, int depth, out SyntaxNode? clause)
+        {
+            clause = null;
+            foreach (var item in choice.Items.Items)
+                if (item is DefaultCaseItemSyntax other) clause = other.Clause;
+            bool inside = choice.MatchesOrInside.Kind == TokenKind.InsideKeyword;
+            var wildcards = choice.CaseKeyword.Kind switch
+            {
+                _ when inside => WildcardRule.All,
+                TokenKind.CaseXKeyword => WildcardRule.All,
+                TokenKind.CaseZKeyword => WildcardRule.OnlyZ,
+                _ => WildcardRule.None,
+            };
+            int mark = constOperands.Count;
+            try
+            {
+                if (!GatherOperands(choice.Expr, scope, frame, depth, out uint width, out bool signed)) return false;
+                List<(ExpressionSyntax Value, SyntaxNode Clause, bool Known)> items = [];
+                bool Gather(ExpressionSyntax? value)
+                {
+                    if (!GatherOperands(value, scope, frame, depth, out uint itemWidth, out bool itemSigned)) return false;
+                    width = Math.Max(width, itemWidth);
+                    signed &= itemSigned;
+                    return true;
+                }
+                foreach (var item in choice.Items.Items)
+                {
+                    if (item is not StandardCaseItemSyntax listed) continue;
+                    foreach (var value in listed.Expressions.Nodes)
+                    {
+                        int before = constOperands.Count;
+                        bool known;
+                        if (inside && value is ValueRangeExpressionSyntax range)
+                        {
+                            if (range.Op.Kind != TokenKind.Colon) return false;
+                            known = (IsUnboundedExpr(range.Left, scope) || Gather(range.Left)) && (IsUnboundedExpr(range.Right, scope) || Gather(range.Right));
+                            if (!known) return false;
+                        }
+                        else known = Gather(value);
+                        if (!known)
+                        {
+                            constOperands.RemoveRange(before, constOperands.Count - before);
+                            if (EvalUnknownBits(() => EvalConstBits(value, scope, frame, depth + 1)) is { } pattern)
+                            {
+                                width = Math.Max(width, (uint)pattern.Bin.Length);
+                                signed &= pattern.IsSigned;
+                            }
+                            else if (!inside) return false;
+                        }
+                        items.Add((value, listed.Clause, known));
+                    }
+                }
+                int next = mark;
+                if (!ApplyContext(choice.Expr, width, signed, ref next, out var selector)) return false;
+                TraceUnknown(in selector);
+                foreach (var (value, statement, known) in items)
+                {
+                    bool hit = false;
+                    if (inside && value is ValueRangeExpressionSyntax range)
+                    {
+                        hit = true;
+                        if (!IsUnboundedExpr(range.Left, scope))
+                        {
+                            if (!ApplyContext(range.Left, width, signed, ref next, out var low)) return false;
+                            hit = ConstBits.Cmp(in selector, in low) >= 0;
+                        }
+                        if (!IsUnboundedExpr(range.Right, scope))
+                        {
+                            if (!ApplyContext(range.Right, width, signed, ref next, out var high)) return false;
+                            hit = hit && ConstBits.Cmp(in selector, in high) <= 0;
+                        }
+                    }
+                    else if (known)
+                    {
+                        if (!ApplyContext(value, width, signed, ref next, out var bits)) return false;
+                        hit = ConstBits.Cmp(in selector, in bits) == 0;
+                    }
+                    else if (!TryMatchUnknown(in selector, value, scope, frame, depth, wildcards, out hit) &&
+                        !(inside && TryMatchItem(choice.Expr, value, scope, frame, depth, ref hit))) return false; // An array
+                    if (!hit) continue;
+                    clause = statement;
+                    break;
+                }
+                return true;
+            }
+            finally
+            {
+                constOperands.RemoveRange(mark, constOperands.Count - mark);
+            }
+        }
+
         private bool GatherOperands(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth,
             out uint width, out bool signed)
         {
@@ -194,7 +287,9 @@ public sealed partial class UhdmElaborator
                     // The branch not taken still contributes its type. It must not
                     // be evaluated, because it can hold the recursive call that the
                     // condition is there to stop.
-                    if (TryGetConstOperandType(take ? cond.Right : cond.Left, scope, frame, depth + 1, out uint otherW, out bool otherS))
+                    var other = take ? cond.Right : cond.Left;
+                    if (TryGetConstOperandType(other, scope, frame, depth + 1, out uint otherW, out bool otherS) ||
+                        frame is null && TryGetVariableType(other, scope, depth + 1, out otherW, out otherS))
                     {
                         width = Math.Max(width, otherW);
                         signed &= otherS;
@@ -299,6 +394,16 @@ public sealed partial class UhdmElaborator
             }
             holds = any;
             return any;
+        }
+
+        // The type of an operand that reads variables.
+        private bool TryGetVariableType(ExpressionSyntax expr, ScopeContext scope, int depth, out uint width, out bool signed)
+        {
+            (width, signed) = (0, false);
+            if (TryInferExprType(expr, scope, null, new SourceManager(), depth) is not { AliasKind: null, Width: > 0 and <= uint.MaxValue, Typespec: { } typespec } type ||
+                !IsIntegralTypespec(typespec)) return false;
+            (width, signed) = ((uint)type.Width, type.IsSigned);
+            return true;
         }
 
         // The type of an operand that is not evaluated. User functions report
@@ -406,7 +511,8 @@ public sealed partial class UhdmElaborator
         // left bound. A vector without written dimensions is indexed [width-1:0].
         // The items of dimension recordAxes are values of the structure record.
         private bool TryEvalPackedPattern(AssignmentPatternExpressionSyntax pattern, uint width, (long Left, long Right)[] dims, int dim,
-            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, UhdmNode? record = null, int recordAxes = 0)
+            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, UhdmNode? record = null, int recordAxes = 0,
+            bool quiet = false)
         {
             result = default;
             if (depth > 256 || width is 0 or > 65536) return false;
@@ -422,12 +528,12 @@ public sealed partial class UhdmElaborator
                 if (record is not null && dim + 1 == recordAxes && StripParens(expr) is AssignmentPatternExpressionSyntax)
                 {
                     lane = default;
-                    if (EvalConstStructByTs(record, expr, scope, 0) is not { } fields) return false;
+                    if (EvalConstStructByTs(record, expr, scope, 0, quiet, frame, quiet) is not { } fields) return false;
                     lane = fields.Full.Resize(laneWidth, false);
                     return true;
                 }
                 if (StripParens(expr) is AssignmentPatternExpressionSyntax { Type: null } nested)
-                    return TryEvalPackedPattern(nested, laneWidth, dims, dim + 1, scope, frame, depth + 1, out lane, record, recordAxes);
+                    return TryEvalPackedPattern(nested, laneWidth, dims, dim + 1, scope, frame, depth + 1, out lane, record, recordAxes, quiet);
                 if (!TryEvalConstBits(expr, scope, frame, depth + 1, out lane, laneWidth)) return false;
                 lane = CoerceParamBits(expr, lane, (laneWidth, false));
                 return true;
@@ -633,45 +739,52 @@ public sealed partial class UhdmElaborator
         }
 
         // IEEE 1800-2023 11.4.13. X and Z digits of an item match anything.
+        // Whether the item of an `inside` list matches the value.
+        private bool TryMatchItem(ExpressionSyntax selector, ExpressionSyntax item, ScopeContext scope, ConstEvalFrame? frame, int depth, ref bool hit)
+        {
+            if (item is ValueRangeExpressionSyntax range)
+            {
+                bool above = IsUnboundedExpr(range.Left, scope), below = IsUnboundedExpr(range.Right, scope);
+                if (range.Op.Kind != TokenKind.Colon) return false;
+                if (!above)
+                {
+                    if (!TryEvalOperandPair(selector, range.Left, scope, frame, depth, out var value, out var low)) return false;
+                    above = ConstBits.Cmp(in value, in low) >= 0;
+                }
+                if (!below)
+                {
+                    if (!TryEvalOperandPair(selector, range.Right, scope, frame, depth, out var value, out var high)) return false;
+                    below = ConstBits.Cmp(in value, in high) <= 0;
+                }
+                hit |= above && below;
+            }
+            else if (StripConstWrappers(item) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
+                (frame?.Arrays.GetValueOrDefault(name) ?? (frame?.Vars.ContainsKey(name) == true ? null : scope.LookupConstArray(name))) is { } array)
+            {
+                if (!TryEvalConstBits(selector, scope, frame, depth + 1, out var value)) return false;
+                foreach (var element in array.Elems) hit |= ConstBits.Cmp(in value, in element) == 0;
+            }
+            else
+            {
+                if (!TryEvalOperandPair(selector, item, scope, frame, depth, out var value, out var match))
+                {
+                    if (!TryEvalConstBits(selector, scope, frame, depth + 1, out value) ||
+                        !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches)) return false;
+                    hit |= matches;
+                    return true;
+                }
+                hit |= ConstBits.Cmp(in value, in match) == 0;
+            }
+            return true;
+        }
+
         private bool TryEvalInsideBits(InsideExpressionSyntax inside, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             result = default;
             bool hit = false;
             foreach (var item in inside.Ranges.ValueRanges.Nodes)
             {
-                if (item is ValueRangeExpressionSyntax range)
-                {
-                    bool above = IsUnboundedExpr(range.Left, scope), below = IsUnboundedExpr(range.Right, scope);
-                    if (range.Op.Kind != TokenKind.Colon) return false;
-                    if (!above)
-                    {
-                        if (!TryEvalOperandPair(inside.Expr, range.Left, scope, frame, depth, out var value, out var low)) return false;
-                        above = ConstBits.Cmp(in value, in low) >= 0;
-                    }
-                    if (!below)
-                    {
-                        if (!TryEvalOperandPair(inside.Expr, range.Right, scope, frame, depth, out var value, out var high)) return false;
-                        below = ConstBits.Cmp(in value, in high) <= 0;
-                    }
-                    hit |= above && below;
-                }
-                else if (StripConstWrappers(item) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
-                    (frame?.Arrays.GetValueOrDefault(name) ?? (frame?.Vars.ContainsKey(name) == true ? null : scope.LookupConstArray(name))) is { } array)
-                {
-                    if (!TryEvalConstBits(inside.Expr, scope, frame, depth + 1, out var value)) return false;
-                    foreach (var element in array.Elems) hit |= ConstBits.Cmp(in value, in element) == 0;
-                }
-                else
-                {
-                    if (!TryEvalOperandPair(inside.Expr, item, scope, frame, depth, out var value, out var match))
-                    {
-                        if (!TryEvalConstBits(inside.Expr, scope, frame, depth + 1, out value) ||
-                            !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches)) return false;
-                        hit |= matches;
-                        continue;
-                    }
-                    hit |= ConstBits.Cmp(in value, in match) == 0;
-                }
+                if (!TryMatchItem(inside.Expr, item, scope, frame, depth, ref hit)) return false;
             }
             result = ConstBits.FromU64(hit ? 1UL : 0UL, 1);
             return true;

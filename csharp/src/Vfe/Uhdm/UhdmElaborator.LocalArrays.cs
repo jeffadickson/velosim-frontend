@@ -1,4 +1,5 @@
 using Vfe.Syntax;
+using Vfe.Parsing;
 using Vfe.Text;
 
 namespace Vfe.Uhdm;
@@ -72,6 +73,9 @@ public sealed partial class UhdmElaborator
             variable.SetRef("Expr",initial);
         }
 
+        // The value of an array port, or of an array in an interface, can be written in a scope that doesn't know the shape.
+        private readonly Dictionary<UhdmNode,(ArrayDimInfo Shape,TypeInfo Element)> arrayShapes=new(ReferenceEqualityComparer.Instance);
+
         // IEEE 1800-2023 10.9.1. One operand per element of each unpacked dimension,
         // in declared order, with every element lowered in the context of its type.
         // Returns null for shapes the caller has to lower another way.
@@ -80,11 +84,15 @@ public sealed partial class UhdmElaborator
             UhdmNode parent,SourceManager sm,int selected=0)
         {
             if (!IsFixedArray(array) || StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null} ||
-                scope.LookupArrayDims(array.Name) is not { TotalDepth: >=1 and <=MaxActivationArray } shape ||
-                scope.LookupDeclType(array.Name) is not { } element) return null;
+                (arrayShapes.TryGetValue(array,out var known) ? known.Shape : scope.LookupArrayDims(array.Name)) is not { TotalDepth: >=1 and <=MaxActivationArray } shape ||
+                (arrayShapes.ContainsKey(array) ? known.Element : scope.LookupDeclType(array.Name)) is not { } element) return null;
             bool record=UnwrapRefTypespec(element.Typespec)?.ObjectType==UhdmObjectType.StructTypespec;
             int count=(int)shape.TotalDepth;
             for (int i=0;i<selected;i++) count/=(int)shape.Dims[i].Length;
+
+            // Patterns made here from a plain default. An element takes its value whole, but '{default: v} written
+            // for an element that is a packed array fills the parts of the element.
+            HashSet<ExpressionSyntax> spread=new(ReferenceEqualityComparer.Instance);
 
             // Select the items before creating any node, so a refusal leaves no trace.
             ExpressionSyntax?[]? Items(AssignmentPatternExpressionSyntax pattern,ArrayDim axis)
@@ -112,9 +120,10 @@ public sealed partial class UhdmElaborator
                                 if (fallback!=null) return null;
                                 // A plain default reaches every nested element, whose
                                 // members it also fills when they form a structure.
-                                fallback=StripParens(item.Expr) is AssignmentPatternExpressionSyntax ? item.Expr :
-                                    new AssignmentPatternExpressionSyntax(null,new StructuredAssignmentPatternSyntax(keyed.OpenBrace,
-                                        new SeparatedSyntaxList<AssignmentPatternItemSyntax>([item]),keyed.CloseBrace));
+                                fallback=item.Expr;
+                                if (StripParens(item.Expr) is not AssignmentPatternExpressionSyntax)
+                                    spread.Add(fallback=new AssignmentPatternExpressionSyntax(null,new StructuredAssignmentPatternSyntax(keyed.OpenBrace,
+                                        new SeparatedSyntaxList<AssignmentPatternItemSyntax>([item]),keyed.CloseBrace)));
                                 continue;
                             }
                             if (EvalConst(item.Key,scope) is not { } index) return null;
@@ -145,7 +154,7 @@ public sealed partial class UhdmElaborator
             {
                 if (level==shape.Dims.Length)
                 {
-                    leaves.Add(record ? item : OnlyDefault(item) ?? item);
+                    leaves.Add(!record && spread.Contains(item) ? OnlyDefault(item)! : item);
                     return true;
                 }
                 if (StripParens(item) is not AssignmentPatternExpressionSyntax {Type:null} pattern ||
@@ -156,6 +165,10 @@ public sealed partial class UhdmElaborator
             }
             if (!Collect(value,selected) || leaves.Count!=count || leaves.Any(leaf=>!IsKnownName(leaf,scope))) return null;
 
+            // An element that is a packed array gives each item the width of its part.
+            UhdmNode Leaf(ExpressionSyntax leaf,UhdmNode owner) => record ? LowerTyped(leaf,element.Typespec,scope,owner,sm) :
+                LowerTyped(leaf,null,NeedsShape(leaf) ? ShapeOf(element) : null,scope,owner,sm);
+
             int position=0;
             UhdmNode Build(int level,UhdmNode owner)
             {
@@ -165,14 +178,14 @@ public sealed partial class UhdmElaborator
                 node.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
                 for (long i=0;i<shape.Dims[level].Length;i++)
                     node.AddListRef("Operands",level+1<shape.Dims.Length ? Build(level+1,node) :
-                        LowerTyped(leaves[position++],record ? element.Typespec : null,scope,node,sm));
+                        Leaf(leaves[position++],node));
                 return node;
             }
             return Build(selected,parent);
         }
 
         // Finds the fixed array and the number of indexed dimensions of a[i] or a[i][j] when
-        // the rest is still an array.
+        // the rest is still an array. The array can be a member of an interface instance, as in bus.a.
         private (UhdmNode Array,int Selected)? FixedArrayRow(ExpressionSyntax target,ScopeContext scope)
         {
             int selected=0;
@@ -182,21 +195,33 @@ public sealed partial class UhdmElaborator
                 selected++;
                 target=StripParens(element.Left);
             }
+            var home=scope;
             string name;
-            if (target is IdentifierSelectNameSyntax names && names.Selectors.Items.All<ElementSelectSyntax>(item=>item.Selector is BitSelectSyntax))
+            if (target is ScopedNameSyntax {Separator.Kind:TokenKind.Dot} or MemberAccessExpressionSyntax)
+            {
+                if (target is ScopedNameSyntax {Right:IdentifierSelectNameSyntax member} path)
+                {
+                    if (!member.Selectors.Items.All<ElementSelectSyntax>(item=>item.Selector is BitSelectSyntax)) return null;
+                    selected+=member.Selectors.Count;
+                    target=WithoutSelects(path);
+                }
+                if (HierarchicalOwner(target,scope) is not var (owner,signal)) return null;
+                (home,name)=(owner,signal);
+            }
+            else if (target is IdentifierSelectNameSyntax names && names.Selectors.Items.All<ElementSelectSyntax>(item=>item.Selector is BitSelectSyntax))
             {
                 selected+=names.Selectors.Count;
                 name=names.Identifier.ValueText;
             }
             else if (target is IdentifierNameSyntax id) name=id.Identifier.ValueText;
             else return null;
-            return selected>0 && scope.LookupDecl(name) is { } array && IsFixedArray(array) &&
-                scope.LookupArrayDims(array.Name) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
+            return (selected>0 || target is not IdentifierNameSyntax) && home.LookupDecl(name) is { } array && IsFixedArray(array) &&
+                home.LookupArrayDims(name) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
         }
 
-        // A number, name or selection, which no reader takes for a list of elements.
+        // A number, or a variable or part of one, which no reader takes for a list of elements.
         private static bool IsPlainValue(ExpressionSyntax value) => value is LiteralExpressionSyntax or IntegerVectorExpressionSyntax or
-            NameSyntax or MemberAccessExpressionSyntax or ElementSelectExpressionSyntax;
+            IdentifierNameSyntax or IdentifierSelectNameSyntax or ElementSelectExpressionSyntax {Left:IdentifierNameSyntax or IdentifierSelectNameSyntax};
 
         private bool IsKnownName(ExpressionSyntax value,ScopeContext scope) =>
             StripParens(value) is not IdentifierNameSyntax name || scope.LookupDecl(name.Identifier.ValueText) is not null ||

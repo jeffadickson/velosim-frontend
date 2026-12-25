@@ -4943,14 +4943,17 @@ RunTest("parameter_slice_cannot_default_on_bad_bounds", () =>
 RunTest("array_connection_rejects_bad_slices", () =>
 {
     string src="module Leaf(input bit [1:0] a); endmodule module t; bit [7:0] bus; int i; Leaf u[2](bus[6:3]); endmodule";
-    foreach(string actual in new[]{"bus[3:6]","bus[8:5]","bus[i+:4]","bus[6:4]","{bus[7:5],bus[1]}"})
+    foreach(string actual in new[]{"bus[3:6]","bus[8:5]","bus[i+:3]","bus[6:4]","{bus[7:5],bus[1:0]}"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bus[6:3]",actual),"slice.sv")],
             new ElaborationOptions{TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_INSTANCE_PORT_WIDTH"),actual);
     }
-    var good=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"slice.sv")],new ElaborationOptions{TopModule="t"});
-    AssertTrue(good.TryGetValue(out _,out var whyGood),whyGood?.Message ?? "good");
+    foreach(string actual in new[]{"bus[6:3]","bus[i+:4]","{bus[7:5],bus[1]}","{2{bus[7:6]}}"})
+    {
+        var good=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bus[6:3]",actual),"slice.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(good.TryGetValue(out _,out var whyGood),whyGood?.Message ?? actual);
+    }
 });
 
 RunTest("module_instances_are_distinct_and_indexed", () =>
@@ -18337,6 +18340,23 @@ RunTest("default_operation_fills_every_element", () =>
     foreach (var value in new[] { "{a, b}", "{2{a}}", "a + 4'd1", "(a ? b : a)", "8'(a)", "~a" })
         AssertEq(Value(value), ((long)UhdmVpi.VpiAssignmentPatternOp, 2), value);
     AssertEq(Value("a"), (0L, 0), "a name");
+});
+
+RunTest("concatenation_of_one_signed_value_is_kept", () =>
+{
+    // {a} is unsigned, so a can't stand in for it.
+    static bool Kept(string declaration, string value)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {declaration}; initial y = {{{value}}}; endmodule", "one.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{value}: {error?.Message}");
+        var right = graph!.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!;
+        return right.ObjectType == UhdmObjectType.Operation && right.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp;
+    }
+    AssertTrue(Kept("logic signed [7:0] a; logic [15:0] y", "a"), "a signed variable");
+    AssertTrue(Kept("int a; longint y", "a"), "an int");
+    AssertTrue(Kept("typedef logic signed [7:0] s_t; s_t a; logic [15:0] y", "a"), "a signed type");
+    AssertTrue(!Kept("logic [7:0] a; logic [15:0] y", "a"), "an unsigned variable");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

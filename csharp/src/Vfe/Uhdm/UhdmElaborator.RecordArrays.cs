@@ -60,7 +60,8 @@ public sealed partial class UhdmElaborator
         private static bool[] ElementSigns(int unpacked,TypeInfo element)
         {
             var signs=new bool[unpacked+Math.Max(1,ElementAxes(element).Length)];
-            signs[unpacked]=element.IsSigned;
+            if (element.PackedLevelSigned is { Length: >0 } levels) levels.CopyTo(signs,unpacked);
+            else signs[unpacked]=element.IsSigned;
             return signs;
         }
 
