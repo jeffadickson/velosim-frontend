@@ -18323,6 +18323,22 @@ RunTest("unknown_digits_reach_every_constant", () =>
     AssertTrue(Run("module t; " + Kinds + "$info(\"%0d %0d %0d %0d %0d %0d %0d\", f(8'h80), f(8'h07), f(8'h45), g(8'h3a), g(8'h21), g(8'h51), g(8'h60)); endmodule").Said.Contains("1 2 3 4 5 6 7"));
 });
 
+RunTest("default_operation_fills_every_element", () =>
+{
+    // Alone, {a, b} would read as the two elements a and b.
+    static (long Kind, int Items) Value(string value)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; logic [3:0] a, b; logic [7:0] w[2]; always_comb w = '{{default: {value}}}; endmodule", "fill.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{value}: {error?.Message}");
+        var right = graph!.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!;
+        return right.ObjectType == UhdmObjectType.Operation ? (right.GetFieldInt("VpiOpType"), right.GetFieldList("Operands").Count) : (0, 0);
+    }
+    foreach (var value in new[] { "{a, b}", "{2{a}}", "a + 4'd1", "(a ? b : a)", "8'(a)", "~a" })
+        AssertEq(Value(value), ((long)UhdmVpi.VpiAssignmentPatternOp, 2), value);
+    AssertEq(Value("a"), (0L, 0), "a name");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
