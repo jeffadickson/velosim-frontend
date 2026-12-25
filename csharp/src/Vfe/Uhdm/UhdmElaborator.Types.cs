@@ -15,6 +15,9 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Names that one range of an enumeration, such as A[0:9], may declare.
+        private const int MaxEnumNames = 1 << 20;
+
         private UhdmNode WrapRefTypespec(UhdmNode? actualTs, UhdmNode parent)
         {
             var rt = db.Create(UhdmObjectType.RefTypespec);
@@ -462,8 +465,12 @@ public sealed partial class UhdmElaborator
                         if (decl.Dimensions.Items.Length > 0 && EvalDimRange(decl.Dimensions.Items[0], scope) is (long sIdx, long eIdx))
                         {
                             long step = sIdx <= eIdx ? 1 : -1;
-                            int count = 0;
-                            for (long idx = sIdx; count < 1024; idx += step, count++)
+                            if ((Int128)Math.Max(sIdx, eIdx) - Math.Min(sIdx, eIdx) >= MaxEnumNames)
+                            {
+                                AddError($"VFE_ENUM_LIMIT {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText} declares more than {MaxEnumNames} names");
+                                continue;
+                            }
+                            for (long idx = sIdx; ; idx += step)
                             {
                                 AddEnumConst(baseName + idx.ToString(System.Globalization.CultureInfo.InvariantCulture), decl, rawFourStateBin);
                                 if (idx == eIdx) break;
@@ -2140,6 +2147,7 @@ public sealed partial class UhdmElaborator
                                 }
                                 if (EvalParamText(ie, pscope, pnode, def.Sm) is string sv)
                                 {
+                                    if (pd.Type.Kind == SyntaxKind.StringType) pscope.DynamicTextParameters.Add(pname);
                                     pscope.StringParams[pname] = sv;
                                     continue;
                                 }
@@ -2562,6 +2570,7 @@ public sealed partial class UhdmElaborator
                     {
                         string k = decl.Name.ValueText;
                         bool overridden = false;
+                        if (pd.Type.Kind == SyntaxKind.StringType) ifaceScope.DynamicTextParameters.Add(k);
                         if (!isLocal)
                         {
                             if (namedStrOv is not null && namedStrOv.TryGetValue(k, out var nsv))

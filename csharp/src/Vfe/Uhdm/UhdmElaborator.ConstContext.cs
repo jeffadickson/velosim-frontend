@@ -722,6 +722,7 @@ public sealed partial class UhdmElaborator
                 if (part.WithRange is not null || !TryEvalConstBits(part.Expression, scope, frame, depth + 1, out var value)) return false;
                 parts.Add(value);
             }
+            if (parts.Sum(p => (long)p.Width) > ConstBits.MaxWidth) return false;
             var bits = ConstBits.Concat(CollectionsMarshal.AsSpan(parts));
             if (stream.OperatorToken.Kind == TokenKind.LeftShift)
             {
