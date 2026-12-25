@@ -3010,7 +3010,9 @@ public sealed partial class UhdmElaborator
             while (true)
             {
                 var iterScope = new ScopeContext { Parent = parent };
+                cur = (int)cur; // A genvar has the size and sign of an integer (IEEE 1800-2023 27.4)
                 iterScope.Params[varName] = cur;
+                iterScope.WideParams[varName] = ConstBits.FromI64(cur, 32, true);
                 if (GenerateCondition(lg.StopExpr, iterScope) is not bool more)
                 {
                     GenerateError(lg.StopExpr, "the condition of a generate loop isn't a constant", parentNode, sm);
@@ -3051,7 +3053,7 @@ public sealed partial class UhdmElaborator
                 pa.Parent = gs;
                 SetLoc(pa, lg.Identifier, sm);
                 pa.SetRef("Lhs", p);
-                pa.SetRef("Rhs", MakeUIntConst(cur));
+                pa.SetRef("Rhs", MakeUIntConst(cur, 32, true));
                 gs.AddListRef("Param_assigns", pa);
                 iterScope.Decls[varName] = p;
 

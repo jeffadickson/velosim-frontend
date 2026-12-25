@@ -69,8 +69,8 @@ public sealed partial class UhdmElaborator
             return selected < axes.Length && axes.Length <= 32 ? new PackedShape(axes[selected..], record) : null;
         }
 
-        // The shape of the variable, element or member that an assignment writes.
-        private PackedShape? ShapeOfTarget(ExpressionSyntax target, ScopeContext scope)
+        // The shape of the variable, element or member that an assignment writes, or of the array that holds it.
+        private PackedShape? ShapeOfTarget(ExpressionSyntax target, ScopeContext scope, bool holder = false)
         {
             List<ElementSelectSyntax> selects = [];
             target = StripParens(target);
@@ -85,6 +85,11 @@ public sealed partial class UhdmElaborator
                 ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } => member.Selectors.Items,
                 _ => []
             });
+            if (holder)
+            {
+                if (selects is not [.., { Selector: BitSelectSyntax }]) return null;
+                selects.RemoveAt(selects.Count - 1);
+            }
             if ((TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } type) return null;
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
             int unpacked;

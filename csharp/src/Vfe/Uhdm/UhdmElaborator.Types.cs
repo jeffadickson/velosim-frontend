@@ -802,7 +802,7 @@ public sealed partial class UhdmElaborator
                 allDims.AddRange(btd.PackedDims);
             else if (btd.HasExplicitRange)
                 allDims.Add((btd.Left, btd.Right));
-            else if (baseW > 1)
+            else if (baseW > 1 || (btd.IsSigned && UnwrapToStructTypespec(btd.Typespec) is null)) // One signed bit needs a level to carry its sign
                 allDims.Add((baseW - 1, 0));
             long tw = 1;
             foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
