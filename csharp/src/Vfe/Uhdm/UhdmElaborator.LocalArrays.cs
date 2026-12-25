@@ -134,10 +134,11 @@ public sealed partial class UhdmElaborator
                 StripParens(expr) is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax {Items.Count:1} keyed} &&
                 keyed.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} item ? item.Expr : null;
 
-            // One evaluation is enough for a scalar that fills every element. A single element
-            // still needs the array form, or its value would look like one for the whole target.
+            // One name or number that fills every element needs no operand per element. A single element
+            // still needs the array form, or its value would look like one for the whole target. So does
+            // an operation: {a, b} alone reads as the elements a and b.
             if (count>1 && selected==0 && !record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
-                StripParens(broadcast) is not AssignmentPatternExpressionSyntax) return null;
+                IsPlainValue(StripParens(broadcast))) return null;
 
             List<ExpressionSyntax> leaves=[];
             bool Collect(ExpressionSyntax item,int level)
@@ -192,6 +193,10 @@ public sealed partial class UhdmElaborator
             return selected>0 && scope.LookupDecl(name) is { } array && IsFixedArray(array) &&
                 scope.LookupArrayDims(array.Name) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
         }
+
+        // A number, name or selection, which no reader takes for a list of elements.
+        private static bool IsPlainValue(ExpressionSyntax value) => value is LiteralExpressionSyntax or IntegerVectorExpressionSyntax or
+            NameSyntax or MemberAccessExpressionSyntax or ElementSelectExpressionSyntax;
 
         private bool IsKnownName(ExpressionSyntax value,ScopeContext scope) =>
             StripParens(value) is not IdentifierNameSyntax name || scope.LookupDecl(name.Identifier.ValueText) is not null ||
