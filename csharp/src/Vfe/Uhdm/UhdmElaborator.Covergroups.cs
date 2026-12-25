@@ -317,7 +317,7 @@ public sealed partial class UhdmElaborator
                         SyntaxPrinter.VisitTokens(cg.Event, token => usesFormal |= formals.Any(f => f.Name == token.RawText));
                         if (usesFormal) throw new UncountedException("its clocking event depends on an argument");
                         if (owner is not null) finish.Append(CultureInfo.InvariantCulture, $"fork forever begin {Text(cg.Event)} ; vfe_self . sample ( ) ; end join_none\n");
-                        else always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {name} :: vfe_all [ vfe_i ] . sample ( ) ;\n";
+                        else always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {prefix}_sample_{name} ( {name} :: vfe_all [ vfe_i ] ) ;\n";
                         break;
                 }
                 // Options may stand after the coverpoints that take their defaults from them.
@@ -350,7 +350,7 @@ public sealed partial class UhdmElaborator
                     {{(owner is null ? "" : "vfe_owner = vfe_object ; vfe_owner . ")}}{{prefix}}_setup_{{name}} ( this{{Pass(formals)}} ) ;
                     endfunction
                     function void sample ( {{arguments}} ) ;
-                    if ( vfe_on ) {{(owner is null ? "" : "vfe_owner . ")}}{{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
+                    {{(owner is null ? "" : "vfe_owner . ")}}{{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
                     endfunction
                     static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
                     real sum = 0.0 ; int weight = 0 ;
@@ -367,7 +367,8 @@ public sealed partial class UhdmElaborator
                     {{function}} {{prefix}}_setup_{{name}} ( {{type}} vfe_self{{Declare(formals)}} ) ;
                     {{unset}}{{setup}}{{finish}}endfunction
                     {{function}} {{prefix}}_sample_{{name}} ( {{type}} vfe_self{{Declare(sampled)}} ) ;
-                    {{load}}{{sample}}endfunction
+                    {{load}}if ( ! vfe_self . vfe_on ) return ;
+                    {{sample}}endfunction
                     {{always}}{{(owner is null ? "" : $"{type} {name} ;")}}
                     """;
             }
@@ -468,15 +469,15 @@ public sealed partial class UhdmElaborator
                     {
                         case CoverageOptionSyntax or EmptyMemberSyntax: break;
                         case CoverageBinsSyntax bins:
-                            if (bins.Iff is { } iff) guards.Append(CultureInfo.InvariantCulture, $"{self} . vfe_enabled [ {group} ] = ( {Text(iff.Expr)} ) ? 1 : 0 ;\n");
+                            if (bins.Iff is { } iff) guards.Append(CultureInfo.InvariantCulture, $"{self} . vfe_guard ( {group} , ( {Text(iff.Expr)} ) ? 1 : 0 ) ;\n");
                             Bins(bins, self, group++);
                             break;
                         default: throw new UncountedException("a coverpoint has a member of an unknown kind");
                     }
                 finish.Append(CultureInfo.InvariantCulture, $"{self} . vfe_finish ( ) ;\n");
-                sample.Append(CultureInfo.InvariantCulture, $"{self} . vfe_last . delete ( ) ;\n");
                 if (point.Iff is { } condition) sample.Append(CultureInfo.InvariantCulture, $"if ( {Text(condition.Expr)} ) ");
-                sample.Append(CultureInfo.InvariantCulture, $"begin\n{guards}if ( ! $isunknown ( {value} ) ) {self} . vfe_sample ( {value} ) ;\nend\n");
+                sample.Append(CultureInfo.InvariantCulture, $"begin\n{guards}if ( ! $isunknown ( {value} ) ) {self} . vfe_sample ( {value} ) ; else {self} . vfe_miss ( ) ;\nend\n");
+                if (point.Iff is not null) sample.Append(CultureInfo.InvariantCulture, $"else {self} . vfe_miss ( ) ;\n");
             }
 
             private void Bins(CoverageBinsSyntax bins, string self, int group)
@@ -659,7 +660,7 @@ public sealed partial class UhdmElaborator
                     int kind = bins.Keyword.Kind switch { TokenKind.IgnoreBinsKeyword => 1, TokenKind.IllegalBinsKeyword => 2, _ => 0 };
                     select.Append(CultureInfo.InvariantCulture, $"{number} : return {Select(bins.Expr)} ;\n");
                     sets.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_open ( {kind} , \"{bins.Name.RawText}\" ) ;\n");
-                    if (bins.Iff is { } iff) guards.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_enabled [ {number} ] = ( {Text(iff.Expr)} ) ? 1 : 0 ;\n");
+                    if (bins.Iff is { } iff) guards.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_guard ( {number} , ( {Text(iff.Expr)} ) ? 1 : 0 ) ;\n");
                     number++;
                 }
                 string self = Item(label, "cross", number == 0 ? "" :
@@ -667,8 +668,10 @@ public sealed partial class UhdmElaborator
                 foreach (var source in sources) setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_points . push_back ( vfe_self . {source} ) ;\n");
                 setup.Append(sets);
                 foreach (var option in cross.Members.Items.OfType<CoverageOptionSyntax>()) setup.Append(CultureInfo.InvariantCulture, $"{self} . {Text(option.Expr)} ;\n");
+                string serial = string.Join(" + ", sources.Select(s => $"vfe_self . {s} . vfe_serial"));
+                string key = sources.Aggregate("64'sd0", (k, s) => $"{self} . vfe_key ( {k} , vfe_self . {s} . vfe_only , vfe_self . {s} . vfe_bins )");
                 if (cross.Iff is { } condition) sample.Append(CultureInfo.InvariantCulture, $"if ( {Text(condition.Expr)} ) ");
-                sample.Append(CultureInfo.InvariantCulture, $"begin\n{guards}{self} . vfe_sample ( ) ;\nend\n");
+                sample.Append(CultureInfo.InvariantCulture, $"begin\n{guards}if ( ! {self} . vfe_same ( {serial} ) ) {self} . vfe_sample ( {serial} , {key} ) ;\nend\n");
 
                 // Whether a combination of bins is selected (19.6.1), as an expression in the class of the cross.
                 string Select(BinsSelectExpressionSyntax expression)
@@ -763,13 +766,15 @@ public sealed partial class UhdmElaborator
             endclass
             class RT_point extends RT_item;
               int vfe_width = 64; bit vfe_signed = 0; longint vfe_min; longint vfe_max; longint vfe_members[$];
-              int unsigned vfe_hits[$]; bit vfe_live[$]; int vfe_last[$];
+              int vfe_bins = 0; int unsigned vfe_hits[]; bit vfe_live[];
               bit vfe_enabled[$]; string vfe_names[$]; int vfe_kind; int vfe_count; bit vfe_explicit = 0; bit vfe_ordered = 0;
               longint vfe_lo[$]; longint vfe_hi[$]; longint vfe_mask[$]; int vfe_bin[$]; int vfe_group[$];
               longint vfe_new_lo[$]; longint vfe_new_hi[$]; longint vfe_new_mask[$]; int vfe_default_bin = -1; int vfe_default_group = 0; int vfe_default_kind = 0;
               int vfe_seq_bin[$]; int vfe_seq_group[$]; int vfe_seq_length[$]; longint vfe_seq_state[$]; longint vfe_seq_match[$];
               longint vfe_seq_next[$]; longint vfe_seq_self[$]; int vfe_bin_group[$]; int vfe_sequence_bin = -1; int vfe_sequence_group = 0;
               int vfe_step_seq[$]; int vfe_step_index[$]; longint vfe_step_lo[$]; longint vfe_step_hi[$]; longint vfe_step_mask[$];
+              longint vfe_serial = 0; longint vfe_prev; int vfe_state = 0; int unsigned vfe_again = 0; bit vfe_simple = 0; bit vfe_illegal; int vfe_off = 0;
+              int vfe_number = 0; int vfe_only = -1; int vfe_first; int vfe_others[$]; int vfe_direct[]; longint vfe_low[]; longint vfe_high[]; int vfe_to_bin[]; int vfe_to_group[];
               int vfe_t_length; int vfe_t_first; longint vfe_t_next; longint vfe_t_self; int vfe_t_index[$]; longint vfe_t_lo[$]; longint vfe_t_hi[$]; longint vfe_t_mask[$];
               function new(); super.new(); endfunction
               function bit vfe_le(longint a, longint b);
@@ -787,8 +792,8 @@ public sealed partial class UhdmElaborator
               endfunction
               function int vfe_add_bin();
                 if (vfe_kind != 0) return -vfe_kind;
-                vfe_hits.push_back(0); vfe_live.push_back(1); vfe_bin_group.push_back(vfe_names.size() - 1);
-                return vfe_hits.size() - 1;
+                vfe_bin_group.push_back(vfe_names.size() - 1);
+                return vfe_bins++;
               endfunction
               function void vfe_put(longint low, longint high, longint mask, int bin);
                 vfe_lo.push_back(low); vfe_hi.push_back(high); vfe_mask.push_back(mask); vfe_bin.push_back(bin); vfe_group.push_back(vfe_names.size() - 1);
@@ -827,11 +832,9 @@ public sealed partial class UhdmElaborator
               endfunction
               function void vfe_default();
                 vfe_default_group = vfe_names.size() - 1; vfe_default_kind = vfe_kind; vfe_default_bin = vfe_add_bin();
-                if (vfe_kind == 0) vfe_live[vfe_default_bin] = 0;
               endfunction
               function void vfe_default_sequence();
                 vfe_sequence_group = vfe_names.size() - 1; vfe_sequence_bin = vfe_add_bin();
-                if (vfe_kind == 0) vfe_live[vfe_sequence_bin] = 0;
               endfunction
               function void vfe_transition();
                 vfe_t_length = 0; vfe_t_first = 0; vfe_t_next = 0; vfe_t_self = 0;
@@ -943,6 +946,8 @@ public sealed partial class UhdmElaborator
                     end
                   end
                 end
+                vfe_hits = new[vfe_bins]; vfe_live = new[vfe_bins];
+                foreach (vfe_live[b]) vfe_live[b] = b != vfe_default_bin && b != vfe_sequence_bin;
                 // A bin whose values are all ignored or illegal does not count.
                 foreach (vfe_live[b]) if (vfe_live[b]) begin
                   ignored = 0;
@@ -953,18 +958,33 @@ public sealed partial class UhdmElaborator
                   if (ignored) vfe_live[b] = 0;
                 end
                 vfe_order();
+                // The bins of a value are the same each time, except where sequences are counted.
+                vfe_simple = vfe_seq_bin.size() == 0 && vfe_sequence_bin == -1;
+                // Most coverpoints are narrow, and their bins can be read from a table.
+                if (vfe_simple && vfe_counted && vfe_ordered && vfe_width <= 8) begin
+                  vfe_direct = new[1 << vfe_width];
+                  foreach (vfe_direct[v]) begin
+                    number = vfe_find(vfe_norm(v));
+                    if (number != -1) number = vfe_to_bin[number];
+                    vfe_direct[v] = number >= 0 && vfe_live[number] ? number : -1;
+                  end
+                end
               endfunction
               // Whether the ranges are in order without overlap, so that a value belongs to one bin at most.
               function void vfe_order();
                 vfe_ordered = 1;
                 foreach (vfe_bin[i]) if (vfe_mask[i] != -64'sd1 || (i > 0 && vfe_le(vfe_lo[i], vfe_hi[i - 1]))) begin vfe_ordered = 0; return; end
+                vfe_to_bin = new[vfe_bin.size()]; vfe_to_group = new[vfe_bin.size()];
+                foreach (vfe_bin[i]) begin vfe_to_bin[i] = vfe_bin[i]; vfe_to_group[i] = vfe_group[i]; end
+                vfe_low = new[vfe_bin.size()]; vfe_high = new[vfe_bin.size()];
+                foreach (vfe_bin[i]) begin vfe_low[i] = vfe_lo[i]; vfe_high[i] = vfe_hi[i]; end
               endfunction
               function int vfe_find(longint v);
-                int first = 0; int last = vfe_bin.size() - 1; int middle;
+                int first = 0; int last = vfe_low.size() - 1; int middle;
                 while (first <= last) begin
                   middle = (first + last) / 2;
-                  if (!vfe_le(vfe_lo[middle], v)) last = middle - 1;
-                  else if (!vfe_le(v, vfe_hi[middle])) first = middle + 1;
+                  if (!vfe_le(vfe_low[middle], v)) last = middle - 1;
+                  else if (!vfe_le(v, vfe_high[middle])) first = middle + 1;
                   else return middle;
                 end
                 return -1;
@@ -981,15 +1001,52 @@ public sealed partial class UhdmElaborator
                 return 0;
               endfunction
               function void vfe_count_bin(int bin, int group);
-                if (bin == -2) $error("illegal bin %s.%s was hit", vfe_name, vfe_names[group]);
+                if (bin == -2) begin vfe_illegal = 1; $error("illegal bin %s.%s was hit", vfe_name, vfe_names[group]); end
                 if (bin < 0) return;
                 vfe_hits[bin]++;
-                if (vfe_live[bin]) vfe_last.push_back(bin);
+                if (!vfe_live[bin]) return;
+                vfe_number++;
+                if (vfe_number == 1) begin vfe_first = bin; vfe_only = bin; end
+                else begin vfe_others.push_back(bin); vfe_only = -1; end
               endfunction
+              // A value that stays the same only adds to vfe_again. vfe_flush gives these samples to the bins of the last one:
+              // vfe_first, and vfe_others when there are more. vfe_only is the bin when there is just one, and -1 otherwise.
+              // vfe_state: 1 when the last sample can be repeated, 2 when it was left out. vfe_serial tells crosses that the bins are new.
               function void vfe_sample(longint value);
-                int seen = -1; bit found = 0; bit pending = 0; int last_bin = -1; int last_group = -1; longint v = value; longint moved;
+                if (vfe_state == 1 && value == vfe_prev && vfe_on) vfe_again++; else vfe_sample_other(value);
+              endfunction
+              function void vfe_sample_other(longint value);
+                int bin;
+                if (vfe_direct.size() != 0 && vfe_off == 0 && vfe_on) begin
+                  bin = vfe_direct[value & (vfe_direct.size() - 1)];
+                  if (bin >= 0) begin
+                    vfe_prev = value;
+                    if (vfe_state == 1 && bin == vfe_only) begin vfe_again++; return; end
+                    vfe_renew(1); vfe_number = 1; vfe_first = bin; vfe_only = bin; vfe_hits[bin]++;
+                    return;
+                  end
+                end
+                vfe_renew(0);
                 if (!vfe_counted || !vfe_on) return;
-                v = vfe_norm(v);
+                vfe_prev = value; vfe_illegal = 0;
+                vfe_look(vfe_norm(value));
+                if (vfe_simple && !vfe_illegal) vfe_state = 1;
+              endfunction
+              function void vfe_flush();
+                if (vfe_again == 0) return;
+                if (vfe_number != 0) vfe_hits[vfe_first] += vfe_again;
+                if (vfe_number > 1) foreach (vfe_others[i]) vfe_hits[vfe_others[i]] += vfe_again;
+                vfe_again = 0;
+              endfunction
+              function void vfe_renew(int state);
+                vfe_flush();
+                if (vfe_number > 1) vfe_others.delete();
+                vfe_number = 0; vfe_only = -1; vfe_serial++; vfe_state = state;
+              endfunction
+              function void vfe_miss(); if (vfe_state != 2) vfe_renew(2); endfunction
+              function void vfe_guard(int group, bit on); if (vfe_enabled[group] != on) begin vfe_enabled[group] = on; vfe_off += on ? -1 : 1; if (vfe_state == 1) vfe_state = 0; end endfunction
+              function bit vfe_transitions(longint v);
+                bit found = 0; bit pending = 0; int last_bin = -1; int last_group = -1; longint moved;
                 foreach (vfe_seq_match[s]) vfe_seq_match[s] = 0;
                 foreach (vfe_step_seq[i]) if (vfe_step_mask[i] == -64'sd1 ? vfe_le(vfe_step_lo[i], v) && vfe_le(v, vfe_step_hi[i])
                     : (v & vfe_step_mask[i] & vfe_ones()) == (vfe_step_lo[i] & vfe_ones())) vfe_seq_match[vfe_step_seq[i]] |= 64'sd1 <<< vfe_step_index[i];
@@ -1005,11 +1062,15 @@ public sealed partial class UhdmElaborator
                   if (vfe_seq_state[s] != 0) pending = 1;
                 end
                 if (vfe_sequence_bin != -1 && !found && !pending && vfe_enabled[vfe_sequence_group]) vfe_count_bin(vfe_sequence_bin, vfe_sequence_group);
+                return found;
+              endfunction
+              function void vfe_look(longint v);
+                int seen = -1; bit found = vfe_simple ? 0 : vfe_transitions(v);
                 if (vfe_ordered) begin
                   seen = vfe_find(v);
-                  if (seen != -1 && vfe_enabled[vfe_group[seen]]) begin
-                    vfe_count_bin(vfe_bin[seen], vfe_group[seen]);
-                    if (vfe_bin[seen] < 0) return;
+                  if (seen != -1 && (vfe_off == 0 || vfe_enabled[vfe_to_group[seen]])) begin
+                    vfe_count_bin(vfe_to_bin[seen], vfe_to_group[seen]);
+                    if (vfe_to_bin[seen] < 0) return;
                     found = 1;
                   end
                 end
@@ -1060,6 +1121,7 @@ public sealed partial class UhdmElaborator
               endfunction
               virtual function int vfe_hit_bins();
                 int n = 0;
+                vfe_flush();
                 foreach (vfe_hits[i]) if (vfe_live[i] && vfe_hits[i] >= option.at_least) n++;
                 return n;
               endfunction
@@ -1073,6 +1135,7 @@ public sealed partial class UhdmElaborator
               RT_point vfe_points[$]; int unsigned vfe_hits[longint];
               int vfe_kinds[$]; string vfe_names[$]; bit vfe_enabled[$]; int unsigned vfe_bin_hits[$]; int vfe_sizes[$]; int vfe_automatic = 0; bit vfe_ready = 0;
               int vfe_set_id[$]; longint vfe_set_lo[$]; longint vfe_set_hi[$]; longint vfe_chosen[longint];
+              longint vfe_keys[$]; longint vfe_single = -1; longint vfe_seen; bit vfe_steady = 0; int unsigned vfe_again = 0; bit vfe_illegal; bit vfe_sized = 0; bit vfe_plain = 0; int unsigned vfe_dense[];
               function new(); super.new(); endfunction
               virtual function bit vfe_select(int vfe_which, int vfe_t[$]); return 0; endfunction
               function void vfe_open(int kind, string name);
@@ -1115,41 +1178,80 @@ public sealed partial class UhdmElaborator
                   if (number < 0) break;
                 end
               endfunction
-              function void vfe_hit(longint key);
-                int t[$]; longint rest = key; longint found = 0;
+              function void vfe_choose_for(longint key);
+                int t[$]; longint rest = key;
+                for (int i = vfe_points.size() - 1; i >= 0; i--) begin t.push_front(int'(rest % vfe_points[i].vfe_bins)); rest = rest / vfe_points[i].vfe_bins; end
+                vfe_chosen[key] = vfe_choose(t);
+              endfunction
+              function void vfe_hit(longint key, int unsigned times);
+                longint found = 0;
                 if (vfe_kinds.size() != 0) begin
-                  if (!vfe_chosen.exists(key)) begin
-                    for (int i = vfe_points.size() - 1; i >= 0; i--) begin t.push_front(int'(rest % vfe_points[i].vfe_hits.size())); rest = rest / vfe_points[i].vfe_hits.size(); end
-                    vfe_chosen[key] = vfe_choose(t);
-                  end
+                  if (!vfe_chosen.exists(key)) vfe_choose_for(key);
                   found = vfe_chosen[key];
                   if (found != 0) begin
                     foreach (vfe_kinds[w]) if (((found >> w) & 64'sd1) != 0 && vfe_enabled[w]) begin
-                      vfe_bin_hits[w]++;
-                      if (vfe_kinds[w] == 2) $error("illegal bin %s.%s was hit", vfe_name, vfe_names[w]);
+                      vfe_bin_hits[w] += times;
+                      if (vfe_kinds[w] == 2) begin vfe_illegal = 1; $error("illegal bin %s.%s was hit", vfe_name, vfe_names[w]); end
                     end
                     return;
                   end
                 end
+                if (vfe_dense.size() != 0) begin vfe_dense[key] += times; return; end
                 if (!vfe_hits.exists(key)) vfe_hits[key] = 0;
-                vfe_hits[key]++;
+                vfe_hits[key] += times;
               endfunction
-              function void vfe_sample();
-                longint keys[$]; longint grown[$]; RT_point p;
+              function void vfe_flush();
+                int unsigned times = vfe_again;
+                if (times == 0) return;
+                vfe_again = 0;
+                vfe_repeat(times);
+              endfunction
+              function void vfe_guard(int bin, bit on); if (vfe_enabled[bin] != on) begin vfe_flush(); vfe_enabled[bin] = on; vfe_steady = 0; end endfunction
+              // A small cross keeps a counter for each combination, a large one only for those that were hit.
+              function void vfe_size();
+                longint total = 1;
+                vfe_sized = 1;
+                foreach (vfe_points[i]) begin total *= vfe_points[i].vfe_bins; if (total > 4096) return; end
+                vfe_dense = new[total]; vfe_plain = vfe_kinds.size() == 0;
+              endfunction
+              // The serial numbers of the coverpoints add up to the same as last time when none of them has found other bins.
+              function bit vfe_same(longint serial);
+                if (!vfe_steady || serial != vfe_seen || !vfe_on) return 0;
+                vfe_again++;
+                return 1;
+              endfunction
+              // The number of a combination of one bin from each coverpoint, and -1 when some coverpoint has none or several.
+              function longint vfe_key(longint key, int only, int size); return key < 0 || only < 0 ? -64'sd1 : key * size + only; endfunction
+              function void vfe_sample(longint serial, longint key);
+                if (vfe_plain && key >= 0 && vfe_on) begin vfe_dense[key]++; return; end
+                vfe_flush(); vfe_steady = 0; vfe_single = key;
                 if (!vfe_on) return;
-                keys.push_back(0);
+                if (!vfe_sized) vfe_size();
+                vfe_seen = serial; vfe_illegal = 0;
+                if (key < 0) vfe_combine();
+                vfe_repeat(1);
+                vfe_steady = !vfe_illegal;
+              endfunction
+              function void vfe_repeat(int unsigned times);
+                if (vfe_single >= 0) vfe_hit(vfe_single, times); else foreach (vfe_keys[k]) vfe_hit(vfe_keys[k], times);
+              endfunction
+              function void vfe_combine();
+                longint grown[$]; RT_point p;
+                vfe_keys.delete(); vfe_keys.push_back(0);
                 foreach (vfe_points[i]) begin
                   p = vfe_points[i];
                   grown.delete();
-                  foreach (keys[k]) foreach (p.vfe_last[b]) grown.push_back(keys[k] * p.vfe_hits.size() + p.vfe_last[b]);
-                  keys = grown;
+                  foreach (vfe_keys[k]) for (int b = 0; b < p.vfe_number; b++) grown.push_back(vfe_keys[k] * p.vfe_bins + (b == 0 ? p.vfe_first : p.vfe_others[b - 1]));
+                  vfe_keys = grown;
                 end
-                foreach (keys[k]) vfe_hit(keys[k]);
               endfunction
               virtual function int vfe_hit_bins();
                 int n = 0;
-                vfe_prepare();
-                if (vfe_kinds.size() == 0 || option.cross_retain_auto_bins) foreach (vfe_hits[k]) if (vfe_hits[k] >= option.at_least) n++;
+                vfe_prepare(); vfe_flush();
+                if (vfe_kinds.size() == 0 || option.cross_retain_auto_bins) begin
+                  foreach (vfe_hits[k]) if (vfe_hits[k] >= option.at_least) n++;
+                  foreach (vfe_dense[k]) if (vfe_dense[k] != 0 && vfe_dense[k] >= option.at_least) n++;
+                end
                 foreach (vfe_kinds[w]) if (vfe_kinds[w] == 0 && vfe_sizes[w] != 0 && vfe_bin_hits[w] >= option.at_least) n++;
                 return n;
               endfunction
