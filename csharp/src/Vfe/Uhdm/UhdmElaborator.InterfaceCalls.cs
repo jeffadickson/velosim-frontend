@@ -137,11 +137,12 @@ public sealed partial class UhdmElaborator
             {
                 foreach (var arg in args.Parameters.Nodes)
                 {
-                    if (arg is OrderedArgumentSyntax ordered)
+                    // An argument left out between two commas takes its default (IEEE 1800-2023 13.5.3).
+                    if (arg is OrderedArgumentSyntax or EmptyArgumentSyntax)
                     {
                         if (sawNamed) return Reject("positional argument follows named argument");
                         if (pos>=formals.Count) return Reject("too many arguments");
-                        if (UnwrapPropExpr(ordered.Expr) is { } expr) bound[pos]=expr;
+                        if (arg is OrderedArgumentSyntax ordered && UnwrapPropExpr(ordered.Expr) is { } expr) bound[pos]=expr;
                         assigned[pos]=true;
                         pos++;
                     }
