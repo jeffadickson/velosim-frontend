@@ -294,6 +294,7 @@ public sealed partial class UhdmElaborator
                         width = Math.Max(width, otherW);
                         signed &= otherS;
                     }
+                    else if (frame is null && NamesVariable(other, scope)) return false; // Its width may matter, so this waits for run time.
                     return true;
                 }
                 default:
@@ -397,11 +398,27 @@ public sealed partial class UhdmElaborator
         }
 
         // The type of an operand that reads variables.
+        // Whether an expression is a variable, or a part of one.
+        private static bool NamesVariable(ExpressionSyntax expr, ScopeContext scope)
+        {
+            for (ExpressionSyntax? e = StripConstWrappers(expr);;)
+                switch (e)
+                {
+                    case ElementSelectExpressionSyntax select: e = select.Left; break;
+                    case MemberAccessExpressionSyntax member: e = member.Left; break;
+                    case ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path: e = path.Left; break;
+                    case IdentifierSelectNameSyntax select: return scope.LookupDecl(select.Identifier.ValueText) is not null;
+                    case IdentifierNameSyntax name: return scope.LookupDecl(name.Identifier.ValueText) is not null;
+                    default: return false;
+                }
+        }
+
         private bool TryGetVariableType(ExpressionSyntax expr, ScopeContext scope, int depth, out uint width, out bool signed)
         {
             (width, signed) = (0, false);
             if (TryInferExprType(expr, scope, null, new SourceManager(), depth) is not { AliasKind: null, Width: > 0 and <= uint.MaxValue, Typespec: { } typespec } type ||
-                !IsIntegralTypespec(typespec)) return false;
+                UnwrapRefTypespec(typespec) is not { } layout ||
+                !IsIntegralTypespec(layout) && layout.ObjectType != UhdmObjectType.PackedArrayTypespec && !layout.GetFieldBool("VpiPacked")) return false;
             (width, signed) = ((uint)type.Width, type.IsSigned);
             return true;
         }

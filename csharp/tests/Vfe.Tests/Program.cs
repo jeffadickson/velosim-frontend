@@ -17670,6 +17670,21 @@ RunTest("records_and_streams_in_later_instances_use_the_declared_types", () =>
 RunTest("streamed_parts_may_start_anywhere", () =>
     ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
 
+RunTest("choices_have_the_width_of_the_side_not_taken", () =>
+{
+    var db = ElabOk("""
+        module t;
+          typedef struct packed {logic [2:0] x; logic [1:0][11:0] rows;} rec_t; typedef union packed {rec_t r; logic [26:0] bits;} both_t;
+          rec_t r; both_t u; rec_t [3:0] many; logic [2:0][4:0] rows; int i;
+          wire [1:0] a = $signed(0 ? r : 1'd1), b = $signed(1 ? 1'd1 : u), c = $signed(0 ? many[i] : 1'd1), d = $signed(0 ? rows[i] : 1'd1), e = $signed(0 ? r.rows[i] : 1'd1);
+          if ($bits(type(many[1])) != 27 || $bits(type(rows[1])) != 5 || $bits(type(rows[1:0])) != 10 || $bits(type(rows[1][2])) != 1) $error("width of an element");
+        endmodule
+        """, "sides.sv");
+    foreach (var rhs in db.GetFactory(UhdmObjectType.ContAssign).Select(a => a.GetFieldRef("Rhs")))
+        AssertTrue(rhs is not { ObjectType: UhdmObjectType.Constant } || rhs.GetFieldString("VpiValue")!.EndsWith(":1", StringComparison.Ordinal),
+            "a narrow constant would be extended with its sign: " + rhs?.GetFieldString("VpiValue") + " size " + rhs?.GetFieldInt("VpiSize"));
+});
+
 RunTest("specify_parameters_are_local_parameters", () =>
 {
     var db = ElabOk("""
