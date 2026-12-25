@@ -2582,8 +2582,16 @@ public sealed partial class UhdmElaborator
                             anyUnpackedOrWith = true;
                         else if (PackedBits(se.Expression, scope, sm) is long iw && iw > 0 && iw <= long.MaxValue - totalW)
                             totalW += iw;
-                        else
+                        else if (allInstancesKnown && NamesRemoteBits(se.Expression, scope)) { }
+                        else if (allInstancesKnown)
                             return RejectStream("unknown packed source width");
+                        else   // It may name a variable of an instance that is elaborated later.
+                        {
+                            var early = db.Create(UhdmObjectType.Operation);
+                            early.Parent = parent;
+                            lateSelects.Add((early, stc, scope, parent, sm));
+                            return early;
+                        }
                     }
                     var sop = db.Create(UhdmObjectType.Operation);
                     sop.Parent = parent;

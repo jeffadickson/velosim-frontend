@@ -1514,10 +1514,19 @@ public sealed partial class UhdmElaborator
 
         private TypeInfo? ApplyElementSelectType(TypeInfo baseTi, ElementSelectSyntax sel, ScopeContext scope, UhdmNode? owner)
         {
+            // The type of a field has its dimensions only in its declaration.
+            if (baseTi.PackedDims is null && UnwrapRefTypespec(baseTi.Typespec) is { } declared && packedDimsByTs.TryGetValue(declared, out var known))
+            {
+                baseTi.PackedDims = known;
+                baseTi.ElemStructTs ??= elemStructTsByTs.GetValueOrDefault(declared);
+            }
             if (sel.Selector is RangeSelectSyntax rs)
             {
-                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv)
-                    return null;
+                if (EvalConst(rs.Right, scope) is not long rv) return null;
+                // The start of an indexed part select may vary.
+                long lv = 0;
+                if (EvalConst(rs.Left, scope) is long left) lv = left;
+                else if (rs.Kind == SyntaxKind.SimpleRangeSelect || baseTi.InnerAxes is not null) return null;
                 long len = rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : rv;
                 if (len <= 0) return null;
                 if (baseTi.AliasKind is not null)
@@ -1525,7 +1534,7 @@ public sealed partial class UhdmElaborator
                     var range = rs.Kind == SyntaxKind.SimpleRangeSelect ? (lv, rv) : (0L, len - 1);
                     return baseTi with { AliasRange = range, AliasDims = [range] };
                 }
-                return MakeVecType(len, false, baseTi.IsTwoState, owner);
+                return MakeVecType(len * PackedElementWidth(baseTi), false, baseTi.IsTwoState, owner);
             }
             if (sel.Selector is BitSelectSyntax)
             {
@@ -1549,9 +1558,22 @@ public sealed partial class UhdmElaborator
                     bts.Parent = owner;
                     return new TypeInfo { Typespec = bts, Width = 8, IsSigned = false, IsTwoState = true, VarKind = UhdmObjectType.ByteVar };
                 }
-                return MakeVecType(1, false, baseTi.IsTwoState, owner);
+                long width = PackedElementWidth(baseTi);
+                if (baseTi.PackedDims is not { Length: > 0 } dims || width == 1) return MakeVecType(width, false, baseTi.IsTwoState, owner);
+                if (baseTi.ElemStructTs is { } record && PackedRecordAxes(baseTi) == 1)
+                    return new TypeInfo { Typespec = record, Width = width, IsTwoState = baseTi.IsTwoState,
+                        VarKind = record.ObjectType == UhdmObjectType.UnionTypespec ? UhdmObjectType.UnionVar : UhdmObjectType.StructVar };
+                return MakeVecType(width, false, baseTi.IsTwoState, owner) with { PackedDims = dims[1..], ElemStructTs = baseTi.ElemStructTs };
             }
             return null;
+        }
+
+        // How many bits one index of a packed value selects: a row if it has more dimensions, one bit otherwise.
+        private static long PackedElementWidth(in TypeInfo type)
+        {
+            if (type.PackedDims is not { Length: > 0 } dims) return 1;
+            long count = Math.Abs(dims[0].Left - dims[0].Right) + 1;
+            return type.Width > count && type.Width % count == 0 ? type.Width / count : 1;
         }
 
         private TypeInfo? TryInferExprType(ExpressionSyntax? expr, ScopeContext scope, UhdmNode? owner, SourceManager sm, int depth = 0)
