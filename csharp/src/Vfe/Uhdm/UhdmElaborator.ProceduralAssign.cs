@@ -117,7 +117,7 @@ public sealed partial class UhdmElaborator
             node.Parent = parent;
             SetLoc(node, syntax, sm);
             node.SetRef("Lhs", LowerExpr(target, scope, node, sm));
-            if (value is not null) node.SetRef("Rhs", LowerExpr(value, scope, node, sm));
+            if (value is not null) node.SetRef("Rhs", LowerAssigned(value, target, scope, node, sm));
             return node;
         }
 
