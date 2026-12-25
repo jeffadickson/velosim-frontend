@@ -838,8 +838,10 @@ public sealed class Lexer
                     case 'v': val.Append('\v'); break;
                     case 'f': val.Append('\f'); break;
                     case 'a': val.Append('\a'); break;
-                    case '\n': break;
-                    case '\r': Consume('\n'); break;
+                    // A backslash joins two lines. Between triple quotes a line may end anyway, so there it only escapes
+                    // the line break, which stays (as Verilator reads it too).
+                    case '\n': if (triple) val.Append('\n'); break;
+                    case '\r': Consume('\n'); if (triple) val.Append('\n'); break;
                     case >= '0' and <= '7':
                         int code = CharInfo.GetDigitValue(esc);
                         if (!AtEnd && CharInfo.IsOctalDigit(Peek(0)))

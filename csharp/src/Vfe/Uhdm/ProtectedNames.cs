@@ -44,59 +44,115 @@ internal sealed class ProtectedNames
         throw new InvalidDataException("Identifier projection exhausted");
     }
 
-    private string Qualified(string value)
+    // A name may be a path, such as t.g[1].x or pkg::cls. Its scope boundaries, indices and library prefix
+    // (work@, liba@) stay, because the reader follows them.
+    private string Hidden(string value)
     {
-        // Preserve the graph's scope boundaries and library prefix (e.g. work@, liba@).
-        int at = value.IndexOf('@');
-        string library = at > 0 ? value[..(at + 1)] : "";
+        if (value.StartsWith("std::",StringComparison.Ordinal) || value.StartsWith("vfe.",StringComparison.Ordinal)) return value;
+        int at=value.IndexOf('@');
+        string library=at>0 ? value[..(at+1)] : "";
         var path=value[library.Length..].Split("::",StringSplitOptions.None);
         for (int i=0;i<path.Length;i++)
-            path[i]=string.Join(".",path[i].Split('.').Select(Name));
+            path[i]=string.Join(".",path[i].Split('.').Select(Segment));
         return library+string.Join("::",path);
+    }
+
+    private string Segment(string value)
+    {
+        if (s_languageNames.Contains(value)) return value;
+        int index=value.EndsWith(']') ? value.IndexOf('[') : -1;
+        return index>0 && value.AsSpan(index).IndexOfAnyExcept("[]-:0123456789")<0 ? Name(value[..index])+value[index..] : Name(value);
+    }
+
+    // Names that the language gives a meaning. They say nothing about the source, and the reader has to know them.
+    // They stay the same everywhere, because a source may use one of them for a declaration of its own.
+    private static readonly HashSet<string> s_languageNames=new(StringComparer.Ordinal)
+    {
+        "$unit","$root","this","super","new","std","process","semaphore","mailbox","local",
+        "randomize","srandom","rand_mode","constraint_mode","pre_randomize","post_randomize","get_randstate","set_randstate",
+        "size","num","exists","delete","insert","first","last","next","prev","name","push_front","push_back","pop_front","pop_back",
+        "find","find_index","find_first","find_first_index","find_last","find_last_index","min","max","unique","unique_index",
+        "sort","rsort","reverse","shuffle","sum","product","and","or","xor","map","item","index",
+        "len","getc","putc","toupper","tolower","compare","icompare","substr","atoi","atohex","atooct","atobin","atoreal",
+        "itoa","hextoa","octtoa","bintoa","realtoa",
+        "self","status","kill","await","suspend","resume","get","put","peek","try_get","try_put","try_peek",
+        "triggered","matched","sample","get_coverage","get_inst_coverage","set_inst_name","start","stop","option","type_option",
+        // Keys of assignment patterns.
+        "default","bit","logic","reg","byte","shortint","int","longint","integer","time","real","shortreal","realtime","string",
+        // The front end's own spelling of array and object construction.
+        "__new_array__","__empty_queue__","__copy_new__","__vfe_string_path__","assoc_string","assoc_wildcard","assoc_class","assoc_int","__vfe_tag","__vfe_all","__vfe_hit","__vfe_unit_top",
+    };
+
+    // Numbers, ranges and scales, such as 5, -9/-12, 7:0 or 1,2.
+    private static bool SaysNoName(string value)=>value.All(c=>char.IsAsciiDigit(c) || " -,:./".Contains(c));
+
+    private string AttributeSymbol(UhdmNode node,string field,string value)
+    {
+        string kind=node.Name;
+        // An attribute of the source is only a note. Its text could say anything.
+        if (!kind.StartsWith("vfe.",StringComparison.Ordinal)) return field=="VpiName" ? Name(value) : "vfe.redacted.1";
+        if (field=="VpiName" || SaysNoName(value)) return value;
+        switch (kind)
+        {
+            // Each of these names a member or an event.
+            case "vfe.pure_method.1" or "vfe.implicit_constraint.1" or "vfe.pure_constraint.1" or "vfe.event.init.1" or
+                "vfe.mailbox.1" or "vfe.record_columns.1":
+                return value=="untyped" ? value : Hidden(value);
+            case "vfe.dpi_open_array.1" when value.LastIndexOf(':') is > 0 and var colon:
+                return Hidden(value[..colon])+value[colon..];
+            // The linker looks for this name in code that isn't protected.
+            case "vfe.dpi_cname":
+            // The number of a block without a name.
+            case "vfe.unnamed_block.1":
+            // The word "default" and scales.
+            case "vfe.time_literals.1":
+                return value;
+        }
+        // Others carry a line of the source, for people only.
+        return "vfe.redacted.1";
     }
 
     internal string Symbol(UhdmNode node,string field,string value)
     {
         if (value.Length==0) return value;
-        if (node.ObjectType==UhdmObjectType.Attribute)
-        {
-            if (node.Name is "vfe.hard_intervals.1" or "vfe.hard_intervals.9")
-            {
-                if (field=="VpiName") return value;
-                if (field=="VpiValue") return "vfe.redacted.1";
-            }
-            if (node.Name=="vfe.random_fields" && (field=="VpiName" ||
-                field=="VpiValue" && value.All(char.IsAsciiDigit))) return value;
-            // The number of a block without a name says nothing about the source.
-            // Neither do markers that carry no name.
-            if (node.Name is "vfe.unnamed_block.1" or "vfe.static_local.1" or "vfe.nested_array.1" or
-                "vfe.general_constraint.1" or "vfe.general_draw.1" or "vfe.unsolved_constraint.1" && field is ("VpiName" or "VpiValue")) return value;
-            throw new InvalidDataException("Unsupported attribute in identifier-protected output");
-        }
+        if (node.ObjectType==UhdmObjectType.Attribute) return AttributeSymbol(node,field,value);
         // String literals are runtime data. Name-dependent display formats
         // require additional treatment, so keep those graphs out of this path.
-        if (node.ObjectType==UhdmObjectType.Constant && field is "VpiValue" or "VpiDecompile")
+        if (field=="VpiValue" || field=="VpiDecompile" && node.ObjectType is UhdmObjectType.Constant or UhdmObjectType.EnumConst)
         {
             if (value.Contains("%m",StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Hierarchical format in identifier-protected output");
             return value;
         }
-        if (field=="VpiName")
+        switch (field)
         {
-            if (node.ObjectType==UhdmObjectType.VoidTypespec && value=="velosim frontend capability: union tags v1" ||
-                node.ObjectType==UhdmObjectType.RefObj && value is "this" or "super" ||
-                node.ObjectType is UhdmObjectType.SysTaskCall or UhdmObjectType.SysFuncCall &&
-                    (value.StartsWith('$') || value.StartsWith("vfe.",StringComparison.Ordinal)) ||
-                node.ObjectType is UhdmObjectType.FuncCall or UhdmObjectType.MethodFuncCall or UhdmObjectType.MethodTaskCall &&
-                    value is "new" or "randomize" or "srandom" or "rand_mode" or "constraint_mode")
+            case "VpiName":
+                if (node.ObjectType==UhdmObjectType.VoidTypespec && value=="velosim frontend capability: union tags v1" ||
+                    node.ObjectType is UhdmObjectType.SysTaskCall or UhdmObjectType.SysFuncCall && value.StartsWith('$'))
+                    return value;
+                return Hidden(value);
+            case "VpiEndLabel" or "VpiFullName" or "VpiDefName":
+                return Hidden(value);
+            // Library names already appear as the preserved VpiDefName prefix, and the linker looks for DPI names.
+            case "VpiLibrary" or "VpiDPICIdentifier":
                 return value;
-            if (value is "randomize" or "srandom" or "constraint_mode" or "rand_mode" or "new" or "this" or "super")
-                throw new InvalidDataException("Ambiguous built-in in identifier-protected output");
-            return Name(value);
+            // The class of an associative array's index.
+            case "VpiDecompile" when value is "string" or "class" or "int" or "wildcard" || value.StartsWith("vfe.",StringComparison.Ordinal):
+                return value;
+            case "VpiDelay" when IsNumericDelay(value):
+                return value;
+            // The graph also holds the expression of such a delay.
+            case "VpiDelay":
+                return "#"+Name(value);
         }
-        if (field is "VpiFullName" or "VpiDefName") return Qualified(value);
-        // Library names already appear as the preserved VpiDefName prefix.
-        if (field=="VpiLibrary") return value;
-        throw new InvalidDataException("Unsupported symbol in identifier-protected output");
+        throw new InvalidDataException($"Unsupported {field} of {node.ObjectType} in identifier-protected output");
+    }
+
+    private static bool IsNumericDelay(string value)
+    {
+        var text=value.AsSpan().TrimStart('#').Trim();
+        foreach (string unit in new[]{"step","ms","us","ns","ps","fs","s"})
+            if (text.EndsWith(unit,StringComparison.Ordinal)) { text=text[..^unit.Length]; break; }
+        return text.Length!=0 && text.IndexOfAnyExcept("0123456789_.")<0;
     }
 }

@@ -1679,7 +1679,7 @@ public sealed partial class UhdmElaborator
                         return new ElaborationResult(db, db.Errors);
                     }
                 }
-                else if (modules.Count == 0 && udps.ContainsKey(options.TopModule))
+                else if (udps.ContainsKey(options.TopModule))
                 {
                     ElaborateUdpDefinitions(design);
                     if (udpDefnNodes.TryGetValue(options.TopModule, out var udpTopDef))

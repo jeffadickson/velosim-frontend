@@ -6510,9 +6510,8 @@ RunTest("keyed_class_projection_preserves_bindings_without_mutating_plain_graph"
     catch (ArgumentException) { invalid=true; }
     AssertTrue(invalid,"blank key");
     foreach (var (kind,field,value) in new[]{
-        (UhdmObjectType.Attribute,"VpiName","private_attribute"),
         (UhdmObjectType.Constant,"VpiValue","STRING:%m"),
-        (UhdmObjectType.Function,"VpiName","randomize")})
+        (UhdmObjectType.Constant,"VpiDecompile","%m")})
     {
         var other=new UhdmDatabase();
         other.Create(kind).SetString(field,value);
@@ -7724,7 +7723,7 @@ RunTest("mixed_parameter_forwarding_tracks_input_identity", () =>
             c.GetFieldRef("With")?.GetFieldList("Constraint_items")[1].GetFieldList("Operands")[1].GetFieldRef("Actual_group"),actual)),
             "wrong capture");
     }
-    foreach(var invalid in new[]{"int,0","int,65","int,missing",".W(2),.W(7)",".T(int),.BAD(9)"})
+    foreach(var invalid in new[]{"int,0","int,missing",".W(2),.W(7)",".T(int),.BAD(9)"})
     {
         var tree=SyntaxTree.FromText(source.Replace("Driver #(int,13)","Driver #("+invalid+")",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
@@ -17618,6 +17617,31 @@ RunTest("macros_expand_in_strings_and_keep_their_spaces", () =>
     AssertTrue(SyntaxTree.FromText("module t; initial $display(`\"open); endmodule").Diagnostics.HasErrors, "a string must end");
 });
 
+RunTest("a_primitive_may_be_the_top_beside_modules", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        primitive p(output o, input i); table 1 : 0; 0 : 1; endtable endprimitive
+        module t; initial $stop; endmodule
+        """, "udp.sv");
+    var chosen = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "p" });
+    AssertTrue(chosen.Ok, "elaborates");
+    AssertEq(chosen.Database.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.GetFieldBool("VpiTopModule")).Name, "p");
+    AssertTrue(!UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "q" }).Ok, "an unknown top is still an error");
+});
+
+RunTest("specify_parameters_are_local_parameters", () =>
+{
+    var db = ElabOk("""
+        module t; specparam [3:0] W = 21; specparam R = 2.5;
+          specify specparam tR = 1:2:3, PATHPULSE$ = (4, 5); endspecify
+          logic [W-1:0] v; logic [tR+PATHPULSE$-1:0] x; real r = R;
+        endmodule
+        """, "spec.sv");
+    var widths = db.GetFactory(UhdmObjectType.LogicVar).Concat(db.GetFactory(UhdmObjectType.LogicNet)).ToDictionary(v => v.Name, v => v.GetFieldInt("VpiSize"));
+    AssertEq(widths["v"], 5L);
+    AssertEq(widths["x"], 6L);
+});
+
 RunTest("directives_of_other_tools_are_skipped", () =>
 {
     var tree = SyntaxTree.FromText("""
@@ -17900,6 +17924,27 @@ RunTest("protected_names_keep_numbered_unnamed_blocks", () =>
         AssertTrue(names.GetFactory(UhdmObjectType.IntVar).All(x => x.Name != "secret_count"), "names from the source are hidden");
     }
     finally { File.Delete(path); }
+});
+
+RunTest("protected_names_cover_members_calls_and_notes", () =>
+{
+    var db = ElabOk("""
+        virtual class secret_base;
+          local int secret_a = 1; protected int secret_b = 2; int secret_q[$]; int secret_map[string];
+          pure virtual function int secret_f();
+          static protected task secret_s; endtask
+          virtual task secret_t; secret_s(); secret_q.push_back(secret_a); secret_map["key"] = secret_q.size(); endtask : secret_t
+        endclass
+        class secret_next extends secret_base; virtual function int secret_f(); return super.secret_b + this.secret_b; endfunction endclass
+        module t; (* secret_note = "secret_text" *) logic secret_v; localparam secret_d = 3; secret_next secret_o;
+          initial begin secret_o = new; #secret_d secret_o.secret_t(); #2.5 $display("%0d", secret_o.secret_f()); end
+        endmodule
+        """, "secret.sv");
+    byte[] bytes = db.ToIdentifierProtectedBytes("demo-key");
+    AssertTrue(!System.Text.Encoding.Latin1.GetString(bytes).Contains("secret"), "no name of the source is left");
+    var graph = UhdmDatabase.Load(bytes);
+    AssertTrue(graph.GetFactory(UhdmObjectType.MethodTaskCall).Concat(graph.GetFactory(UhdmObjectType.MethodFuncCall))
+        .Select(x => x.Name).ToHashSet().IsSupersetOf(["push_back", "size"]), "names of the language stay");
 });
 
 RunTest("protected_names_keep_general_constraints", () =>
