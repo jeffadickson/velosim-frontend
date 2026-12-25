@@ -1343,6 +1343,7 @@ public sealed partial class UhdmElaborator
                             foreach (var child in list) pending.Push(child);
                 }
             }
+            ResolveGeneralConstraints();
             ReportRandomizedRules();
             MarkStaticStorage();
             foreach (var cls in classDeclarations)
@@ -1973,8 +1974,8 @@ public sealed partial class UhdmElaborator
                     var block=(rule.Qualifiers.Tokens.Length==0 || sharedRule) && rule.Specifiers.Count==0 ?
                         // Ordered factors share one representation, including
                         // empty ones. A foreign tag breaks the joint solve.
-                        wordPredicates ? WordPredicates(rule.Block,scope,cls,ruleSource) :
-                        ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) :
+                        wordPredicates ? WordPredicates(rule.Block,scope,cls,ruleSource) ?? PendingRule(rule,cls,ruleSource) :
+                        ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) ?? PendingRule(rule,cls,ruleSource) :
                         rule.Block.Items.Count==0 ? EmptyRule() :
                         WholeUnique(rule.Block,scope,cls,ruleSource) ??
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
@@ -2012,7 +2013,7 @@ public sealed partial class UhdmElaborator
                         QueueBounds(rule.Block,scope,cls,ruleSource) ??
                         GuardTree(rule.Block,scope,cls,ruleSource) ??
                         PackedPredicates(rule.Block,scope,cls,ruleSource) ??
-                        UnsolvedRule(rule,scope,cls,ruleSource) : null;
+                        PendingRule(rule,cls,ruleSource) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");
@@ -2028,6 +2029,7 @@ public sealed partial class UhdmElaborator
                     block.GetFieldList("Attributes")[0].SetString("VpiValue",ruleSource.GetLineText(rule.Keyword.Location) ?? string.Empty);
                     // Only a successfully elaborated body discharges an inherited prototype.
                     obligations.Remove(block.Name);
+                    ruleSites.Add(new(cls,block,rule,scope,ruleSource));
                     cls.AddListRef("Constraints",block);
                     continue;
                 }
@@ -2048,6 +2050,14 @@ public sealed partial class UhdmElaborator
                         case TokenKind.ConstKeyword: immutable=true; break;
                     }
                 var type=ResolveDataType(data.Type,scope,cls,sm);
+                // IEEE 1800-2023 18.4.
+                if (UnwrapRefTypespec(type.Typespec) is { } unpacked && !unpacked.GetFieldBool("VpiPacked") &&
+                    (kind!=1 && unpacked.ObjectType==UhdmObjectType.UnionTypespec || kind==3 && unpacked.ObjectType==UhdmObjectType.StructTypespec))
+                {
+                    var at=data.SourceRange.Start;
+                    AddError($"VFE_RANDOM_TYPE {sm.GetFileName(at)}:{sm.GetLineNumber(at)} "+(unpacked.ObjectType==UhdmObjectType.UnionTypespec
+                        ? "an unpacked union cannot be random" : "an unpacked structure cannot be randc"));
+                }
                 foreach (var decl in data.Declarators.Nodes)
                 {
                     if (type.Typespec!=null && matrixLayouts.TryGetValue(type.Typespec,out var matrices))
@@ -2115,7 +2125,16 @@ public sealed partial class UhdmElaborator
                         else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
-                            AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                        {
+                            // Anything else is assigned as a statement in the constructor would assign it.
+                            if (shared) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                            else
+                            {
+                                var value=LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
+                                if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                                field.SetRef("Expr",value);
+                            }
+                        }
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }
                     if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
