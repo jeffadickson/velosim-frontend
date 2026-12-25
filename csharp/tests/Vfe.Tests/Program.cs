@@ -4943,14 +4943,17 @@ RunTest("parameter_slice_cannot_default_on_bad_bounds", () =>
 RunTest("array_connection_rejects_bad_slices", () =>
 {
     string src="module Leaf(input bit [1:0] a); endmodule module t; bit [7:0] bus; int i; Leaf u[2](bus[6:3]); endmodule";
-    foreach(string actual in new[]{"bus[3:6]","bus[8:5]","bus[i+:4]","bus[6:4]","{bus[7:5],bus[1]}"})
+    foreach(string actual in new[]{"bus[3:6]","bus[8:5]","bus[i+:3]","bus[6:4]","{bus[7:5],bus[1:0]}"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bus[6:3]",actual),"slice.sv")],
             new ElaborationOptions{TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_INSTANCE_PORT_WIDTH"),actual);
     }
-    var good=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"slice.sv")],new ElaborationOptions{TopModule="t"});
-    AssertTrue(good.TryGetValue(out _,out var whyGood),whyGood?.Message ?? "good");
+    foreach(string actual in new[]{"bus[6:3]","bus[i+:4]","{bus[7:5],bus[1]}","{2{bus[7:6]}}"})
+    {
+        var good=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bus[6:3]",actual),"slice.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(good.TryGetValue(out _,out var whyGood),whyGood?.Message ?? actual);
+    }
 });
 
 RunTest("module_instances_are_distinct_and_indexed", () =>

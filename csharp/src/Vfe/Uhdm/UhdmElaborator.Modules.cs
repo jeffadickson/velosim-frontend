@@ -4074,13 +4074,15 @@ public sealed partial class UhdmElaborator
             {
                 if (width>0 && direction is (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) &&
                     BindSelectedLane(port,actual,parent,position,count,width,direction==UhdmVpi.VpiInput)) return;
-                if (direction!=UhdmVpi.VpiInput || actual.ObjectType!=UhdmObjectType.Operation)
+                // The place of bus[i +: 4] is only known at run time.
+                bool moves=actual.ObjectType==UhdmObjectType.IndexedPartSelect && actual.GetFieldRef("Base_expr") is { ObjectType: not UhdmObjectType.Constant };
+                if (direction!=UhdmVpi.VpiInput || actual.ObjectType!=UhdmObjectType.Operation && !moves)
                 {
                     Reject("expected constant, in-range packed slices aligned to whole instance ports");
                     return;
                 }
             }
-            if (actual.ObjectType is UhdmObjectType.Operation or UhdmObjectType.Constant && direction==UhdmVpi.VpiInput && width>0 && value is not null)
+            if (actual.ObjectType is UhdmObjectType.Operation or UhdmObjectType.Constant or UhdmObjectType.IndexedPartSelect && direction==UhdmVpi.VpiInput && width>0 && value is not null)
             {
                 // The value of an expression is divided like a vector: the last instance gets its lowest bits.
                 long bits=actual.ObjectType==UhdmObjectType.Constant ? actual.GetFieldInt("VpiSize") : PackedBits(value,parent,sm) ?? 0;
