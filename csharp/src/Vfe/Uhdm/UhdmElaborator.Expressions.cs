@@ -3306,8 +3306,8 @@ public sealed partial class UhdmElaborator
         }
 
         private bool IsSignedIntegral(ExpressionSyntax expr, ScopeContext scope, SourceManager sm) =>
-            LookupContainer(expr, scope) is null &&
-            (StripParens(expr) is not IdentifierNameSyntax id || scope.LookupDecl(id.Identifier.ValueText)?.ObjectType != UhdmObjectType.ArrayVar) &&
+            LookupContainer(StripParens(expr), scope)?.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet) &&
+            (StripParens(expr) is not IdentifierNameSyntax id || scope.LookupArrayDims(id.Identifier.ValueText) is null) &&
             TryInferExprType(expr, scope, null, sm) is { IsSigned: true, AliasKind: null, Typespec: { } type } && IsIntegralTypespec(type);
 
         private UhdmNode LowerConcatList(SeparatedSyntaxList<ExpressionSyntax> exprs, SyntaxNode locSyn,

@@ -203,6 +203,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode NetValue(ExpressionSyntax value, UhdmNode target, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
             NeedsShape(value) && target.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet)
-                ? LowerTyped(value, target.GetFieldRef("Typespec"), scope, parent, sm) : LowerExpr(value, scope, parent, sm);
+                ? LowerTyped(value, target.GetFieldRef("Typespec"), scope, parent, sm)
+                : FixedArrayPattern(target, value, scope, parent, sm) ?? LowerExpr(value, scope, parent, sm);
     }
 }

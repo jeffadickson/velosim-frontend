@@ -18339,6 +18339,23 @@ RunTest("default_operation_fills_every_element", () =>
     AssertEq(Value("a"), (0L, 0), "a name");
 });
 
+RunTest("concatenation_of_one_signed_value_is_kept", () =>
+{
+    // {a} is unsigned, so a can't stand in for it.
+    static bool Kept(string declaration, string value)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {declaration}; initial y = {{{value}}}; endmodule", "one.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out var graph, out var error), $"{value}: {error?.Message}");
+        var right = graph!.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!;
+        return right.ObjectType == UhdmObjectType.Operation && right.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp;
+    }
+    AssertTrue(Kept("logic signed [7:0] a; logic [15:0] y", "a"), "a signed variable");
+    AssertTrue(Kept("int a; longint y", "a"), "an int");
+    AssertTrue(Kept("typedef logic signed [7:0] s_t; s_t a; logic [15:0] y", "a"), "a signed type");
+    AssertTrue(!Kept("logic [7:0] a; logic [15:0] y", "a"), "an unsigned variable");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

@@ -4818,6 +4818,7 @@ public sealed partial class UhdmElaborator
                 scope.Decls[name] = arr;
                 NoteEscapedName(decl, arr);
                 scope.DeclTypes[name] = ti;
+                if (isPort && scope.ArrayDims.TryGetValue(name, out var portShape)) arrayPorts[arr] = (portShape, ti);
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope &&
                     shape==UhdmVpi.VpiStaticArray && scope.ArrayDims.TryGetValue(name,out var dimensions) &&
                     (ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
