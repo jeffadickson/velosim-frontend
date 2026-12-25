@@ -2054,7 +2054,7 @@ public sealed partial class UhdmElaborator
             var pfuncNodes = new ScopeMap<UhdmNode>();
             var pprops = new ScopeMap<PropertyDeclarationSyntax>();
             var pseqs = new ScopeMap<SequenceDeclarationSyntax>();
-            var plets = new ScopeMap<LetDeclarationSyntax>();
+            var plets = new ScopeMap<LetInfo>();
             var pcheckers = new HashSet<string>(StringComparer.Ordinal);
             var funcDeclList = new List<FunctionDeclarationSyntax>();
             var deferredData = new List<DataDeclarationSyntax>();
@@ -2294,7 +2294,7 @@ public sealed partial class UhdmElaborator
                     case LetDeclarationSyntax letDecl:
                     {
                         string letName = letDecl.Identifier.ValueText;
-                        if (letName.Length > 0) plets[letName] = letDecl;
+                        if (letName.Length > 0) pscope.LetDecls[letName] = plets[letName] = new LetInfo(letDecl, pscope);
                         break;
                     }
                     case CheckerDeclarationSyntax chkDecl:

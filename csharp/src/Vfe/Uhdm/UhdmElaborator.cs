@@ -38,6 +38,13 @@ public sealed record ElaborationOptions
     /// </summary>
     public bool UnroundedTimeLiterals { get; init; }
     /// <summary>
+    /// Time unit and precision, as powers of ten of a second, for code without a timescale directive or time unit declaration.
+    /// Time literals become numbers here, so a reader's own default comes too late for them.
+    /// </summary>
+    public (int Unit, int Precision)? DefaultTimeScale { get; init; }
+    /// <summary>Time unit and precision that replace every one in the source.</summary>
+    public (int Unit, int Precision)? TimeScaleOverride { get; init; }
+    /// <summary>
     /// Subroutines and their last formals that take a format string and its values, as $sformatf does. The source can ask
     /// for the same with Verilator's <c>/*verilator sformat*/</c> comment after the formal.
     /// </summary>
@@ -210,6 +217,9 @@ public sealed partial class UhdmElaborator
         }
     }
 
+    /// <summary>A let declaration and the scope it stands in, where the names in its body are looked up.</summary>
+    private sealed record LetInfo(LetDeclarationSyntax Syntax, ScopeContext Scope);
+
     private sealed class ScopeContext
     {
         // Inherited by sequential blocks. Static class methods also have
@@ -226,8 +236,8 @@ public sealed partial class UhdmElaborator
         public int? TimeUnitExp;
         public int? TimePrecExp;
 
-        public int EffectiveTimeUnitExp() => TimeUnitExp ?? Parent?.EffectiveTimeUnitExp() ?? -12;
-        public int EffectiveTimePrecExp() => TimePrecExp ?? Parent?.EffectiveTimePrecExp() ?? -12;
+        public int? DeclaredTimeUnitExp() => TimeUnitExp ?? Parent?.DeclaredTimeUnitExp();
+        public int? DeclaredTimePrecExp() => TimePrecExp ?? Parent?.DeclaredTimePrecExp();
         public void SetTimescale(int? unitExp, int? precExp)
         {
             if (unitExp is int ue) TimeUnitExp = ue;
@@ -285,8 +295,8 @@ public sealed partial class UhdmElaborator
         public ScopeMap<PropertyDeclarationSyntax> PropDecls => _propDecls ??= new();
         private ScopeMap<SequenceDeclarationSyntax>? _seqDecls;
         public ScopeMap<SequenceDeclarationSyntax> SeqDecls => _seqDecls ??= new();
-        private ScopeMap<LetDeclarationSyntax>? _letDecls;
-        public ScopeMap<LetDeclarationSyntax> LetDecls => _letDecls ??= new();
+        private ScopeMap<LetInfo>? _letDecls;
+        public ScopeMap<LetInfo> LetDecls => _letDecls ??= new();
         private ScopeMap<ArrayDimInfo>? _arrayDims;
         public ScopeMap<ArrayDimInfo> ArrayDims => _arrayDims ??= new();
         // The first component obeys lexical lookup. After entering an
@@ -493,7 +503,7 @@ public sealed partial class UhdmElaborator
         public SequenceDeclarationSyntax? LookupSeqDecl(string name) =>
             _seqDecls.Find(name, out var s) ? s : Parent?.LookupSeqDecl(name);
 
-        public LetDeclarationSyntax? LookupLetDecl(string name) =>
+        public LetInfo? LookupLetDecl(string name) =>
             _letDecls.Find(name, out var l) ? l : Parent?.LookupLetDecl(name);
 
         public ArrayDimInfo? LookupArrayDims(string name) =>
@@ -624,7 +634,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ScopeMap<UhdmNode>> pkgFunctions = [];
         private readonly Dictionary<string, ScopeMap<PropertyDeclarationSyntax>> pkgPropDecls = [];
         private readonly Dictionary<string, ScopeMap<SequenceDeclarationSyntax>> pkgSeqDecls = [];
-        private readonly Dictionary<string, ScopeMap<LetDeclarationSyntax>> pkgLetDecls = [];
+        private readonly Dictionary<string, ScopeMap<LetInfo>> pkgLetDecls = [];
         private readonly Dictionary<string, HashSet<string>> pkgCheckers = [];
         private readonly Dictionary<string, HashSet<string>> pkgUnboundedParams = [];
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
@@ -835,6 +845,12 @@ public sealed partial class UhdmElaborator
             int? p = localPrec ?? cuPrec ?? dirPrec;
             if (u.HasValue && p.HasValue && p.Value > u.Value)
                 AddError($"VFE_TIMESCALE: timeprecision (1e{p.Value}s) cannot be coarser than timeunit (1e{u.Value}s)");
+            if (options.TimeScaleOverride is var (overrideUnit, overridePrecision)) return (overrideUnit, overridePrecision);
+            if (options.DefaultTimeScale is var (defaultUnit, defaultPrecision))
+            {
+                u ??= defaultUnit;
+                p ??= defaultPrecision;
+            }
             if (u is null && p is null) return (null, null);
             int effU = u ?? Math.Max(-12, p!.Value);
             int effP = Math.Min(effU, p ?? -12);
@@ -860,12 +876,29 @@ public sealed partial class UhdmElaborator
             node.AddListRef("Attributes", attr);
         }
 
+        // The scales that time literals were converted with. A reader told to use another one can't correct the numbers.
+        private readonly SortedSet<string> timeLiteralScales = new(StringComparer.Ordinal);
+
+        private void NoteTimeLiteralScales(UhdmNode design)
+        {
+            var tops = design.GetFieldList("TopModules");
+            if (timeLiteralScales.Count == 0 || tops.Count == 0) return;
+            var note = db.Create(UhdmObjectType.Attribute);
+            note.Parent = tops[0];
+            note.SetString("VpiName", "vfe.time_literals.1");
+            note.SetString("VpiValue", string.Join(' ', timeLiteralScales));
+            tops[0].AddListRef("Attributes", note);
+        }
+
         private double? EvalTimeLiteral(Token tok, ScopeContext scope)
         {
             if (tok.Value is not TimeTokenValue tv || !double.IsFinite(tv.Value)) return null;
             int litExp = -3 * (int)tv.Unit;
-            int scopeU = scope.EffectiveTimeUnitExp();
-            int scopeP = scope.EffectiveTimePrecExp();
+            var fallback = options.TimeScaleOverride ?? options.DefaultTimeScale;
+            int? declaredUnit = scope.DeclaredTimeUnitExp() ?? fallback?.Unit;
+            int scopeU = declaredUnit ?? -12;
+            int scopeP = scope.DeclaredTimePrecExp() ?? fallback?.Precision ?? -12;
+            timeLiteralScales.Add(declaredUnit is null ? "default" : FormattableString.Invariant($"{scopeU}/{scopeP}"));
             // Negative powers of ten are inexact, so divide by the positive one.
             double inUnits = litExp < scopeU ? tv.Value / Math.Pow(10.0, scopeU - litExp) : tv.Value * Math.Pow(10.0, litExp - scopeU);
             double precSteps = Math.Pow(10.0, scopeU - scopeP);
@@ -1174,7 +1207,7 @@ public sealed partial class UhdmElaborator
                     else if (member is LetDeclarationSyntax ld)
                     {
                         string name = ld.Identifier.ValueText;
-                        if (name.Length > 0) rootScope.LetDecls[name] = ld;
+                        if (name.Length > 0) rootScope.LetDecls[name] = new LetInfo(ld, rootScope);
                     }
                     else if (member is BindDirectiveSyntax bd)
                     {
@@ -1764,6 +1797,7 @@ public sealed partial class UhdmElaborator
                         if (!emittedVifProtos.Contains(added)) vifProtoQueue.Enqueue(added);
                 }
             }
+            NoteTimeLiteralScales(design);
             PublishCoveragePragmas(design);
             ResolvePendingDisables();
             ValidatePairedUses();

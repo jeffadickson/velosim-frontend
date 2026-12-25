@@ -1466,7 +1466,8 @@ public sealed partial class UhdmElaborator
                     if (TryLookupLetArgPop(name, out var subst, out var tail))
                     {
                         letDepth++;
-                        var outN = subst is ExpressionSyntax se ? LowerExpr(se, scope, parent, sm) : LowerPropertyExpr(subst, scope, parent, sm);
+                        var from = ScopeOfArgument(name, tail, scope);
+                        var outN = subst is ExpressionSyntax se ? LowerExpr(se, from, parent, sm) : LowerPropertyExpr(subst, from, parent, sm);
                         letDepth--;
                         RestoreLetArgFrames(tail);
                         return outN;
@@ -1480,12 +1481,7 @@ public sealed partial class UhdmElaborator
                         return rDecl;
                     }
                     if (letDepth < 16 && LookupLetDecl(null, name, scope) is { } ld)
-                    {
-                        letDepth++;
-                        var outN = LowerExpr(ld.Expr, scope, parent, sm);
-                        letDepth--;
-                        return outN;
-                    }
+                        return LowerLet(ld, null, scope, parent, sm);
                     if (scope.LookupEnum(name) is EnumConstInfo ec)
                     {
                         var eb = ec.Bits;
@@ -1561,7 +1557,8 @@ public sealed partial class UhdmElaborator
                     if (TryLookupLetArgPop(baseName, out var subst, out var tail))
                     {
                         letDepth++;
-                        var baseNode = subst is ExpressionSyntax se ? LowerExpr(se, scope, parent, sm) : LowerPropertyExpr(subst, scope, parent, sm);
+                        var from = ScopeOfArgument(baseName, tail, scope);
+                        var baseNode = subst is ExpressionSyntax se ? LowerExpr(se, from, parent, sm) : LowerPropertyExpr(subst, from, parent, sm);
                         letDepth--;
                         RestoreLetArgFrames(tail);
                         string bname = string.Empty;
@@ -1647,11 +1644,16 @@ public sealed partial class UhdmElaborator
                             c.SetRef("Typespec", WrapRefTypespec(unwrappedTs, c));
                         return c;
                     }
+                    if (letDepth < 16 && sc is { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax letPackage, Right: IdentifierNameSyntax letId } &&
+                        LookupLetDecl(letPackage.Identifier.ValueText, letId.Identifier.ValueText, scope) is { } packageLet)
+                        return LowerLet(packageLet, null, scope, parent, sm);
                     if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left))
                     {
                         if (sc.Right is IdentifierNameSyntax unitId)
                         {
                             string uName = unitId.Identifier.ValueText;
+                            if (letDepth < 16 && rootScope.LookupLetDecl(uName) is { } unitLet)
+                                return LowerLet(unitLet, null, scope, parent, sm);
                             if (rootScope.LookupDecl(uName) is { } unitDecl)
                             {
                                 var ur = MakeRefObj(uName, unitDecl, parent);
@@ -1780,7 +1782,8 @@ public sealed partial class UhdmElaborator
                         if (TryLookupLetArgPop(nm, out var subst, out var tail))
                         {
                             letDepth++;
-                            var baseNode = subst is ExpressionSyntax se ? LowerExpr(se, scope, parent, sm) : LowerPropertyExpr(subst, scope, parent, sm);
+                            var from = ScopeOfArgument(nm, tail, scope);
+                            var baseNode = subst is ExpressionSyntax se ? LowerExpr(se, from, parent, sm) : LowerPropertyExpr(subst, from, parent, sm);
                             letDepth--;
                             RestoreLetArgFrames(tail);
                             if (baseNode.ObjectType == UhdmObjectType.RefObj)
@@ -2094,14 +2097,7 @@ public sealed partial class UhdmElaborator
                             letName = ls.Identifier.ValueText;
                         }
                         if (letName.Length > 0 && LookupLetDecl(letPkg, letName, scope) is { } ld)
-                        {
-                            PushAssertionArgs(ld.PortList, inv.Arguments);
-                            letDepth++;
-                            var outN = LowerExpr(ld.Expr, scope, parent, sm);
-                            letDepth--;
-                            PopAssertionArgs();
-                            return outN;
-                        }
+                            return LowerLet(ld, inv.Arguments, scope, parent, sm);
                     }
                     if (NestedQuery(inv,scope,parent,sm) is { } nestedQuery) return nestedQuery;
                     if (SequenceQuery(inv,scope,parent,sm) is { } query) return query;

@@ -156,7 +156,7 @@ public sealed partial class UhdmElaborator
                 else if (m is LetDeclarationSyntax ld)
                 {
                     string lname = ld.Identifier.ValueText;
-                    if (lname.Length > 0) scope.LetDecls[lname] = ld;
+                    if (lname.Length > 0) scope.LetDecls[lname] = new LetInfo(ld, scope);
                 }
             }
 
@@ -1553,7 +1553,7 @@ public sealed partial class UhdmElaborator
                 if (m is LetDeclarationSyntax ld)
                 {
                     string name = ld.Identifier.ValueText;
-                    if (!string.IsNullOrEmpty(name)) scope.LetDecls[name] = ld;
+                    if (!string.IsNullOrEmpty(name)) scope.LetDecls[name] = new LetInfo(ld, scope);
                 }
             }
             foreach (var m in members)
@@ -2711,7 +2711,7 @@ public sealed partial class UhdmElaborator
                     else if (m is LetDeclarationSyntax ld)
                     {
                         string lname = ld.Identifier.ValueText;
-                        if (lname.Length > 0) scope.LetDecls[lname] = ld;
+                        if (lname.Length > 0) scope.LetDecls[lname] = new LetInfo(ld, scope);
                     }
                     else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                     {
@@ -2815,7 +2815,7 @@ public sealed partial class UhdmElaborator
             else if (mem is LetDeclarationSyntax ld)
             {
                 string lname = ld.Identifier.ValueText;
-                if (lname.Length > 0) scope.LetDecls[lname] = ld;
+                if (lname.Length > 0) scope.LetDecls[lname] = new LetInfo(ld, scope);
             }
             else if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
             {

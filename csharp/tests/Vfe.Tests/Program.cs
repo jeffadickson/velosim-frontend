@@ -17580,6 +17580,26 @@ RunTest("macros_expand_inside_a_timescale_directive", () =>
     AssertEq(Value(tree, true), "REAL:1.23456");
 });
 
+RunTest("time_literals_follow_the_scale_given_for_code_without_one", () =>
+{
+    static string Values(string source, (int, int)? fallback, (int, int)? forced)
+    {
+        var elaborated = UhdmElaborator.Elaborate(SyntaxTree.FromText(source, "scale.sv"),
+            new ElaborationOptions { TopModule = "t", DefaultTimeScale = fallback, TimeScaleOverride = forced });
+        AssertTrue(elaborated.Ok, "elaborates");
+        string Attribute(string name) => elaborated.Database.GetFactory(UhdmObjectType.Attribute)
+            .FirstOrDefault(a => a.Name == name)?.GetFieldString("VpiValue") ?? "none";
+        return elaborated.Database.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).First(v => v.StartsWith("REAL:")) +
+            " " + Attribute("vfe.timescale.1") + " " + Attribute("vfe.time_literals.1");
+    }
+    const string plain = "module t; real r; initial r = 20ns; endmodule", scaled = "`timescale 1us/1ns\n" + plain;
+    AssertEq(Values(plain, null, null), "REAL:20000 none default");
+    AssertEq(Values(plain, (-9, -9), null), "REAL:20 -9/-9 -9/-9");
+    AssertEq(Values(scaled, (-9, -9), null), "REAL:0.02 -6/-9 -6/-9");
+    AssertEq(Values(scaled, null, (-12, -12)), "REAL:20000 -12/-12 -12/-12");
+    AssertEq(Values("module t; timeunit 1us; real r; initial r = 20ns; endmodule", (-9, -9), null), "REAL:0.02 -6/-9 -6/-9");
+});
+
 RunTest("all_parameters_and_packages_are_declared_on_request", () =>
 {
     var tree = SyntaxTree.FromText("""
