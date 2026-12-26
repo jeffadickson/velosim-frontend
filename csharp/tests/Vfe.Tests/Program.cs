@@ -17668,6 +17668,24 @@ RunTest("records_and_streams_in_later_instances_use_the_declared_types", () =>
     AssertEq(Lowered("user u(); data d();"), Lowered("data d(); user u();"));
 });
 
+RunTest("streams_of_expressions_and_records_in_later_instances", () =>
+{
+    const string design = """
+        module user; logic [11:0] y; logic [31:0] w; logic c;
+          initial begin
+            w = {<<4{t.u.s}}; w = {>>4{t.u.p}}; w = {<<{{y, t.u.y}}}; w = {<<3{t.u.y ^ y}}; w = {<<4{c ? y : ~t.u.y}}; w = {<<byte{$unsigned(t.u.y)}};
+            {<<4{t.u.y}} = y; {>>{t.u.s.a, y[3:0]}} = y;
+          end
+        endmodule
+        module sub; typedef struct packed {logic [7:0] a; logic [3:0] b;} s_t; s_t s; s_t [1:0] p; logic [11:0] y; string n; endmodule
+        module t; user v(); sub u(); endmodule
+        """;
+    ElabOk(design, "later_streams.sv");
+    foreach (var bad in new[] { "w = {<<4{t.u.n}};", "{<<4{t.u.n}} = w;", "w = {<<4{{y, t.u.n}}};" })
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText(design.Replace("initial begin", "initial begin " + bad)), new ElaborationOptions { TopModule = "t" })
+            .Database.Errors.Any(e => e.Contains("VFE_STREAM_SLICE")), bad);
+});
+
 RunTest("streamed_parts_may_start_anywhere", () =>
     ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
 
