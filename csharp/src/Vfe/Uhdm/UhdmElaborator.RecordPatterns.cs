@@ -47,7 +47,7 @@ public sealed partial class UhdmElaborator
                 RecordOf(HierarchicalType(target, scope)?.Typespec) ?? HierarchicalElement(target, scope);
             if (scope.LookupDeclType(name) is not { } type) return null;
             var variable = scope.LookupDecl(name);
-            bool array = variable?.ObjectType == UhdmObjectType.ArrayVar;
+            bool array = variable is not null && (variable.ObjectType == UhdmObjectType.ArrayVar || HoldsFixedArray(variable));
             // A queue, dynamic or associative array has one select for each element.
             if (array && target is IdentifierSelectNameSyntax { Selectors.Count: 1 } one && one.Selectors[0].Selector is BitSelectSyntax &&
                 !IsFixedArray(variable!) && !sequenceAxes.ContainsKey(variable!) && scope.LookupArrayDims(name) is null) return RecordOf(type.Typespec);
@@ -150,7 +150,7 @@ public sealed partial class UhdmElaborator
                 selects++;
                 target = element.Left;
             }
-            if (selects == 0 || (TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } operand ||
+            if (selects == 0 || (TypeOfOperand(target, scope)?.Type ?? MemberTypeInfo(target, scope, arrays: true)) is not { } operand ||
                 operand.ElemStructTs is not { } record) return null;
             int unpacked = target is IdentifierSelectNameSyntax variable ? scope.LookupArrayDims(variable.Identifier.ValueText)?.Dims.Length ?? 0
                 : UnpackedAxes(target, scope);
@@ -168,7 +168,7 @@ public sealed partial class UhdmElaborator
             };
             if (owner is null) return -1;
             if (TypeOfMember(owner, name, scope, 0) is { } type) return type.Declarator?.Dimensions.Count ?? 0;
-            return HierarchicalOwner(target is ScopedNameSyntax path ? WithoutSelects(path) : target, scope) is var (home, signal)
+            return MemberHome(target is ScopedNameSyntax path ? WithoutSelects(path) : target, scope) is var (home, signal)
                 ? home.LookupArrayDims(signal)?.Dims.Length ?? (home.LookupDecl(signal)?.ObjectType == UhdmObjectType.ArrayVar ? -1 : 0) : -1;
         }
 

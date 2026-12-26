@@ -1225,6 +1225,16 @@ public sealed partial class UhdmElaborator
                 at=at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
                     .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
             {
+                // The shape or the constant belongs to its declaration, so it goes in only together with that.
+                void Add<T>(ScopeMap<T> from,ScopeMap<T> to) { foreach (var (key,value) in from) if (!members.Decls.ContainsKey(key)) to.TryAdd(key,value); }
+                Add(env.ArrayDims,members.ArrayDims);
+                Add(env.Params,members.Params);
+                Add(env.WideParams,members.WideParams);
+                Add(env.StringParams,members.StringParams);
+                Add(env.ParamPackedDims,members.ParamPackedDims);
+                Add(env.ConstArrays,members.ConstArrays);
+                Add(env.TextArrays,members.TextArrays);
+                Add(env.FormatParams,members.FormatParams);
                 foreach (var (key,value) in env.Decls) members.Decls.TryAdd(key,value);
                 foreach (var (key,value) in env.DeclTypes) members.DeclTypes.TryAdd(key,value);
                 foreach (var (key,value) in env.Functions) members.Functions.TryAdd(key,value);
@@ -1637,14 +1647,17 @@ public sealed partial class UhdmElaborator
                     ext.SetRef("Class_typespec",WrapRefTypespec(baseType,ext));
                     // Base constructor inputs live on the inheritance edge,
                     // independently of each allocator's own argument list.
-                    if (clause.Arguments!=null)
-                        foreach (var item in clause.Arguments.Parameters.Nodes)
-                            if (item is OrderedArgumentSyntax baseArg && UnwrapPropExpr(baseArg.Expr) is { } value)
-                                ext.AddListRef("Arguments",LowerExpr(value,scope,ext,sm));
-                            else
-                                AddError($"VFE_UNSUPPORTED_CLASS_NEW {ext.File}:{ext.LineNo} positional base arguments required");
-                    else if (baseType.GetFieldRef("Class_defn") is { } implied && !CallsBaseConstructor(syntax))
-                        classInitializers.Enqueue(()=>BindConstructor(ext,implied,null,scope,sm));   // super.new() without being written
+                    // Without arguments and a call of super.new(), that call is implied.
+                    if (baseType.GetFieldRef("Class_defn") is { } supplied && (clause.Arguments!=null || !CallsBaseConstructor(syntax)))
+                        classInitializers.Enqueue(()=>
+                        {
+                            if (BindConstructor(ext,supplied,clause.Arguments,scope,sm) || clause.Arguments==null) return;
+                            foreach (var item in clause.Arguments.Parameters.Nodes)   // values in order, with no default to fill in
+                                if (item is OrderedArgumentSyntax baseArg && UnwrapPropExpr(baseArg.Expr) is { } value)
+                                    ext.AddListRef("Arguments",LowerExpr(value,scope,ext,sm));
+                                else
+                                    AddError($"VFE_UNSUPPORTED_CLASS_NEW {ext.File}:{ext.LineNo} positional base arguments required");
+                        });
                     cls.SetRef("Extends",ext);
                 }
             }

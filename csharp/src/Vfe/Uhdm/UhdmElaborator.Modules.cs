@@ -5636,7 +5636,9 @@ public sealed partial class UhdmElaborator
             void Follow(UhdmNode target)
             {
                 if (formals.Contains(target)) named.Add(target);
-                else if (target.Parent == node) FindFormals(target, formals, named, seen);
+                // A select of a select belongs to the expression around both.
+                else if (target.Parent == node || target.ObjectType is UhdmObjectType.BitSelect or UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect or
+                    UhdmObjectType.VarSelect or UhdmObjectType.HierPath) FindFormals(target, formals, named, seen);
             }
         }
 

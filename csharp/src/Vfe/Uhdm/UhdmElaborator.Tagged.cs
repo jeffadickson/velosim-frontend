@@ -158,21 +158,22 @@ public sealed partial class UhdmElaborator
                 case IdentifierSelectNameSyntax select:
                     return scope.LookupDeclType(select.Identifier.ValueText) is { } element ? new MemberType(element, null) : null;
                 case ElementSelectExpressionSyntax select:
-                    return (TypeOfOperand(select.Left, scope, depth + 1)?.Type ?? HierarchicalType(select.Left, scope, arrays: true)) is { } whole ? new MemberType(whole, null) : null;
+                    return (TypeOfOperand(select.Left, scope, depth + 1)?.Type ?? MemberTypeInfo(select.Left, scope, arrays: true)) is { } whole ? new MemberType(whole, null) : null;
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Left: KeywordNameSyntax } self:
-                    return TypeOfOperand(self.Right, scope, depth + 1);
+                    return (self.Right is IdentifierSelectNameSyntax ? MemberTypeInfo(WithoutSelects(self), scope, arrays: true) : MemberTypeInfo(self, scope)) is { } property
+                        ? new MemberType(property, null) : TypeOfOperand(self.Right, scope, depth + 1);
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot } name:
                     return name.Right switch
                     {
                         IdentifierNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth) ??
-                            (HierarchicalType(name, scope) is { } remote ? new MemberType(remote, null) : null),
+                            (MemberTypeInfo(name, scope) is { } remote ? new MemberType(remote, null) : null),
                         IdentifierSelectNameSyntax member => (TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth)?.Type ??
-                            HierarchicalType(WithoutSelects(name), scope, arrays: true)) is { } array ? new MemberType(array, null) : null,
+                            MemberTypeInfo(WithoutSelects(name), scope, arrays: true)) is { } array ? new MemberType(array, null) : null,
                         _ => null,
                     };
                 case MemberAccessExpressionSyntax access:
                     return TypeOfMember(access.Left, access.Name.ValueText, scope, depth) ??
-                        (HierarchicalType(access, scope) is { } distant ? new MemberType(distant, null) : null);
+                        (MemberTypeInfo(access, scope) is { } distant ? new MemberType(distant, null) : null);
                 default:
                     return null;
             }

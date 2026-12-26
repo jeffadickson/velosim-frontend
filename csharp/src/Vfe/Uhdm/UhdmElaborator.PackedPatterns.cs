@@ -90,8 +90,9 @@ public sealed partial class UhdmElaborator
                 if (selects is not [.., { Selector: BitSelectSyntax }]) return null;
                 selects.RemoveAt(selects.Count - 1);
             }
-            if ((TypeOfOperand(target, scope)?.Type ?? HierarchicalType(target, scope, arrays: true)) is not { } type) return null;
+            if ((TypeOfOperand(target, scope)?.Type ?? MemberTypeInfo(target, scope, arrays: true)) is not { } type) return null;
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
+            if (name is not null && scope.LookupArrayDims(name) is not null) type = ElementOf(type);
             int unpacked;
             if (name is null) unpacked = UnpackedAxes(target, scope);
             else if (scope.LookupArrayDims(name) is { } shape) unpacked = shape.Dims.Length;

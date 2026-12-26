@@ -718,6 +718,8 @@ public sealed partial class UhdmElaborator
                 ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize")) return null;
             UhdmNode Reject()
             {
+                if (receiver == null && aw.Args == null && inv.Attributes.Count == 0 &&
+                    GeneralScopeDraw(inv,body,scope,owner,sm,task) is { } solved) return solved;
                 if (receiver != null && aw.Args == null && inv.Attributes.Count == 0 && ListedVariables(inv) != null)
                     return GeneralDraw(((MemberAccessExpressionSyntax)inv.Left).Left,aw,body,scope,owner,sm,task);
                 var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
@@ -749,7 +751,10 @@ public sealed partial class UhdmElaborator
             if (receiver == null && aw.Args == null && (ScopeEach(inv,body,scope,owner,sm,task) ??
                 JointDraw(inv,body,scope,owner,sm,task) ??
                 ScopeTuple(inv,body,scope,owner,sm,task)) is { } joint)
+            {
+                if (joint.GetFieldRef("With") is { } plan) SpareScopeRules(plan,body,scope,sm);
                 return joint;
+            }
             if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||
                 inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
                 UnwrapPropExpr(arg.Expr) is not { } value || body.Items.Count != 1 ||
@@ -842,6 +847,7 @@ public sealed partial class UhdmElaborator
                 r.SetRef("Right_expr",h);
                 op.AddListRef("Operands",r);
             }
+            if (receiver == null) SpareScopeRules(block,body,scope,sm);
             return call;
         }
 
@@ -4037,7 +4043,9 @@ public sealed partial class UhdmElaborator
         private UhdmNode? ClassArraySelect(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
             SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
-            if (!options.FlattenMultidimArrays || sels.Count < 2) return null;
+            if (!options.FlattenMultidimArrays) return null;
+            if (PropertyRow(receiver, sels, location, scope, parent, sm) is { } row) return row;
+            if (sels.Count < 2) return null;
             List<string> path = [];
             if (!CollectDottedParts(receiver, path) || path.Count < 2) return null;
             var owner = scope;
@@ -4063,6 +4071,19 @@ public sealed partial class UhdmElaborator
             var rest = sels.Skip(shape.Dims.Length).ToList();
             return rest.Count == 0 ? element : LowerSelectorsOnDecl(string.Empty, element, rest, location, scope, parent, sm,
                 own.PackedDims, baseSigns: own.PackedLevelSigned);
+        }
+
+        // A row of a fixed array with several dimensions that an object or a virtual interface holds, such as item.table[1].
+        private UhdmNode? PropertyRow(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
+            SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (sels.Count == 0 || !sels.All(s => s.Selector is BitSelectSyntax) || PropertyHome(receiver, scope) is not var (home, name) ||
+                home.LookupArrayDims(name) is not { } shape || sels.Count >= shape.Dims.Length ||
+                home.LookupDecl(name) is not { ObjectType: UhdmObjectType.ArrayVar } array || !IsFixedArray(array) || sequenceAxes.ContainsKey(array)) return null;
+            var row = LowerExpr(receiver, scope, parent, sm);
+            foreach (var select in sels) row = LowerSelectorOn(string.Empty, row, select, location, scope, parent, sm);
+            row.SetString("VpiDecompile", $"vfe.subarray:{sels.Count}");
+            return row;
         }
 
         // An element of a packed array that a class property holds, or that each element of the property
@@ -4115,7 +4136,7 @@ public sealed partial class UhdmElaborator
             // An array of an interface port is declared in this scope under its dotted name.
             string member=string.Join('.',path);
             if (scope.LookupDecl(path[0])==null && scope.LookupDecl(member) is {ObjectType:UhdmObjectType.ArrayVar} own &&
-                !escapedDotNames.Contains(own) && scope.LookupArrayDims(member) is { } ownShape && sels.Count>=ownShape.Dims.Length &&
+                !escapedDotNames.Contains(own) && scope.LookupArrayDims(member) is { } ownShape &&
                 sels.Take(ownShape.Dims.Length).All(s=>s.Selector is BitSelectSyntax))
                 return LowerSelectorsOnDecl(member,own,sels,location,scope,parent,sm,resolvedShape:ownShape);
             var child=InstanceNamed(path[0],scope);
@@ -4127,8 +4148,7 @@ public sealed partial class UhdmElaborator
                 return TryLowerConstArraySelect(constant,sels,location,scope,parent,sm);
             if (child==null || !child.Decls.TryGetValue(path[^1],out var array) ||
                 array.ObjectType!=UhdmObjectType.ArrayVar ||
-                !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Count<shape.Dims.Length ||
-                sels.Take(shape.Dims.Length).Any(s=>s.Selector is not BitSelectSyntax)) return null;
+                !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Take(shape.Dims.Length).Any(s=>s.Selector is not BitSelectSyntax)) return null;
             var elemPdims = child.DeclTypes.TryGetValue(path[^1], out var elemDt) ? elemDt.PackedDims : null;
             return LowerSelectorsOnDecl(string.Join('.',path),array,sels,location,scope,parent,sm,
                 basePdims:elemPdims,resolvedShape:shape);

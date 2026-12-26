@@ -120,13 +120,13 @@ public sealed class ClassConstraintTests
     [Fact]
     public void FixedScope_BindsOnlyTheDeclaredIterator()
     {
-        var gen=Gen.Select(Gen.Int[3,128],Gen.Int[0,99],Gen.Bool,
-            static (width,key,invalid)=>(width,key,invalid));
+        var gen=Gen.Select(Gen.Int[3,128],Gen.Int[0,99],Gen.Int[0,2],
+            static (width,key,kind)=>(width,key,named:kind==0 ? "iterator" : kind==1 ? "other" : "missing"));
         Check.Sample(gen,sample=>
         {
-            var (width,key,invalid)=sample;
+            var (width,key,named)=sample;
             var index=$"k{key}";
-            var use=invalid ? "other" : index;
+            var use=named=="iterator" ? index : named;
             string source=$$"""
                 module t; bit [{{width-1}}:0] data[3]; int ok,other,{{index}};
                   initial ok=std::randomize(data) with {
@@ -137,13 +137,13 @@ public sealed class ClassConstraintTests
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],
                 new ElaborationOptions { TopModule="t" });
             bool valid=result.TryGetValue(out var db,out var error);
-            if (invalid)
+            if (named=="missing")
             {
                 Assert.False(valid);
-                Assert.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",error!.Message);
                 return;
             }
             Assert.True(valid,error?.Message);
+            if (named=="other") return; // A variable of the module, which the solver reads.
             var packed=UhdmDatabase.Load(db!.ToPackedBytes());
             var loop=Assert.Single(packed.GetFactory(UhdmObjectType.ConstrForeach));
             var args=Assert.Single(loop.GetFieldList("Constraint_exprs")).GetFieldList("Operands");

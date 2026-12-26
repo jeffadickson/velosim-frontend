@@ -34,7 +34,7 @@ public sealed partial class UhdmElaborator
             }
             if (ReceiverElement(method.Left,scope,sm) is not ({ } element,var key,int kind) || element.Typespec==null) return null;
             // Fixed dimensions are kept as one flat block, so an element of several is not a value yet.
-            if (kind==UhdmVpi.VpiStaticArray || kind==UhdmVpi.VpiAssocArray && key==null && name.EndsWith("_index",StringComparison.Ordinal)) return null;
+            if (kind==UhdmVpi.VpiStaticArray && !(ReceiverStep(method.Left,scope) is ({ObjectType:UhdmObjectType.ArrayVar} whole,0) && whole.GetFieldList("Ranges").Count==1) || kind==UhdmVpi.VpiAssocArray && key==null && name.EndsWith("_index",StringComparison.Ordinal)) return null;
 
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
