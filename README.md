@@ -121,8 +121,9 @@ dotnet publish -c Release src/Vfe.Cli -o out
 dotnet publish -c Release -p:EnableAot=false src/Vfe.Cli -o out-dll
 ```
 
-Publishing the native program needs a linker: clang or gcc with zlib's headers on Linux, Xcode's command line tools on a Mac,
-and Visual Studio's "Desktop development with C++" on Windows. It builds for the system it runs on. Both kinds write the same files.
+Publishing the native program needs a linker: clang or gcc on Linux, Xcode's command line tools on a Mac, and Visual Studio's
+"Desktop development with C++" on Windows. Without one, `dotnet publish` warns and makes `vfe-cs.dll` with its starter `vfe-cs`.
+It builds for the system it runs on. Both kinds write the same files.
 Starting .NET takes 0.5 seconds or more for each design, which the native program saves. On designs that take half a minute, both
 are about equally fast.
 
