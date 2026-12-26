@@ -1637,14 +1637,9 @@ public sealed partial class UhdmElaborator
                     ext.SetRef("Class_typespec",WrapRefTypespec(baseType,ext));
                     // Base constructor inputs live on the inheritance edge,
                     // independently of each allocator's own argument list.
-                    if (clause.Arguments!=null)
-                        foreach (var item in clause.Arguments.Parameters.Nodes)
-                            if (item is OrderedArgumentSyntax baseArg && UnwrapPropExpr(baseArg.Expr) is { } value)
-                                ext.AddListRef("Arguments",LowerExpr(value,scope,ext,sm));
-                            else
-                                AddError($"VFE_UNSUPPORTED_CLASS_NEW {ext.File}:{ext.LineNo} positional base arguments required");
-                    else if (baseType.GetFieldRef("Class_defn") is { } implied && !CallsBaseConstructor(syntax))
-                        classInitializers.Enqueue(()=>BindConstructor(ext,implied,null,scope,sm));   // super.new() without being written
+                    // Without arguments and a call of super.new(), that call is implied.
+                    if (baseType.GetFieldRef("Class_defn") is { } supplied && (clause.Arguments!=null || !CallsBaseConstructor(syntax)))
+                        classInitializers.Enqueue(()=>BindConstructor(ext,supplied,clause.Arguments,scope,sm));
                     cls.SetRef("Extends",ext);
                 }
             }
