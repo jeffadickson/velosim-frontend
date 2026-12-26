@@ -18821,6 +18821,29 @@ RunTest("start_values_and_patterns_of_nested_arrays", () =>
     ElabOk("module t; int m[2][$] = '{'{1, 2}, '{}}; initial if ($bits(m[0]) == 32) $error(\"size\"); endmodule", "sizes");
 });
 
+RunTest("local_maps_start_as_copies", () =>
+{
+    foreach (var (type, rest) in new[] { ("int", "[int]"), ("string", "[int]"), ("int", "[string]"), ("logic [15:0]", "[int][]") })
+        foreach (var place in new[] { $"initial begin automatic {type} u{rest} = m; end", $"function automatic void f(); {type} u{rest} = m; endfunction initial f();" })
+        {
+            var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {type} m{rest}; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" }).Database;
+            AssertEq(graph.Errors.Count(), 0, place);
+            AssertTrue(graph.GetFactory(UhdmObjectType.Assignment).Any(a => a.GetFieldRef("Lhs")?.Name == "u" && a.GetFieldRef("Rhs")?.Name == "m"), place);
+        }
+    foreach (var place in new[] { "int u[int] = m;", "initial begin static int u[int] = m; end" })
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; int m[int]; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" }).Database
+            .Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), place + " is refused");
+});
+
+RunTest("packed_dimensions_behind_a_queue_in_a_fixed_array", () =>
+{
+    // The first two indexes select an array element. Only the third one selects bits.
+    var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int k; logic [4:0][3:0] q[0:1][$]; initial q[k][0] = q[k][1]; endmodule", "rows.sv"),
+        new ElaborationOptions { TopModule = "t" }).Database;
+    AssertEq(graph.Errors.Count(), 0, "errors");
+    AssertTrue(graph.GetFactory(UhdmObjectType.IndexedPartSelect).Count() == 0 && graph.GetFactory(UhdmObjectType.PartSelect).Count() == 0, "no part of an element");
+});
+
 RunTest("packages_imported_by_the_compilation_unit", () =>
     ElabOk("package p; typedef logic [7:0] byte_t; localparam int N = 3; endpackage import p::*; typedef byte_t [N-1:0] row_t; function automatic row_t f(byte_t b); return {N{b}}; endfunction " +
         "module t; row_t r = f(5); if ($bits(r) != 24) $error(\"size\"); endmodule", "unit.sv"));

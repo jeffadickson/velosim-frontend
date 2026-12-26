@@ -28,12 +28,18 @@ public sealed partial class UhdmElaborator
         private bool InitializeArray(UhdmNode variable,DeclaratorSyntax decl,bool automatic,
             ScopeContext scope,UhdmNode block,SourceManager sm)
         {
-            if (!IsSequence(variable) || decl.Initializer?.Expr is not { } value ||
+            bool map=variable.ObjectType==UhdmObjectType.ArrayVar && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray;
+            if (!map && !IsSequence(variable) || decl.Initializer?.Expr is not { } value ||
                 variable.GetFieldRef("Expr") is not null) return false;
             if (automatic && block.ObjectType is not (UhdmObjectType.ForkStmt or UhdmObjectType.NamedFork))
             {
                 InitializeByStatement(decl,scope,block,sm);
                 return true;
+            }
+            if (map && !nestedAxes.ContainsKey(variable))
+            {
+                AddError($"VFE_UNSUPPORTED_MAP_PATTERN {variable.File}:{variable.LineNo} expected keyed initializer for {variable.Name}");
+                return false;
             }
             // Items of a fork initialize in order before it starts any process.
             BindArrayValue(variable,value,scope,sm);

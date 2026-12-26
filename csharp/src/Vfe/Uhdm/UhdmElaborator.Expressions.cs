@@ -4140,7 +4140,8 @@ public sealed partial class UhdmElaborator
         private static int ContainerDepth(UhdmNode? array)
         {
             if (array is not { ObjectType: UhdmObjectType.ArrayVar } ||
-                array.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray)) return 0;
+                array.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray) &&
+                array.GetFieldList("Variables").FirstOrDefault()?.ObjectType != UhdmObjectType.ArrayVar) return 0; // Its scope knows the dimensions of a plain fixed array.
             int depth = 0;
             for (; array is { ObjectType: UhdmObjectType.ArrayVar }; array = array.GetFieldList("Variables").FirstOrDefault())
                 depth += array.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray ? Math.Max(1, array.GetFieldList("Ranges").Count) : 1;

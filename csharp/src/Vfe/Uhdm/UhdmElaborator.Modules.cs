@@ -4943,7 +4943,9 @@ public sealed partial class UhdmElaborator
                         if (MatchesMapResult(arr,ti,call)) arr.SetRef("Expr",call);
                         else AddError($"VFE_MAP_RESULT_TYPE {arr.File}:{arr.LineNo} expected matching associative index and element for {name}");
                     }
-                    else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
+                    // The other values of a variable in a block become a statement, see InitializeArray.
+                    else if (owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope)
+                        AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
                 }
                 // An automatic declaration initializer runs at its lexical
                 // entry. Attach the call to the array so the reader can
