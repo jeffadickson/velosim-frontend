@@ -10593,7 +10593,7 @@ RunTest("event_iff_unique0_stream_rl_and_stmt_drop_guard", () =>
     AssertEq(rlOps[2].GetFieldInt("VpiSize"), 4L);
     AssertEq(rlOps[2].GetFieldList("Operands").Count, 2);
 
-    // Negative: invalid zero slice size and unknown-width streaming reject with VFE_STREAM_SLICE.
+    // Negative: a slice size of zero is rejected with VFE_STREAM_SLICE. A string is a bit stream, whose size the running model knows.
     string bad = """
         module t(input logic [3:0] a, input logic [3:0] b);
           string s;
@@ -10605,7 +10605,7 @@ RunTest("event_iff_unique0_stream_rl_and_stmt_drop_guard", () =>
         endmodule
         """;
     var badRes = UhdmElaborator.Elaborate(SyntaxTree.FromText(bad), new ElaborationOptions { TopModule = "t" });
-    AssertEq(badRes.Database.Errors.Count, 2);
+    AssertEq(badRes.Database.Errors.Count, 1);
     AssertTrue(badRes.Database.Errors.All(e => e.Contains("VFE_STREAM_SLICE")),
         $"expected VFE_STREAM_SLICE errors, got: {string.Join("; ", badRes.Database.Errors)}");
 });

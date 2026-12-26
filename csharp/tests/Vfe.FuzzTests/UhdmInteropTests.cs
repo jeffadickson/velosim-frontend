@@ -189,13 +189,13 @@ public sealed class ConditionalWaitTests
 /// <summary>Check reversed streaming with a short high group.</summary>
 public sealed class PartialStreamTests
 {
-    /// <summary>Never silently accept invalid or unsupported reversals.</summary>
+    /// <summary>Never silently accept a slice of no bits. A string can be streamed.</summary>
     [Fact]
     public void PartialStreamErrors()
     {
         var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; string s; bit [3:0] a, b; initial begin y={<<0{x}}; y={<<0{a, b}}; y={<<{s}}; end endmodule");
         var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
-        Assert.Equal(3, result.Database.Errors.Count);
+        Assert.Equal(2, result.Database.Errors.Count);
         Assert.All(result.Database.Errors, msg =>
         {
             Assert.StartsWith("VFE_STREAM_SLICE ", msg);
