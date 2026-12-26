@@ -108,6 +108,20 @@ public sealed partial class UhdmElaborator
             return routine;
         }
 
+        // Calls through a virtual interface whose interface is elaborated later, as in a class of a package.
+        // Their arguments wait for it, because the types of the formals say how a pattern is read.
+        private readonly List<Action> lateArguments = [];
+        private bool interfacesKnown;
+
+        private UhdmNode? RoutineBehind(string view, string name) => interfaceScopes.GetValueOrDefault(view)?.Functions.GetValueOrDefault(name);
+
+        private void PassLateArguments()
+        {
+            interfacesKnown = true;
+            foreach (var pass in lateArguments) pass();
+            lateArguments.Clear();
+        }
+
         // The flattened data ports alias signals in the caller. A routine call
         // must instead refer to the original task/function and its own scope.
         private UhdmNode InterfaceCall(InterfaceBinding binding, MemberAccessExpressionSyntax member,
@@ -168,7 +182,7 @@ public sealed partial class UhdmElaborator
             {
                 if (bound[i] is { } expr)
                 {
-                    call.AddListRef("Tf_call_args",LowerExpr(expr,scope,call,sm));
+                    call.AddListRef("Tf_call_args",LowerActual(expr,formals[i],scope,call,sm,null));
                 }
                 else if (formals[i].GetFieldRef("Expr") is { } defExpr)
                 {

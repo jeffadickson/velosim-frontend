@@ -3225,8 +3225,17 @@ public sealed partial class UhdmElaborator
                 var recvCls = InferReceiverClass(call.GetFieldRef("Prefix"), scope) ?? ReceiverClass(method.Left, scope);
                 targetMethod = recvCls != null
                     ? FindClassMethod(recvCls, call.Name)
-                    : FindHierarchicalScopeFn(method.Left, call.Name, scope);
+                    : FindHierarchicalScopeFn(method.Left, call.Name, scope) ??
+                        (VirtualInterface(method.Left, scope) is { } view ? RoutineBehind(view, call.Name) : null);
+                if (targetMethod == null && !interfacesKnown && VirtualInterface(method.Left, scope) is { } later && !interfaceScopes.ContainsKey(later))
+                {
+                    lateArguments.Add(() => PassArguments(RoutineBehind(later, call.Name)));
+                    return call;
+                }
             }
+            PassArguments(targetMethod);
+            return call;
+
             UhdmNode LowerMethodActual(ExpressionSyntax value)
             {
                 var actual=LowerExpr(value,scope,call,sm);
@@ -3245,45 +3254,47 @@ public sealed partial class UhdmElaborator
                 }
                 return actual;
             }
-            if (targetMethod != null)
+            void PassArguments(UhdmNode? routine)
             {
-                BindCallArguments(call, targetMethod, arguments, scope, sm, LowerMethodActual);
+                if (routine != null)
+                {
+                    BindCallArguments(call, routine, arguments, scope, sm, LowerMethodActual);
+                }
+                else if (arguments!=null)
+                    foreach (var a in arguments.Parameters.Nodes)
+                        if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
+                        {
+                            // Null requests a feasibility check with every field
+                            // held as state. An integer zero is never equivalent.
+                            if (call.Name=="randomize" && value.Kind==SyntaxKind.NullLiteralExpression)
+                            {
+                                var marker=db.Create(UhdmObjectType.SysFuncCall);
+                                marker.Parent=call;
+                                marker.SetString("VpiName","vfe.check_only.1");
+                                SetLoc(marker,value,sm);
+                                call.AddListRef("Tf_call_args",marker);
+                            }
+                            else if (call.Name is "push_back" or "push_front" &&
+                                call.GetFieldRef("Prefix") is {ObjectType:UhdmObjectType.RefObj} prefix &&
+                                prefix.GetFieldRef("Actual_group") is { } queue && sequenceAxes.ContainsKey(queue))
+                                call.AddListRef("Tf_call_args",SequenceRow(value,queue,scope,call,sm));
+                            else if (call.Name is "exists" or "delete")
+                                call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
+                            else
+                            {
+                                if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
+                                    TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
+                                        ? own : LookupContainer(method.Left,scope)),0,sm);
+                                // An element that is an array itself keeps even a pattern of one item apart.
+                                bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
+                                    NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
+                                call.AddListRef("Tf_call_args",row ? StripParens(value) is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
+                                    ? NestedValue(value,NestedTarget(method!.Left,scope) is { } rows ? nestedAxes[rows.Array].Length-rows.Selected-1 : 1,scope,call,sm)
+                                    : AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
+                            }
+                        }
+                        else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
             }
-            else if (arguments!=null)
-                foreach (var a in arguments.Parameters.Nodes)
-                    if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
-                    {
-                        // Null requests a feasibility check with every field
-                        // held as state. An integer zero is never equivalent.
-                        if (call.Name=="randomize" && value.Kind==SyntaxKind.NullLiteralExpression)
-                        {
-                            var marker=db.Create(UhdmObjectType.SysFuncCall);
-                            marker.Parent=call;
-                            marker.SetString("VpiName","vfe.check_only.1");
-                            SetLoc(marker,value,sm);
-                            call.AddListRef("Tf_call_args",marker);
-                        }
-                        else if (call.Name is "push_back" or "push_front" &&
-                            call.GetFieldRef("Prefix") is {ObjectType:UhdmObjectType.RefObj} prefix &&
-                            prefix.GetFieldRef("Actual_group") is { } queue && sequenceAxes.ContainsKey(queue))
-                            call.AddListRef("Tf_call_args",SequenceRow(value,queue,scope,call,sm));
-                        else if (call.Name is "exists" or "delete")
-                            call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
-                        else
-                        {
-                            if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
-                                TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
-                                    ? own : LookupContainer(method.Left,scope)),0,sm);
-                            // An element that is an array itself keeps even a pattern of one item apart.
-                            bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
-                                NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
-                            call.AddListRef("Tf_call_args",row ? StripParens(value) is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
-                                ? NestedValue(value,NestedTarget(method!.Left,scope) is { } rows ? nestedAxes[rows.Array].Length-rows.Selected-1 : 1,scope,call,sm)
-                                : AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
-                        }
-                    }
-                    else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
-            return call;
         }
 
         // The same input binding works for an explicit receiver only

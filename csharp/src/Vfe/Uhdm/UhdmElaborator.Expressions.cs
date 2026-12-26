@@ -1640,6 +1640,9 @@ public sealed partial class UhdmElaborator
                 }
                 case ScopedNameSyntax sc:
                 {
+                    if (sc is { Separator.Kind: TokenKind.Dot, Left: NameSyntax eventName, Right: IdentifierNameSyntax { Identifier.ValueText: "triggered" } } &&
+                        TryLowerTriggered(eventName, sc, scope, parent, sm) is { } eventState)
+                        return eventState;
                     if (sc.Separator.Kind==TokenKind.Dot && sc.Right is IdentifierSelectNameSyntax selectedParam &&
                         InstanceArray(sc.Left,selectedParam.Identifier.ValueText,scope) is { } instanceArray &&
                         TryLowerConstArraySelect(instanceArray,selectedParam.Selectors.Items,sc,scope,parent,sm) is { } selectedValue)
@@ -1927,10 +1930,10 @@ public sealed partial class UhdmElaborator
                 {
                     if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
                     if (AwaitsInstance(mae,scope)) return LowerUntilKnown(mae,scope,parent,sm);
-                    if (IndexedRecordPath(mae, scope, parent, sm) is { } indexed) return indexed;
                     if (mae.Name.ValueText == "triggered" &&
                         TryLowerTriggered(mae.Left, mae, scope, parent, sm) is { } triggeredOp)
                         return triggeredOp;
+                    if (IndexedRecordPath(mae, scope, parent, sm) is { } indexed) return indexed;
                     // A bare method on an indexed sequence must keep the
                     // subscript. A dotted hierarchical name would discard it.
                     if (mae.Name.ValueText is "sum" or "size")
@@ -3439,6 +3442,8 @@ public sealed partial class UhdmElaborator
             if (actual?.ObjectType == UhdmObjectType.NamedEvent) return true;
             var ts = actual?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")
                 ?? node.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+            if (node.ObjectType is UhdmObjectType.BitSelect or UhdmObjectType.VarSelect)
+                while (ts?.ObjectType == UhdmObjectType.ArrayTypespec) ts = UnwrapRefTypespec(ts.GetFieldRef("Elem_typespec"));
             if (ts?.ObjectType == UhdmObjectType.EventTypespec) return true;
             if (node.GetFieldRef("Function")?.GetFieldRef("Return")?.GetFieldRef("Typespec")?
                 .GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.EventTypespec)
@@ -3451,12 +3456,31 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        /// <summary>Whether an expression is an event in an object, an interface or an array, whose node doesn't show its type.</summary>
+        private bool NamesEvent(ExpressionSyntax expr, ScopeContext scope, SourceManager sm)
+        {
+            if (TryInferExprType(expr, scope, null, sm)?.VarKind == UhdmObjectType.NamedEvent) return true;
+            while (true)
+            {
+                if (expr is ParenthesizedExpressionSyntax inner) expr = inner.Expression;
+                else if (expr is ElementSelectExpressionSyntax element) expr = element.Left;
+                else if (expr is ScopedNameSyntax { Right: IdentifierSelectNameSyntax field } path)
+                    expr = new ScopedNameSyntax(path.Left, path.Separator, new IdentifierNameSyntax(field.Identifier));
+                else break;
+            }
+            if (MemberTypeInfo(expr, scope, arrays: true)?.VarKind == UhdmObjectType.NamedEvent) return true;
+            // The interface may not have been elaborated yet, so its declarations are asked.
+            return ClockingPath(expr) is var (owner, name) && VirtualInterface(owner, scope) is { } view && interfaces.TryGetValue(view, out var declared) &&
+                declared.Syntax.Members.Items.Any(m => m is DataDeclarationSyntax { Type.Kind: SyntaxKind.EventType } events &&
+                    events.Declarators.Nodes.Any(d => d.Name.ValueText == name));
+        }
+
         private UhdmNode? TryLowerTriggered(ExpressionSyntax receiverExpr, SyntaxNode fullSyn,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             var probe = db.Create(UhdmObjectType.Operation);
             var recv = LowerSequenceEvent(receiverExpr, scope, probe, sm) ?? LowerExpr(receiverExpr, scope, probe, sm);
-            if (!sequenceEventUses.Contains(recv) && !IsEventNode(recv)) return null;
+            if (!sequenceEventUses.Contains(recv) && !IsEventNode(recv) && !NamesEvent(receiverExpr, scope, sm)) return null;
             var op = db.Create(UhdmObjectType.Operation);
             op.Parent = parent;
             SetLoc(op, fullSyn, sm);
