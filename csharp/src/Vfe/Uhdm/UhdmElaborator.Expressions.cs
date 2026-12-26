@@ -4140,7 +4140,7 @@ public sealed partial class UhdmElaborator
         /// <summary>How many selects lead to an element of a queue, a dynamic array or a map. 0 for anything else.</summary>
         private static int ContainerDepth(UhdmNode? array)
         {
-            if (array is { ObjectType: UhdmObjectType.IoDecl })
+            if (array is { ObjectType: not UhdmObjectType.ArrayVar }) // An argument, or the result of a function
             {
                 int levels = 0;
                 for (var type = UnwrapRefTypespec(array.GetFieldRef("Typespec")); type is { ObjectType: UhdmObjectType.ArrayTypespec }; type = UnwrapRefTypespec(type.GetFieldRef("Elem_typespec")))

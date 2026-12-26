@@ -2046,6 +2046,8 @@ public sealed partial class UhdmElaborator
                         result.AddListRef("Ranges",MakeRange(axis.L,axis.R,result));
                     retVar.SetRef("Typespec",WrapRefTypespec(result,retVar));
                     sequenceResults.Add(retVar,rti);
+                    if (rti.AliasKind == UhdmVpi.VpiStaticArray && (rti.AliasDims ?? (rti.AliasRange is { } only ? [only] : null)) is { Length: > 0 } bounds)
+                        fnScope.ArrayDims[fname] = RowMajor(bounds);
                 }
                 // The implicit result of an explicitly static function has
                 // one lifetime across all its call sites within an instance.
@@ -2096,6 +2098,21 @@ public sealed partial class UhdmElaborator
             }
             MarkFormatFormal(prototype, tf, fname);
             return fnScope;
+        }
+
+        /// <summary>The dimensions of an array whose last index changes fastest.</summary>
+        private static ArrayDimInfo RowMajor((long Left, long Right)[] bounds)
+        {
+            var dims = new ArrayDim[bounds.Length];
+            long stride = 1;
+            for (int i = bounds.Length - 1; i >= 0; i--)
+            {
+                var (left, right) = bounds[i];
+                long count = Math.Abs(left - right) + 1;
+                dims[i] = new ArrayDim(left, right, Math.Min(left, right), count, stride);
+                stride *= count;
+            }
+            return new ArrayDimInfo(dims, stride);
         }
 
         private TypeInfo BindFormalType(UhdmNode io,DeclaratorSyntax decl,TypeInfo pti,ScopeContext fnScope,SourceManager sm)
@@ -2194,16 +2211,7 @@ public sealed partial class UhdmElaborator
                     pti.AliasKind = UhdmVpi.VpiStaticArray;
                     pti.AliasRange = resolvedDims[0];
                     pti.AliasDims = resolvedDims.ToArray();
-                    var arrDims = new ArrayDim[resolvedDims.Count];
-                    long stride = 1;
-                    for (int di = resolvedDims.Count - 1; di >= 0; di--)
-                    {
-                        long l = resolvedDims[di].Left, r = resolvedDims[di].Right;
-                        long len = Math.Abs(l - r) + 1;
-                        arrDims[di] = new ArrayDim(l, r, Math.Min(l, r), len, stride);
-                        stride *= len;
-                    }
-                    fnScope.ArrayDims[io.Name] = new ArrayDimInfo(arrDims, stride);
+                    fnScope.ArrayDims[io.Name] = RowMajor(pti.AliasDims);
                 }
                 else
                 {
