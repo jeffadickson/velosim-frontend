@@ -2589,7 +2589,7 @@ public sealed partial class UhdmElaborator
                             anyUnpackedOrWith = true;
                         else if (PackedBits(se.Expression, scope, sm) is long iw && iw > 0 && iw <= long.MaxValue - totalW)
                             totalW += iw;
-                        else if (allInstancesKnown && NamesRemoteBits(se.Expression, scope)) { }
+                        else if (allInstancesKnown && HasPackedBits(se.Expression, scope, sm)) { }
                         else if (allInstancesKnown)
                             return RejectStream("unknown packed source width");
                         else   // It may name a variable of an instance that is elaborated later.
@@ -3263,10 +3263,11 @@ public sealed partial class UhdmElaborator
             {
                 if (se.WithRange is not null || IsStreamableUnpackedExpr(se.Expression, scope, sm))
                     anyUnpackedOrWith = true;
-                else if (EvalBitsOfExpr(se.Expression, scope) is long iw && iw > 0)
+                else if (HasPackedBits(se.Expression, scope, sm))
                     continue;
-                else
+                else if (allInstancesKnown)
                     return RejectStream("unknown packed source width");
+                else lateTargets.Add((se.Expression, scope, sm, () => RejectStream("unknown packed source width")));
             }
             var op = db.Create(UhdmObjectType.Operation);
             op.Parent = parent;

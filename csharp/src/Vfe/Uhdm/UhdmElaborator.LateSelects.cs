@@ -11,6 +11,7 @@ public sealed partial class UhdmElaborator
     private sealed partial class Impl
     {
         private readonly List<(UhdmNode Early, ExpressionSyntax Syntax, ScopeContext Scope, UhdmNode Parent, SourceManager Source)> lateSelects = [];
+        private readonly List<(ExpressionSyntax Target, ScopeContext Scope, SourceManager Source, Action Reject)> lateTargets = [];   // of streaming operators
         private ExpressionSyntax? registering;
         private bool allInstancesKnown;
 
@@ -51,7 +52,7 @@ public sealed partial class UhdmElaborator
             for (int selects = 0; ;)
             {
                 if (HierarchicalType(expr, scope, arrays: true) is { } type)
-                    return type is { AliasKind: null, Typespec: { } typespec } && IsIntegralTypespec(typespec) &&
+                    return type is { AliasKind: null, Typespec: { } typespec } && IsPackedTypespec(typespec) &&
                         HierarchicalOwner(expr, scope) is var (home, name) && selects >= (home.LookupArrayDims(name)?.Dims.Length ?? 0);
                 switch (expr)
                 {
@@ -61,6 +62,25 @@ public sealed partial class UhdmElaborator
                 }
             }
         }
+
+        private static bool IsPackedTypespec(UhdmNode type) => IsIntegralTypespec(type) || type.ObjectType == UhdmObjectType.PackedArrayTypespec ||
+            (type.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec && type.GetFieldBool("VpiPacked"));
+
+        // Whether an expression has packed bits, where some of its operands belong to another instance.
+        private bool HasPackedBits(ExpressionSyntax? expr, ScopeContext scope, SourceManager sm) =>
+            expr is not null && (PackedBits(expr, scope, sm) is > 0 || NamesRemoteBits(expr, scope) || expr switch
+            {
+                ParenthesizedExpressionSyntax inner => HasPackedBits(inner.Expression, scope, sm),
+                ConcatenationExpressionSyntax parts => parts.Expressions.Nodes.All(part => HasPackedBits(part, scope, sm)),
+                MultipleConcatenationExpressionSyntax repeated => EvalConst(repeated.Expression, scope) is > 0 && HasPackedBits(repeated.Concatenation, scope, sm),
+                PrefixUnaryExpressionSyntax unary => HasPackedBits(unary.Operand, scope, sm),
+                BinaryExpressionSyntax binary => HasPackedBits(binary.Left, scope, sm) && HasPackedBits(binary.Right, scope, sm),
+                ConditionalExpressionSyntax choice => HasPackedBits(choice.Left, scope, sm) && HasPackedBits(choice.Right, scope, sm),
+                InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$signed" or "$unsigned" } } call =>
+                    call.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax argument && HasPackedBits(UnwrapPropExpr(argument.Expr), scope, sm),
+                SignedCastExpressionSyntax cast => HasPackedBits(cast.Inner.Expression, scope, sm),
+                _ => false,
+            });
 
         private UhdmNode LowerUntilKnown(ExpressionSyntax select, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -92,6 +112,8 @@ public sealed partial class UhdmElaborator
                 if (HierarchicalType(name, scope, arrays: true) is null) continue;
                 replaced[early] = LowerExpr(syntax, scope, parent, sm);
             }
+            foreach (var (target, scope, sm, reject) in lateTargets)
+                if (!HasPackedBits(target, scope, sm)) reject();
             if (replaced.Count > 0) db.Replace(replaced);
         }
     }
