@@ -37,6 +37,7 @@ public sealed partial class UhdmElaborator
         private bool AwaitsInstance(ExpressionSyntax expr, ScopeContext scope)
         {
             if (allInstancesKnown || letDepth > 0 || registering == expr || SelectedName(expr) is not { } receiver || receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })) return false;
+            if (AwaitsClockedSignal(receiver, scope)) return true;
             List<string> path = [];
             if (!CollectDottedPartsEval(receiver, scope, path) || path.Count < 2 ||
                 scope.LookupDecl(path[0]) is not null || scope.LookupDecl(string.Join('.', path)) is not null ||

@@ -1317,6 +1317,7 @@ public sealed partial class UhdmElaborator
             {
                 string specName = FormatIfaceSpecName(defName, def, scope);
                 elaboratedIfaceDefs.Add(specName);
+                interfaceScopes.TryAdd(specName, scope);
                 var iattr = db.Create(UhdmObjectType.Attribute);
                 iattr.Parent = inst;
                 iattr.SetString("VpiName", "vfe.interface_inst.1");

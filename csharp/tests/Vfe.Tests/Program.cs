@@ -17715,6 +17715,30 @@ RunTest("elements_of_packed_enumeration_arrays_keep_the_enumeration", () =>
     foreach (var other in new[] { "p[1:0]", "q[1]", "q[i]", "u[1]" }) AssertEq(0, Labelled(other));
 });
 
+RunTest("parts_named_through_clocking_blocks_have_the_dimensions_of_the_variable", () =>
+{
+    // The low bits of the element, and the index into the flattened array.
+    void Expect(string path, string part, long low, long high)
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($$"""
+            interface bus(input logic clk); logic [2:0][3:0] p; logic [7:0] d[2][3]; clocking cb @(posedge clk); output p, d; endclocking endinterface
+            module t; logic clk; logic [2:0][3:0] p; logic [7:0] d[2][3]; clocking cb @(posedge clk); output p, d; endclocking
+              virtual bus v; class C; virtual bus b; endclass C c; bus i(clk);
+              initial {{path}}.{{part}} <= 1; endmodule
+            """), new ElaborationOptions { TopModule = "t" }).Database;
+        AssertEq(0, graph.Errors.Count());
+        var target = graph.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Lhs")!).Single();
+        AssertEq(UhdmObjectType.HierPath, target.GetFieldRef("Actual_group")!.ObjectType);
+        AssertEq($"UINT:{low}", target.GetFieldRef(target.ObjectType == UhdmObjectType.PartSelect ? "Right_range" : "VpiIndex")!.GetFieldString("VpiValue"));
+        if (target.ObjectType == UhdmObjectType.PartSelect) AssertEq($"UINT:{high}", target.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
+    }
+    foreach (var path in new[] { "cb", "i.cb", "v.cb", "c.b.cb" })
+    {
+        Expect(path, "p[1]", 4, 7);
+        Expect(path, "d[1][2]", 5, 5);
+    }
+});
+
 RunTest("streamed_parts_may_start_anywhere", () =>
     ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
 
