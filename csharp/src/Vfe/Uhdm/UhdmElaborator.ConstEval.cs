@@ -899,7 +899,17 @@ public sealed partial class UhdmElaborator
                                 return ApplySelectBits(sel, w);
                             }
                             if (receiver.Decls.GetValueOrDefault(name)?.ObjectType != UhdmObjectType.ArrayVar)
-                                return ApplySelectBits(sel, 1L);
+                            {
+                                var rows = signal.PackedDims ?? (signal.Typespec is { } packed ? packedDimsByTs.GetValueOrDefault(packed) : null);
+                                long w = 1;
+                                for (int di = 1; di < (rows?.Length ?? 0); di++)
+                                {
+                                    long dlen = Math.Abs(rows![di].Left - rows[di].Right) + 1;
+                                    if (w > long.MaxValue / dlen) return null;
+                                    w *= dlen;
+                                }
+                                return ApplySelectBits(sel, w);
+                            }
                         }
                     }
                     return null;
@@ -1057,6 +1067,10 @@ public sealed partial class UhdmElaborator
                 {
                     return (long)(hi - lo + 1);
                 }
+                // An array behind a virtual interface.
+                if (MemberHome(ma, scope) is var (home, member) && home.LookupArrayDims(member) is { TotalDepth: > 0 } extent &&
+                    home.LookupDeclType(member) is { AliasKind: null, Width: > 0 } each && each.Width <= long.MaxValue / extent.TotalDepth)
+                    return each.Width * extent.TotalDepth;
                 return null;
             }
             if (TryResolveStaticQueryAxes(expr, scope, out var bUnpacked, out var bPacked, out long bLeaf))
@@ -2532,7 +2546,8 @@ public sealed partial class UhdmElaborator
             bool es;
             UhdmNode? elemStructTs;
             List<(long L, long R)> rngs;
-            if (decl.Dimensions.Items.Length > 0)
+            bool unpacked = decl.Dimensions.Count > 0;
+            if (unpacked)
             {
                 (ew, es) = ResolveTypeWidthConst(effType, scope);
                 elemStructTs = ResolveStructTypespecNode(effType, scope);
@@ -2553,6 +2568,18 @@ public sealed partial class UhdmElaborator
                 es=arrayType.IsSigned;
                 elemStructTs=null;
                 rngs=[axis];
+            }
+            else if (effType is NamedTypeSyntax named && NamedType(named, scope) is { AliasKind: null or UhdmVpi.VpiStaticArray, InnerAxes: null, MapAlias: null } records &&
+                (records.AliasDims ?? (records.AliasRange is { } only ? [only] : null)) is { Length: > 0 } extents &&
+                UnwrapRefTypespec(records.Typespec) is { ObjectType: UhdmObjectType.StructTypespec } record && TypespecWidth(record) is > 0 and <= 65536 and var recordWidth)
+            {
+                elemStructTs = record;
+                ew = (uint)recordWidth;
+                es = records.IsSigned;
+                rngs = [.. extents];
+                if (rngs.Any(range => Math.Abs((decimal)range.L - range.R) >= 131072)) return null;
+                unpacked = true;
+                initExpr = SelectedArm(initExpr, scope);
             }
             else if (ResolvePackedStructArrayInfo(effType, scope) is { } psa)
             {
@@ -2583,7 +2610,7 @@ public sealed partial class UhdmElaborator
                 ElemDims=elemStructTs==null ? SelectAxes(effType,scope) : null
             };
             var input = PatternSource(initExpr, scope, out var slice);
-            if (input is not null && slice is null && decl.Dimensions.Count > 0)
+            if (input is not null && slice is null && unpacked)
             {
                 if (CopyWholeArray(input, dims, ew, es, elemStructTs) is not { } copied) return null;
                 copied.CopyTo(elems, 0);

@@ -2482,6 +2482,7 @@ public sealed partial class UhdmElaborator
                 }
                 case AssignmentPatternExpressionSyntax ape:
                 {
+                    if (TypedArrayValue(ape,scope,parent,sm) is { } elements) return elements;
                     if (OrderedPattern(ape,scope,sm) is AssignmentPatternExpressionSyntax orderedItems && orderedItems!=ape)
                         return LowerExpr(orderedItems,scope,parent,sm);
                     // A typed unpacked pattern has per-field context. Treating
@@ -3732,7 +3733,7 @@ public sealed partial class UhdmElaborator
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
                     FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } mts)
                     return UnwrapToStructTypespec(mts);
-                return ClassFieldRecord(mae, scope) ?? (HierarchicalType(mae, scope, arrays: true) is { } declared
+                return ClassFieldRecord(mae, scope) ?? (MemberTypeInfo(mae, scope, arrays: true) is { } declared
                     ? UnwrapToStructTypespec(declared.Typespec) ?? UnwrapToStructTypespec(declared.ElemStructTs) : null);
             }
             return null;
@@ -4124,7 +4125,7 @@ public sealed partial class UhdmElaborator
                 scope, parent, sm, type.PackedDims, baseSigns: type.PackedLevelSigned);
         }
 
-        // The type of a class property made of packed arrays, and how many indexes come before the packed ones.
+        // The type of a class property or a signal behind a virtual interface made of packed arrays, and how many indexes come before the packed ones.
         private (TypeInfo Type, int Rank)? ClassPackedType(ExpressionSyntax receiver, ScopeContext scope)
         {
             var (owner, name) = receiver switch
@@ -4141,8 +4142,9 @@ public sealed partial class UhdmElaborator
                 while (derived is not null && derived.ScopeNode?.ObjectType != UhdmObjectType.ClassDefn) derived = derived.Parent;
                 type = derived?.ScopeNode?.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
             }
-            if (type is null || !classEnvironments.TryGetValue(type, out var members) ||
-                members.LookupDecl(name) is not { } declaration || sequenceAxes.ContainsKey(declaration) ||
+            var members = type is not null ? classEnvironments.GetValueOrDefault(type)
+                : VirtualInterface(owner, scope) is { } view ? interfaceScopes.GetValueOrDefault(view) : null;
+            if (members?.LookupDecl(name) is not { } declaration || sequenceAxes.ContainsKey(declaration) ||
                 members.LookupDeclType(name) is not { PackedDims.Length: >= 2 } own) return null;
             return (own, declaration.ObjectType != UhdmObjectType.ArrayVar ? 0 : members.LookupArrayDims(name)?.Dims.Length ?? 1);
         }

@@ -80,7 +80,8 @@ public sealed partial class UhdmElaborator
 
         // Whether the interface behind a virtual interface may not have been elaborated yet.
         private bool AwaitsClockedSignal(ExpressionSyntax receiver, ScopeContext scope) =>
-            ClockingPath(receiver) is var (block, _) && ClockingPath(block) is var (owner, _) && VirtualInterface(owner, scope) is not null;
+            ClockingPath(receiver) is var (block, _) && (ClockingPath(block) is var (owner, _) && VirtualInterface(owner, scope) is not null ||
+                VirtualInterface(block, scope) is { } view && !interfaceScopes.ContainsKey(view));
 
         // An element or bits of such a variable. The path stays, so that the reader finds the clocking block.
         private UhdmNode? ClockedSelect(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode location, ScopeContext scope,

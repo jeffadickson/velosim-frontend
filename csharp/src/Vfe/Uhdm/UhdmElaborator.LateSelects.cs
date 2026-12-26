@@ -96,10 +96,14 @@ public sealed partial class UhdmElaborator
             finally { registering = outer; }
         }
 
+        // Assigned patterns that get their type from an interface elaborated later.
+        private readonly List<(UhdmNode Early, Func<UhdmNode> Lower)> lateValues = [];
+
         private void ResolveLateSelects()
         {
             allInstancesKnown = true;
             var replaced = new Dictionary<UhdmNode, UhdmNode>(ReferenceEqualityComparer.Instance);
+            foreach (var (early, lower) in lateValues) replaced[early] = lower();
             foreach (var (early, syntax, scope, parent, sm) in lateSelects)
             {
                 if (syntax is StreamingConcatenationExpressionSyntax)
@@ -109,8 +113,8 @@ public sealed partial class UhdmElaborator
                 }
                 // The name may go on into a record, as in `dut2.record.table[1]`.
                 var name = SelectedName(syntax);
-                while (HierarchicalType(name, scope, arrays: true) is null && name is MemberAccessExpressionSyntax member) name = member.Left;
-                if (HierarchicalType(name, scope, arrays: true) is null) continue;
+                while (MemberTypeInfo(name, scope, arrays: true) is null && name is MemberAccessExpressionSyntax member) name = member.Left;
+                if (MemberTypeInfo(name, scope, arrays: true) is null) continue;
                 replaced[early] = LowerExpr(syntax, scope, parent, sm);
             }
             foreach (var (target, scope, sm, reject) in lateTargets)
