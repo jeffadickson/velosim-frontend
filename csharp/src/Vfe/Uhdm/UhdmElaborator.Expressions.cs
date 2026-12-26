@@ -718,6 +718,8 @@ public sealed partial class UhdmElaborator
                 ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize")) return null;
             UhdmNode Reject()
             {
+                if (receiver == null && aw.Args == null && inv.Attributes.Count == 0 &&
+                    GeneralScopeDraw(inv,body,scope,owner,sm,task) is { } solved) return solved;
                 if (receiver != null && aw.Args == null && inv.Attributes.Count == 0 && ListedVariables(inv) != null)
                     return GeneralDraw(((MemberAccessExpressionSyntax)inv.Left).Left,aw,body,scope,owner,sm,task);
                 var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
@@ -749,7 +751,10 @@ public sealed partial class UhdmElaborator
             if (receiver == null && aw.Args == null && (ScopeEach(inv,body,scope,owner,sm,task) ??
                 JointDraw(inv,body,scope,owner,sm,task) ??
                 ScopeTuple(inv,body,scope,owner,sm,task)) is { } joint)
+            {
+                if (joint.GetFieldRef("With") is { } plan) SpareScopeRules(plan,body,scope,sm);
                 return joint;
+            }
             if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||
                 inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
                 UnwrapPropExpr(arg.Expr) is not { } value || body.Items.Count != 1 ||
@@ -842,6 +847,7 @@ public sealed partial class UhdmElaborator
                 r.SetRef("Right_expr",h);
                 op.AddListRef("Operands",r);
             }
+            if (receiver == null) SpareScopeRules(block,body,scope,sm);
             return call;
         }
 

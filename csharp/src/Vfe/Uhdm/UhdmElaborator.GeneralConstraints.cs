@@ -88,6 +88,42 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // std::randomize of variables with constraints that no specialized form covers (18.12).
+        private UhdmNode? GeneralScopeDraw(InvocationExpressionSyntax inv,ConstraintBlockSyntax body,ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
+        {
+            if (ListedVariables(inv) is not { Count:>0 } names || names[0]=="null" || names.Distinct().Count()!=names.Count) return null;
+            foreach (string name in names) if (scope.LookupDecl(name) is not { } variable || variable.GetFieldBool("VpiConstantVariable")) return null;
+            int errors=db.Errors.Count;
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            call.SetString("VpiName","vfe.std.general.1");
+            SetLoc(call,inv,sm);
+            bool first=true;
+            foreach (var argument in inv.Arguments!.Parameters.Nodes.OfType<OrderedArgumentSyntax>())
+            {
+                var target=LowerExpr(UnwrapPropExpr(argument.Expr)!,scope,call,sm);
+                if (first) call.SetRef("Prefix",target); else call.AddListRef("Tf_call_args",target);
+                first=false;
+            }
+            var block=GeneralPlaceholder(call,body,sm);
+            call.SetRef("With",block);
+            List<UhdmNode> items=[];
+            if (!ScopeItems(body,scope,block,sm,items) || db.Errors.Count!=errors) return null;
+            SetGeneral(block,items);
+            return call;
+        }
+
+        private bool ScopeItems(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode block,SourceManager sm,List<UhdmNode> items)
+        {
+            var cls=block.Parent;
+            while (cls!=null && cls.ObjectType!=UhdmObjectType.ClassDefn) cls=cls.Parent;
+            return GeneralItems(body,scope,block,sm,items) && !items.Any(item=>IllegalRule(item,cls!,scope,0)) && !CyclicOrder(items);
+        }
+
+        // The solver's form of a constraint, next to the specialized one.
+        private void SpareScopeRules(UhdmNode block,ConstraintBlockSyntax body,ScopeContext scope,SourceManager sm) =>
+            Spare(block,items=>ScopeItems(body,scope,block,sm,items));
+
         private UhdmNode? DrawnClass(ExpressionSyntax? receiver,UhdmNode call,ScopeContext scope) =>
             InferReceiverClass(call.GetFieldRef("Prefix"),scope) ?? (receiver==null ? null : ReceiverClass(receiver,scope));
 

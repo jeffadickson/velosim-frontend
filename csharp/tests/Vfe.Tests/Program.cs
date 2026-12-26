@@ -4060,9 +4060,8 @@ RunTest("handle_locator_preserves_single_membership_subject", () =>
     var find=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="find");
     var member=find.GetFieldRef("With")!.GetFieldList("Operands").First();
     AssertTrue(member.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Parent==find,"iterator shadow");
-    foreach(var bad in new[]{"x.read(4)","x.unknown()","a.read()"})
-        AssertTrue(!compile(src.Replace("x.read() inside {1,3}",bad+" inside {1,3}")).TryGetValue(out _,out var err)
-            && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+    AssertTrue(!compile(src.Replace("x.read() inside {1,3}","x.read(4) inside {1,3}")).TryGetValue(out _,out var err)
+        && err!.Message.Contains("VFE_INVALID_CALL_ARGUMENT"),"too many arguments");
 });
 
 RunTest("projected_reductions_keep_cast_and_shape", () =>
@@ -7829,12 +7828,18 @@ RunTest("scope_set_intersection_has_one_declaration", () =>
     foreach(var term in terms)
         AssertTrue(ReferenceEquals(target,term.GetFieldList("Operands")[0].GetFieldRef("Actual_group")),"different target");
     AssertEq(terms[1].GetFieldList("Operands").Count,4);
-    foreach (var invalid in new[]{"x>5; y inside {1,2}","x inside {[8:1],4}","x inside {1,$urandom()}","soft x inside {1,4}"})
+    foreach (var invalid in new[]{"x inside {1,$urandom()}","x>missing"})
     {
         var tree=SyntaxTree.FromText(source.Replace("x>5; x inside {2,[6:8],11}",invalid,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var why) &&
             why?.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",StringComparison.Ordinal)==true,"accepted "+invalid);
+    }
+    foreach (var general in new[]{"x>5; y inside {1,2}","x inside {[8:1],4}","soft x inside {1,4}"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("x>5; x inside {2,[6:8],11}",general,StringComparison.Ordinal));
+        var made=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree],new ElaborationOptions {TopModule="t"}).Database.ToPackedBytes());
+        AssertEq(made.GetFactory(UhdmObjectType.MethodFuncCall).Single().Name,"vfe.std.general.1");
     }
 });
 
@@ -8019,7 +8024,13 @@ RunTest("scope_each_requires_matching_array_and_binder", () =>
         AssertTrue(ReferenceEquals(target,each.GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")),
             "lost queue identity");
     }
-    foreach (string wrong in new[]{"q[j]","other[i]","q[0]","q[i+1]"})
+    foreach (string legal in new[]{"other[i]","q[0]","q[i+1]"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("q[i]<",legal+"<",StringComparison.Ordinal));
+        var made=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree],new ElaborationOptions {TopModule="t"}).Database.ToPackedBytes());
+        AssertEq(made.GetFactory(UhdmObjectType.MethodFuncCall).Count(x=>x.Name=="vfe.std.general.1"),1);
+    }
+    foreach (string wrong in new[]{"q[j]"})
     {
         var invalid=SyntaxTree.FromText(source.Replace("q[i]<",wrong+"<",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
@@ -9120,7 +9131,13 @@ RunTest("fixed_and_tuple_scope_draws", () =>
     var indices=slots.Select(n=>n.GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group")!.Name).ToArray();
     AssertTrue(indices[0]!=indices[1] && !indices.Contains("i"),"iterator storage escaped loop");
     AssertEq(calls.Single(c=>c.Name=="vfe.std.free.1").GetFieldRef("Prefix")!.Name,"i");
-    foreach (var edit in new[]{"words[j]","words[i]","words[k+1]","soft words[k]","words[0]"})
+    foreach (var edit in new[]{"words[i]","words[k+1]","soft words[k]","words[0]"})
+    {
+        var tree=SyntaxTree.FromText(src.Replace("words[k] <",edit+" <"));
+        var made=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree],new ElaborationOptions {TopModule="t"}).Database.ToPackedBytes());
+        AssertEq(made.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="vfe.std.general.1"),1);
+    }
+    foreach (var edit in new[]{"words[j]"})
     {
         var bad=src.Replace("words[k] <",edit+" <");
         var error=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
@@ -9140,8 +9157,13 @@ RunTest("joint_scope_draws", () =>
     var terms = call.GetFieldRef("With")!.GetFieldList("Constraint_items");
     AssertEq(terms.Count,3);
     AssertEq(terms[2].GetFieldList("Operands")[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAddOp);
-    foreach (var clause in new[] {"std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
-                                  "std::randomize(a,b) with {soft b>a;}"})
+    foreach (var clause in new[] {"std::randomize(a,b) with {a>1; z==2;}","std::randomize(a,b) with {soft b>a;}"})
+    {
+        var t = SyntaxTree.FromText("module t; int a,b,z; initial z="+clause+"; endmodule");
+        var made = UhdmDatabase.Load(UhdmElaborator.Elaborate([t]).Database.ToPackedBytes());
+        AssertEq(made.GetFactory(UhdmObjectType.MethodFuncCall).Single().Name,"vfe.std.general.1");
+    }
+    foreach (var clause in new[] {"std::randomize(a,a) with {a>2;}"})
     {
         var t = SyntaxTree.FromText("module t; int a,b,z; initial z="+clause+"; endmodule");
         var result = UhdmElaborator.ElaborateResult([t],new ElaborationOptions { TopModule="t" });
