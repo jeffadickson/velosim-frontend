@@ -2373,7 +2373,7 @@ public sealed partial class UhdmElaborator
             fnScope.AutomaticLocals = member || fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword ||
                 fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
             if (!member) tf.SetBool("VpiAutomatic", fnScope.AutomaticLocals);
-            CheckReferenceLifetime(fd, member, parentScope, sm);
+            CheckReferenceLifetime(fd, tf, member, parentScope, sm);
             LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
             var implicitFormals = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in fd.Items.Items)
@@ -2415,7 +2415,7 @@ public sealed partial class UhdmElaborator
                 fnScope.AutomaticLocals=member || fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
                     fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
                 if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
-                CheckReferenceLifetime(fd,member,parentScope,sm);
+                CheckReferenceLifetime(fd,tf,member,parentScope,sm);
                 LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
                 foreach (var item in fd.Items.Items)
                     if (item is PortDeclarationSyntax pdPre)
