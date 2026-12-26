@@ -158,6 +158,12 @@ public sealed partial class UhdmElaborator
                 TokenKind.CaseZKeyword => WildcardRule.OnlyZ,
                 _ => WildcardRule.None,
             };
+            var rule = inside ? UnknownRule.Wildcard : wildcards switch
+            {
+                WildcardRule.All => UnknownRule.MatchAny,
+                WildcardRule.OnlyZ => UnknownRule.MatchZ,
+                _ => UnknownRule.Same,
+            };
             int mark = constOperands.Count;
             try
             {
@@ -187,7 +193,7 @@ public sealed partial class UhdmElaborator
                         if (!known)
                         {
                             constOperands.RemoveRange(before, constOperands.Count - before);
-                            if (EvalUnknownBits(() => EvalConstBits(value, scope, frame, depth + 1)) is { } pattern)
+                            if (unknownFill == UnknownFill.None && EvalUnknownBits(() => EvalConstBits(value, scope, frame, depth + 1)) is { } pattern)
                             {
                                 width = Math.Max(width, (uint)pattern.Bin.Length);
                                 signed &= pattern.IsSigned;
@@ -197,9 +203,15 @@ public sealed partial class UhdmElaborator
                         items.Add((value, listed.Clause, known));
                     }
                 }
+                bool MatchesArray(ExpressionSyntax value, out bool found)
+                {
+                    var bit = OneBit(false);
+                    bool constant = TryMatchItem(choice.Expr, value, scope, frame, depth, ref bit);
+                    found = IsTrue(in bit);
+                    return constant;
+                }
                 int next = mark;
                 if (!ApplyContext(choice.Expr, width, signed, ref next, out var selector)) return false;
-                TraceUnknown(in selector);
                 foreach (var (value, statement, known) in items)
                 {
                     bool hit = false;
@@ -209,21 +221,21 @@ public sealed partial class UhdmElaborator
                         if (!IsUnboundedExpr(range.Left, scope))
                         {
                             if (!ApplyContext(range.Left, width, signed, ref next, out var low)) return false;
-                            hit = ConstBits.Cmp(in selector, in low) >= 0;
+                            hit = IsTrue(Ordered(in selector, in low, ConstBits.Cmp(in selector, in low) >= 0));
                         }
                         if (!IsUnboundedExpr(range.Right, scope))
                         {
                             if (!ApplyContext(range.Right, width, signed, ref next, out var high)) return false;
-                            hit = hit && ConstBits.Cmp(in selector, in high) <= 0;
+                            hit &= IsTrue(Ordered(in selector, in high, ConstBits.Cmp(in selector, in high) <= 0));
                         }
                     }
                     else if (known)
                     {
                         if (!ApplyContext(value, width, signed, ref next, out var bits)) return false;
-                        hit = ConstBits.Cmp(in selector, in bits) == 0;
+                        hit = IsTrue(Matched(rule, in selector, in bits));
                     }
-                    else if (!TryMatchUnknown(in selector, value, scope, frame, depth, wildcards, out hit) &&
-                        !(inside && TryMatchItem(choice.Expr, value, scope, frame, depth, ref hit))) return false; // An array
+                    else if (!(unknownFill == UnknownFill.None && TryMatchUnknown(in selector, value, scope, frame, depth, wildcards, out hit)) &&
+                        !(inside && MatchesArray(value, out hit))) return false;
                     if (!hit) continue;
                     clause = statement;
                     break;
@@ -281,8 +293,16 @@ public sealed partial class UhdmElaborator
                 case SyntaxKind.ConditionalExpression:
                 {
                     var cond = Unsafe.As<ConditionalExpressionSyntax>(expr);
-                    if (!TryEvalConstPredicate(cond.Predicate, scope, frame, depth + 1, out bool take)) return false;
-                    constOperands.Add(ConstBits.FromU64(take ? 1UL : 0UL, 1));
+                    if (!TryEvalConstPredicate(cond.Predicate, scope, frame, depth + 1, out bool take, out bool either)) return false;
+                    constOperands.Add(ConstBits.FromU64(either ? 2UL : take ? 1UL : 0UL, 2));
+                    if (either)   // both arms count
+                    {
+                        if (!GatherOperands(cond.Left, scope, frame, depth + 1, out uint tw, out bool ts) ||
+                            !GatherOperands(cond.Right, scope, frame, depth + 1, out uint fw, out bool fs)) return false;
+                        width = Math.Max(tw, fw);
+                        signed = ts && fs;
+                        return true;
+                    }
                     if (!GatherOperands(take ? cond.Left : cond.Right, scope, frame, depth + 1, out width, out signed)) return false;
                     // The branch not taken still contributes its type. It must not
                     // be evaluated, because it can hold the recursive call that the
@@ -306,10 +326,7 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private bool ApplyContext(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result) =>
-            Traced(StripConstWrappers(expr)!, ApplyOperator(expr, width, signed, ref next, out result), in result);
-
-        private bool ApplyOperator(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result)
+        private bool ApplyContext(ExpressionSyntax? expr, uint width, bool signed, ref int next, out ConstBits result)
         {
             expr = StripConstWrappers(expr);
             result = default;
@@ -321,8 +338,8 @@ public sealed partial class UhdmElaborator
                     if (!ApplyContext(Unsafe.As<PrefixUnaryExpressionSyntax>(expr).Operand, width, signed, ref next, out var v)) return false;
                     result = expr.Kind switch
                     {
-                        SyntaxKind.UnaryMinusExpression => v.Neg(),
-                        SyntaxKind.UnaryBitwiseNotExpression => v.BitNot(),
+                        SyntaxKind.UnaryMinusExpression => Settle(UnknownRule.Arithmetic, in v, in v, v.Neg()),
+                        SyntaxKind.UnaryBitwiseNotExpression => Invert(in v),
                         _ => v,
                     };
                     return true;
@@ -341,15 +358,15 @@ public sealed partial class UhdmElaborator
                         !ApplyContext(b.Right, width, signed, ref next, out var r)) return false;
                     switch (expr.Kind)
                     {
-                        case SyntaxKind.AddExpression: result = ConstBits.Add(in l, in r); return true;
-                        case SyntaxKind.SubtractExpression: result = ConstBits.Sub(in l, in r); return true;
-                        case SyntaxKind.MultiplyExpression: result = ConstBits.Mul(in l, in r); return true;
-                        case SyntaxKind.DivideExpression: return ConstBits.DivRem(in l, in r, false, out result);
-                        case SyntaxKind.ModExpression: return ConstBits.DivRem(in l, in r, true, out result);
-                        case SyntaxKind.BinaryAndExpression: result = ConstBits.BitAnd(in l, in r); return true;
-                        case SyntaxKind.BinaryOrExpression: result = ConstBits.BitOr(in l, in r); return true;
-                        case SyntaxKind.BinaryXorExpression: result = ConstBits.BitXor(in l, in r); return true;
-                        default: result = ConstBits.BitXor(in l, in r).BitNot(); return true;
+                        case SyntaxKind.AddExpression: result = Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Add(in l, in r)); return true;
+                        case SyntaxKind.SubtractExpression: result = Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Sub(in l, in r)); return true;
+                        case SyntaxKind.MultiplyExpression: result = Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Mul(in l, in r)); return true;
+                        case SyntaxKind.DivideExpression: return TryDivide(in l, in r, false, out result);
+                        case SyntaxKind.ModExpression: return TryDivide(in l, in r, true, out result);
+                        case SyntaxKind.BinaryAndExpression: result = Both(in l, in r); return true;
+                        case SyntaxKind.BinaryOrExpression: result = Either(in l, in r); return true;
+                        case SyntaxKind.BinaryXorExpression: result = Settle(UnknownRule.Xor, in l, in r, ConstBits.BitXor(in l, in r)); return true;
+                        default: result = Invert(Settle(UnknownRule.Xor, in l, in r, ConstBits.BitXor(in l, in r))); return true;
                     }
                 }
                 case SyntaxKind.LogicalShiftLeftExpression:
@@ -360,6 +377,11 @@ public sealed partial class UhdmElaborator
                 {
                     if (!ApplyContext(Unsafe.As<BinaryExpressionSyntax>(expr).Left, width, signed, ref next, out var l)) return false;
                     var amount = constOperands[next++];
+                    if (expr.Kind == SyntaxKind.PowerExpression && !l.IsNonZero && amount.SignBit && unknownFill == UnknownFill.None)
+                    {
+                        unknownSeen = true;   // 0 to a negative power is X (table 11-4).
+                        return false;
+                    }
                     result = expr.Kind switch
                     {
                         SyntaxKind.LogicalShiftRightExpression => l.Shr(amount.ToShiftAmount()),
@@ -367,12 +389,18 @@ public sealed partial class UhdmElaborator
                         SyntaxKind.PowerExpression => ConstBits.Pow(in l, in amount),
                         _ => l.Shl(amount.ToShiftAmount()),
                     };
+                    result = Settle(expr.Kind == SyntaxKind.PowerExpression ? UnknownRule.Power : UnknownRule.Shift, in l, in amount, in result);
                     return true;
                 }
                 case SyntaxKind.ConditionalExpression:
                 {
                     var cond = Unsafe.As<ConditionalExpressionSyntax>(expr);
-                    return ApplyContext(constOperands[next++].IsNonZero ? cond.Left : cond.Right, width, signed, ref next, out result);
+                    ulong choice = constOperands[next++].ToU64();
+                    if (choice < 2) return ApplyContext(choice == 1 ? cond.Left : cond.Right, width, signed, ref next, out result);
+                    if (!ApplyContext(cond.Left, width, signed, ref next, out var yes) ||
+                        !ApplyContext(cond.Right, width, signed, ref next, out var no)) return false;
+                    result = Settle(UnknownRule.Merge, in yes, in no, in yes);
+                    return true;
                 }
                 default:
                     result = ExtendOperand(expr, constOperands[next++], width, signed);
@@ -380,20 +408,37 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private bool TryEvalConstPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, ConstEvalFrame? frame,
-            int depth, out bool holds)
+        // Division by zero has no two-state value.
+        private bool TryDivide(in ConstBits left, in ConstBits right, bool remainder, out ConstBits result)
         {
-            holds = false;
+            if (!ConstBits.DivRem(in left, in right, remainder, out result))
+            {
+                if (unknownFill == UnknownFill.None) { unknownSeen = true; return false; }
+                result = ConstBits.Zero(left.Width, left.IsSigned);
+            }
+            result = Settle(UnknownRule.Divide, in left, in right, in result);
+            return true;
+        }
+
+        private bool TryEvalConstPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, ConstEvalFrame? frame,
+            int depth, out bool holds) => TryEvalConstPredicate(predicate, scope, frame, depth, out holds, out _);
+
+        // An unknown condition doesn't hold, but `?:` takes something of both arms then.
+        private bool TryEvalConstPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, ConstEvalFrame? frame,
+            int depth, out bool holds, out bool unknown)
+        {
+            holds = unknown = false;
             bool any = false;
             foreach (var condition in predicate.Conditions.Nodes)
             {
                 any = true;
                 if (condition.MatchesClause is not null ||
                     !TryEvalConstBits(condition.Expr, scope, frame, depth, out var value)) return false;
-                TraceUnknown(ConstBits.FromU64(value.IsNonZero ? 1UL : 0UL, 1));
-                if (!value.IsNonZero) return true;
+                var truth = Truth(in value);
+                if (IsUnknown(in truth)) unknown = true;
+                else if (!truth.IsNonZero) { unknown = false; return true; }
             }
-            holds = any;
+            holds = any && !unknown;
             return any;
         }
 
@@ -516,6 +561,14 @@ public sealed partial class UhdmElaborator
                 return TryEvalPackedPattern(pattern, width, dims, 0, scope, null, 0, out var value, element, recordAxes) ? value.Resize(width, signed) : null;
             }
             return EvalConstBits(expr, scope, null, 0, type?.Width ?? 0);
+        }
+
+        // A value that EvalParamBits can't give. 1'bx << 1 is 0 in one bit, but not in the width of a wider parameter.
+        private long? EvalParamNumber(ExpressionSyntax expr, ScopeContext scope,
+            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? type, DataTypeSyntax? declared)
+        {
+            unknownSeen = false;
+            return EvalParamBits(expr, scope, type, declared) is null && unknownSeen ? null : EvalConst(expr, scope);
         }
 
         private static ExpressionSyntax StripParens(ExpressionSyntax expr)
@@ -741,6 +794,17 @@ public sealed partial class UhdmElaborator
             });
         }
 
+        // Whether an actual such as 1'bx << 1, which is 0 in one bit, has X or Z digits in the width of the formal.
+        private bool OverridesWithUnknown(ConstBits bound, (uint? Width, bool IsSigned)? target, ParameterActuals? actuals,
+            string name, int position, ScopeContext? caller)
+        {
+            if (target?.Width is not uint width || width <= bound.Width || caller is null || actuals?.Find(name, position) is not { } expr ||
+                EvalConstBits(expr, caller, null) is not ConstBits natural ||
+                natural.Width != bound.Width || ConstBits.Cmp(in natural, in bound) != 0) return false;
+            unknownSeen = false;
+            return EvalConstForTarget(expr, caller, target) is null && unknownSeen;
+        }
+
         // An override is written in the caller but takes the type of the formal, which
         // is known only here. A defparam can replace the written actual, so use the
         // expression only when it still produces the bound value.
@@ -757,40 +821,45 @@ public sealed partial class UhdmElaborator
 
         // IEEE 1800-2023 11.4.13. X and Z digits of an item match anything.
         // Whether the item of an `inside` list matches the value.
-        private bool TryMatchItem(ExpressionSyntax selector, ExpressionSyntax item, ScopeContext scope, ConstEvalFrame? frame, int depth, ref bool hit)
+        private bool TryMatchItem(ExpressionSyntax selector, ExpressionSyntax item, ScopeContext scope, ConstEvalFrame? frame, int depth, ref ConstBits hit)
         {
             if (item is ValueRangeExpressionSyntax range)
             {
-                bool above = IsUnboundedExpr(range.Left, scope), below = IsUnboundedExpr(range.Right, scope);
+                bool open = IsUnboundedExpr(range.Left, scope), endless = IsUnboundedExpr(range.Right, scope);
+                ConstBits above = OneBit(true), below = OneBit(true);
                 if (range.Op.Kind != TokenKind.Colon) return false;
-                if (!above)
+                if (!open)
                 {
                     if (!TryEvalOperandPair(selector, range.Left, scope, frame, depth, out var value, out var low)) return false;
-                    above = ConstBits.Cmp(in value, in low) >= 0;
+                    above = Ordered(in value, in low, ConstBits.Cmp(in value, in low) >= 0);
                 }
-                if (!below)
+                if (!endless)
                 {
                     if (!TryEvalOperandPair(selector, range.Right, scope, frame, depth, out var value, out var high)) return false;
-                    below = ConstBits.Cmp(in value, in high) <= 0;
+                    below = Ordered(in value, in high, ConstBits.Cmp(in value, in high) <= 0);
                 }
-                hit |= above && below;
+                hit = Either(in hit, Both(in above, in below));
             }
             else if (StripConstWrappers(item) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
                 (frame?.Arrays.GetValueOrDefault(name) ?? (frame?.Vars.ContainsKey(name) == true ? null : scope.LookupConstArray(name))) is { } array)
             {
                 if (!TryEvalConstBits(selector, scope, frame, depth + 1, out var value)) return false;
-                foreach (var element in array.Elems) hit |= ConstBits.Cmp(in value, in element) == 0;
+                uint width = Math.Max(value.Width, array.ElemWidth);
+                bool signed = value.IsSigned && array.IsSigned;
+                value = value.ResizeWithExt(width, signed, signed);
+                foreach (var element in array.Elems)
+                    hit = Either(in hit, Matched(UnknownRule.Wildcard, in value, element.ResizeWithExt(width, signed, signed)));
             }
             else
             {
                 if (!TryEvalOperandPair(selector, item, scope, frame, depth, out var value, out var match))
                 {
-                    if (!TryEvalConstBits(selector, scope, frame, depth + 1, out value) ||
+                    if (unknownFill != UnknownFill.None || !TryEvalConstBits(selector, scope, frame, depth + 1, out value) ||
                         !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches)) return false;
-                    hit |= matches;
+                    hit = Either(in hit, OneBit(matches));
                     return true;
                 }
-                hit |= ConstBits.Cmp(in value, in match) == 0;
+                hit = Either(in hit, Matched(UnknownRule.Wildcard, in value, in match));
             }
             return true;
         }
@@ -798,12 +867,12 @@ public sealed partial class UhdmElaborator
         private bool TryEvalInsideBits(InsideExpressionSyntax inside, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             result = default;
-            bool hit = false;
+            var hit = OneBit(false);
             foreach (var item in inside.Ranges.ValueRanges.Nodes)
             {
                 if (!TryMatchItem(inside.Expr, item, scope, frame, depth, ref hit)) return false;
             }
-            result = ConstBits.FromU64(hit ? 1UL : 0UL, 1);
+            result = hit;
             return true;
         }
 
@@ -819,14 +888,14 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
-        // IEEE 1800-2023 20.9. Control bits other than 0 and 1 count nothing in a
-        // two-state value.
+        // IEEE 1800-2023 20.9. Outside of EvalUnknownBits the operand has no X or Z
+        // for such control bits to count.
         private bool TryEvalCountBits(InvocationExpressionSyntax call, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             result = default;
             if (call.Arguments is null) return false;
             ConstBits? operand = null;
-            bool zeros = false, ones = false, control = false;
+            bool zeros = false, ones = false, control = false, xs = false, zs = false;
             foreach (var argument in call.Arguments.Parameters.Nodes)
             {
                 if (argument is not OrderedArgumentSyntax ordered || UnwrapPropExpr(ordered.Expr) is not { } expr) return false;
@@ -839,14 +908,20 @@ public sealed partial class UhdmElaborator
                 control = true;
                 if (TryEvalConstBits(expr, scope, frame, depth + 1, out var bit))
                 {
-                    if (bit.GetBit(0)) ones = true;
+                    bit = bit.Slice(0, 0);
+                    if (Settle(UnknownRule.OnlyX, in bit, in bit, ConstBits.Zero(1)).IsNonZero) xs = true;
+                    else if (IsUnknown(in bit)) zs = true;
+                    else if (bit.GetBit(0)) ones = true;
                     else zeros = true;
                 }
                 else if (StripConstWrappers(expr) is not (IntegerVectorExpressionSyntax or LiteralExpressionSyntax
                     { Kind: SyntaxKind.UnbasedUnsizedLiteralExpression })) return false;
             }
             if (operand is not ConstBits bits || !control) return false;
-            result = ConstBits.FromI64((ones ? bits.PopCount() : 0) + (zeros ? bits.Width - bits.PopCount() : 0));
+            long count = (ones ? DropUnknown(in bits).PopCount() : 0) + (zeros ? DropUnknown(Invert(in bits)).PopCount() : 0);
+            if (xs) count += Settle(UnknownRule.OnlyX, in bits, in bits, ConstBits.Zero(bits.Width)).PopCount();
+            if (zs) count += Settle(UnknownRule.OnlyZ, in bits, in bits, ConstBits.Zero(bits.Width)).PopCount();
+            result = ConstBits.FromI64(count);
             return true;
         }
 
@@ -868,7 +943,11 @@ public sealed partial class UhdmElaborator
                 long slice = 1;
                 if (stream.SliceSize is { } size)
                 {
-                    if (TryEvalConstBits(size, scope, frame, depth + 1, out var count)) slice = count.ToI64();
+                    if (TryEvalConstBits(size, scope, frame, depth + 1, out var count))
+                    {
+                        TraceUnknown(in count);
+                        slice = count.ToI64();
+                    }
                     else if (size is DataTypeSyntax type) slice = ResolveTypeWidthConst(type, scope).Width;
                     else return false;
                     if (slice <= 0) return false;

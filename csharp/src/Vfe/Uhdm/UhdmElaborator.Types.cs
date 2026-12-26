@@ -2262,7 +2262,7 @@ public sealed partial class UhdmElaborator
                                 if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
                                     pscope.DeclTypes[pname] = pti;
                             }
-                            long? known = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) : null;
+                            long? known = decl.Initializer?.Expr is { } ie2 ? EvalParamNumber(ie2, pscope, explicitTypeInfo, pd.Type) : null;
                             if (known is null && decl.Initializer?.Expr is { } wildcard &&
                                 TryLowerFourStateParamConst(wildcard, pscope, pnode, explicitWs, def.Sm, pd.Type, explicitTypeInfo) is { } raw)
                             {

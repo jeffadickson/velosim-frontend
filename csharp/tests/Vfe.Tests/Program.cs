@@ -18570,7 +18570,10 @@ RunTest("unknown_digits_reach_every_constant", () =>
     {
         var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {declarations} endmodule", "digits.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
         AssertTrue(result.TryGetValue(out var graph, out var error), $"{declarations}: {error?.Message}");
-        AssertEq(graph!.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue"), "BIN:" + digits, declarations);
+        string value = graph!.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue")!;
+        if (!digits.AsSpan().ContainsAny('x', 'z') && !value.StartsWith("BIN:"))
+            value = "BIN:" + Convert.ToString(value.StartsWith("HEX:") ? Convert.ToInt64(value[4..], 16) : long.Parse(value[4..]), 2).PadLeft(digits.Length, '0');
+        AssertEq(value, "BIN:" + digits, declarations);
     }
 
     const string Rows = "localparam logic [1:0][7:0] T = {8'h1?, 8'hx5}; ";
@@ -18584,8 +18587,46 @@ RunTest("unknown_digits_reach_every_constant", () =>
 
     Holds("typedef enum logic [7:0] {L = 8'h1?, M = 8'h20} e; localparam e A = L;", "A", "0001zzzz");
 
-    // An operator on an unknown digit has no such digit as its result.
-    AssertTrue(Run("module t; localparam logic [7:0] A = 8'h1? + 8'h1; endmodule").Errors.Contains("cannot evaluate"));
+    static string Ordinary(string text)
+    {
+        var result = Run(text);
+        AssertEq(result.Errors, "", text);
+        return result.Said;
+    }
+    // Operators follow the rules of 11.4 for X and Z.
+    void Is(string value, string digits) => Holds($"localparam logic [3:0] A = {value};", "A", digits);
+    Is("8'h1? + 8'h1", "xxxx");
+    Is("3'b1x1 < 5", "000x");
+    Is("4'b1xz0 & 4'b0111", "0xx0");
+    Is("4'b1xz0 | 4'b0110", "1110");
+    Is("~4'b1xz0", "0xx1");
+    Is("4'b1xz0 ^ 4'b0001", "1xx1");
+    Is("4'b10x0 == 4'b01x0", "0000");
+    Is("4'b10x0 == 4'b10x0", "000x");
+    Is("1'bx << 1", "00x0");
+    Is("4'b1x0z >> 1", "01x0");
+    Is("4'b1 << 1'bx", "xxxx");
+    Is("1'bx ? 4'b1100 : 4'b1010", "1xx0");
+    Is("1'bx && 1'b1", "000x");
+    Is("5 / 4'd0", "xxxx");
+    Is("-4'b000x", "xxxx");
+    Is("|4'b1x00", "0001");
+    Is("^4'b1x00", "000x");
+    Is("5 inside {[3:4'b1xxx]}", "000x");
+    const string Loop = "function automatic logic [3:0] f(input logic [3:0] x); f = 0; for (int i = 0; i < 4; i++) begin if (x[i]) f[i] = 1; else f[i] = x[i] ^ 1'b1; end endfunction ";
+    Holds(Loop + "localparam logic [3:0] A = f(4'b10xz);", "A", "11xx");
+    Holds("localparam logic [3:0] B = 4'b1010; localparam A = B[1'bx];", "A", "x");
+    Holds("localparam logic [3:0] B = 4'b1010; localparam A = B[5:2];", "A", "xx10");
+    Holds("localparam logic [3:0] S [2] = '{4'b0001, 4'b1100}; localparam logic [1:0] A = {4'b1x00 inside {S}, 4'b0001 inside {S}};", "A", "x1");
+    // An index of more than 64 bits stays outside: this one isn't -1.
+    Holds("function automatic bit [3:0] g(input bit signed [65:0] i); g = 4'b1111; g[i +: 3] = 0; endfunction localparam bit [3:0] A = g(66'h0ffffffffffffffff);", "A", "1111");
+
+    // A result without X or Z is an ordinary constant.
+    AssertTrue(Ordinary("module t; localparam int A = 4'b1x01; localparam B = 4'b1x0z === 4'b1x0z; localparam int C = $countones(4'b1x1z); logic [A:0] v; " +
+        "$info(\"%0d %0d %0d %0d\", A, B, C, $bits(v)); endmodule").Contains("9 1 2 10"));
+    string chosen = Ordinary("module t; if (3'b1x1 > 2) $info(\"yes\"); else $info(\"no\"); case (2'b1x) 2'b10: $info(\"known\"); 2'b1x: $info(\"same\"); endcase endmodule");
+    AssertTrue(chosen.Contains("no") && chosen.Contains("same") && !chosen.Contains("yes") && !chosen.Contains("known"), chosen);
+    Holds("c #(1'bx << 1) u(); endmodule module c; parameter logic [3:0] P = 0;", "P", "00x0");
     AssertTrue(Run("module c; parameter logic [7:0] P = 0; endmodule module t; c u(); defparam u.P = 8'h1?; endmodule").Errors.Contains("cannot evaluate the value given to P"));
 
     const string Kinds = "function automatic int f(input logic [7:0] x); casez (x) 8'b1???_????: return 1; 8'b0x??_????: return 9; 8'h0?: return 2; default: return 3; endcase endfunction " +
