@@ -1347,7 +1347,7 @@ public sealed partial class UhdmElaborator
                         assigned.GetFieldList("Path_elems") is [{ Name: "this" },{ } member])
                         constructed=HandleClass(scope.LookupDecl(member.Name));
                     var arguments=WithCoveredObject(create,constructed);
-                    if (arguments!=null && !BindConstructor(ctor,constructed,arguments,scope,sm))
+                    if (!BindConstructor(ctor,constructed,arguments,scope,sm) && arguments!=null)
                         foreach (var a in arguments.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             {
@@ -1404,6 +1404,21 @@ public sealed partial class UhdmElaborator
                         SetLoc(size, lit, sm);
                         size.SetString("VpiName", "size");
                         size.SetRef("Prefix", path ?? MakeRefObj(queue.Name, queue, size));
+                        last.AddListRef("Operands", size);
+                        var one = MakeUIntConst(1, 32, true);
+                        one.Parent = last;
+                        last.AddListRef("Operands", one);
+                        return last;
+                    }
+                    if (RowOfQueueEnd(lit, last) is { } row)
+                    {
+                        last.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                        var size = db.Create(UhdmObjectType.MethodFuncCall);
+                        size.Parent = last;
+                        SetLoc(size, lit, sm);
+                        size.SetString("VpiName", "size");
+                        row.Parent = size;
+                        size.SetRef("Prefix", row);
                         last.AddListRef("Operands", size);
                         var one = MakeUIntConst(1, 32, true);
                         one.Parent = last;
@@ -2490,6 +2505,7 @@ public sealed partial class UhdmElaborator
                             wrap.AddListRef("Operands", LowerExpr(sp.Items.Nodes.First(), scope, wrap, sm));
                             return wrap;
                         }
+                        if (sp.Items.Count == 0) return EmptyMap(ape, parent, sm);   // only an array without elements has such a value
                         return LowerConcatList(sp.Items, ape, scope, parent, sm);
                     }
                     if (ape.Pattern is ReplicatedAssignmentPatternSyntax rp)
@@ -3036,6 +3052,8 @@ public sealed partial class UhdmElaborator
             MultipleConcatenationExpressionSyntax mc => IsPureReadExpr(mc.Expression) && mc.Concatenation.Expressions.Nodes.All(IsPureReadExpr),
             ElementSelectExpressionSyntax e => IsPureReadExpr(e.Left) && IsPureSelector(e.Select),
             IdentifierSelectNameSyntax idSel => PureSelectors(idSel.Selectors),
+            ConditionalExpressionSyntax c => c.Predicate.Conditions.Nodes.All(p => p.MatchesClause is null && IsPureReadExpr(p.Expr)) &&
+                IsPureReadExpr(c.Left) && IsPureReadExpr(c.Right),
             _ => false
         };
 
@@ -3336,12 +3354,14 @@ public sealed partial class UhdmElaborator
         }
 
         private void CollectConcatOperands(SeparatedSyntaxList<ExpressionSyntax> exprs, ScopeContext scope,
-            List<ExpressionSyntax> active)
+            List<ExpressionSyntax> active, bool elements = false)
         {
             foreach (var e in exprs.Nodes)
             {
                 if (IsZeroWidthExpr(e, scope)) continue;
-                if (e is ConcatenationExpressionSyntax innerCe)
+                if (elements)
+                    active.Add(e);
+                else if (e is ConcatenationExpressionSyntax innerCe)
                     CollectConcatOperands(innerCe.Expressions, scope, active);
                 else if (e is MultipleConcatenationExpressionSyntax { OpenBrace.IsEmpty: true } mc &&
                          EvalConst(mc.Expression, scope) is long rep && rep >= 0 && rep <= 4096)
@@ -3376,7 +3396,8 @@ public sealed partial class UhdmElaborator
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             var active = new List<ExpressionSyntax>();
-            CollectConcatOperands(exprs, scope, active);
+            // Each item of a pattern is the value of one element, also when the item is a concatenation.
+            CollectConcatOperands(exprs, scope, active, locSyn is AssignmentPatternExpressionSyntax);
             if (active.Count == 0)
             {
                 var z = MakeUIntConst(0, 0, false);
@@ -4109,11 +4130,53 @@ public sealed partial class UhdmElaborator
                 basePdims:elemPdims,resolvedShape:shape);
         }
 
+        // Selects whose indices are being lowered, the innermost last.
+        private readonly List<(IReadOnlyList<ElementSelectSyntax> Selectors, Func<ElementSelectSyntax[], UhdmNode, UhdmNode> Lower)> openSelects = [];
+
+        /// <summary>How many selects lead to an element of a queue, a dynamic array or a map. 0 for anything else.</summary>
+        private static int ContainerDepth(UhdmNode? array)
+        {
+            if (array is not { ObjectType: UhdmObjectType.ArrayVar } ||
+                array.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray)) return 0;
+            int depth = 0;
+            for (; array is { ObjectType: UhdmObjectType.ArrayVar }; array = array.GetFieldList("Variables").FirstOrDefault())
+                depth += array.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray ? Math.Max(1, array.GetFieldList("Ranges").Count) : 1;
+            return depth;
+        }
+
+        /// <summary>The queue that $ is the end of when more selects follow, or when it is an element, as in map[key][$].</summary>
+        private UhdmNode? RowOfQueueEnd(LiteralExpressionSyntax end, UhdmNode parent)
+        {
+            int at = end.Literal.Location.Offset;
+            for (int i = openSelects.Count - 1; i >= 0; i--)
+            {
+                var (selectors, lower) = openSelects[i];
+                for (int k = 0; k < selectors.Count; k++)
+                    if (selectors[k].FirstToken() is { } first && selectors[k].LastToken() is { } last &&
+                        first.Location.Offset <= at && at <= last.Location.Offset)
+                        return lower([.. selectors.Take(k)], parent);
+            }
+            return null;
+        }
+
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
             UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
             UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null,
             (long Left, long Right)[]? valueAxes = null)
+        {
+            if (sels.Count < 2)
+                return LowerSelectors(baseName, baseActual, sels, locSyn, scope, parent, sm, basePdims, baseMemberTs, resolvedShape, baseSigns, valueAxes);
+            openSelects.Add((sels, (row, owner) => row.Length == 0 ? MakeRefObj(baseName, baseActual, owner) : LowerSelectors(baseName, baseActual, row, locSyn, scope, owner, sm, basePdims, baseMemberTs, resolvedShape, baseSigns, valueAxes)));
+            try { return LowerSelectors(baseName, baseActual, sels, locSyn, scope, parent, sm, basePdims, baseMemberTs, resolvedShape, baseSigns, valueAxes); }
+            finally { openSelects.RemoveAt(openSelects.Count - 1); }
+        }
+
+        private UhdmNode LowerSelectors(string baseName, UhdmNode? baseActual,
+            IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
+            UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims,
+            UhdmNode? baseMemberTs, ArrayDimInfo? resolvedShape, bool[]? baseSigns,
+            (long Left, long Right)[]? valueAxes)
         {
             if (detachedFork is not null && baseActual is not null) CheckDetachedReference(baseActual, parent);
             if (baseName.Length > 0 && sels.Count > 0)
@@ -4168,7 +4231,7 @@ public sealed partial class UhdmElaborator
             if (baseName.Length > 0)
             {
                 var adiOpt = resolvedShape ?? scope.LookupArrayDims(baseName);
-                if (adiOpt is ArrayDimInfo adiVal) unpackedNd = adiVal.Dims.Length;
+                unpackedNd = adiOpt is ArrayDimInfo adiVal ? adiVal.Dims.Length : ContainerDepth(baseActual);
                 if (options.FlattenMultidimArrays && adiOpt is ArrayDimInfo adi && unpackedNd >= 2 && sels.Count >= unpackedNd)
                 {
                     bool allBit = true;

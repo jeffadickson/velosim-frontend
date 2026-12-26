@@ -18782,6 +18782,48 @@ RunTest("formats_in_messages_of_the_elaboration", () =>
     AssertTrue(graph!.ElaborationMessages.Any(m => m.Contains("1010|12|00000005|   5|5   |101|a")), string.Join(" / ", graph.ElaborationMessages));
 });
 
+RunTest("queues_inside_other_arrays", () =>
+{
+    foreach (var use in new[] { "x = m[k][$];", "x = m[k][$-1];", "x = a[1][$];", "x = e[$][$];", "m[k].push_back(4);", "a[1].insert(0, x);", "d[1].push_front(x);", "m[k] = '{};", "m = '{};", "a[2] = '{1, 2};",
+        "e.push_back('{1, 2});", "s[$][1].a = 1;", "x = s[$][i].b;", "m[k].sort; x = m[k].size();", "foreach (m[i, j]) x += m[i][j];" })
+        ElabOk("module t; typedef struct packed { logic [5:0] a; logic [4:0] b; } r_t; int m[byte][$], a[3][$], d[][$], e[$][$], x, i; r_t [3:0] s[$]; byte k = -3; initial begin " + use + " end endmodule", use);
+});
+
+RunTest("packages_imported_by_the_compilation_unit", () =>
+    ElabOk("package p; typedef logic [7:0] byte_t; localparam int N = 3; endpackage import p::*; typedef byte_t [N-1:0] row_t; function automatic row_t f(byte_t b); return {N{b}}; endfunction " +
+        "module t; row_t r = f(5); if ($bits(r) != 24) $error(\"size\"); endmodule", "unit.sv"));
+
+RunTest("concatenations_as_items_of_patterns", () =>
+{
+    foreach (var target in new[] { "h.f", "f" })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; class c; logic [31:0] f[3]; endclass c h; logic [31:0] f[3]; logic [15:0] a, b; " +
+            $"initial {target} = '{{{{a, b}}, 5, {{2{{a}}}}}}; endmodule", "items.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out _, out var error), $"{target}: {error?.Message}");
+    }
+});
+
+RunTest("defaults_of_constructor_arguments", () =>
+{
+    static string? Refused(string body, string call)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; class b #(int N = 3); int x, y; {body} endclass class d extends b#(4); int z = 2; endclass b h; d e; int v; " +
+            $"function automatic int g(); return v++; endfunction initial begin {call} e = new; end endmodule", "new.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        return result.TryGetValue(out _, out var error) ? null : error!.Message;
+    }
+    const string later = "function new(int n = N * 2, m = n + 1); x = n * 100 + m; endfunction";
+    foreach (var call in new[] { "h = new;", "h = new();", "h = new(1);", "h = new(.m(3));", "h = new(v > 2 ? v : 3);", "h = new((v != 0) ? {v[3:0], 2'd1} : v);" }) AssertEq(Refused(later, call), null, call);
+    AssertTrue(Refused(later, "h = new(g());")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a call would run twice");
+    AssertTrue(Refused("function new(int n = y); x = n; endfunction", "h = new;")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a default that reads the new object");
+});
+
+RunTest("clocking_skews_with_an_edge_are_refused", () =>
+{
+    foreach (var skew in new[] { "output negedge a", "output posedge #1 a", "default output negedge; output a" })
+        AssertTrue(!UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t(input logic clk); logic a; clocking cb @(posedge clk); {skew}; endclocking initial cb.a <= 1; endmodule", "skew.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult().TryGetValue(out _, out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLOCKING_SKEW"), skew);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

@@ -15,6 +15,7 @@ public sealed partial class UhdmElaborator
         // Arrays that no narrower representation describes. Each dimension is an
         // ArrayVar whose only variable is the element: the next ArrayVar or the leaf.
         private readonly Dictionary<UhdmNode, NestedAxis[]> nestedAxes = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, TypeInfo> nestedLeaves = new(ReferenceEqualityComparer.Instance);
 
         // Declarator dimensions come first, then the dimensions of the type's own alias (7.4.5).
         private NestedAxis[]? NestedShape(DeclaratorSyntax decl, in TypeInfo type, ScopeContext scope, UhdmNode owner, SourceManager sm)
@@ -75,7 +76,6 @@ public sealed partial class UhdmElaborator
                     var row = db.Create(UhdmObjectType.ArrayVar);
                     row.Parent = level;
                     SetLoc(row, decl, sm);
-                    row.SetString("VpiName", name);
                     level.AddListRef("Variables", row);
                     level = row;
                 }
@@ -88,6 +88,7 @@ public sealed partial class UhdmElaborator
             SetLoc(element, decl, sm);
             level.AddListRef("Variables", element);
             nestedAxes[array] = axes;
+            nestedLeaves[array] = leaf;
             owner.AddListRef("Variables", array);
             scope.Decls[name] = array;
             NoteEscapedName(decl, array);
@@ -132,6 +133,28 @@ public sealed partial class UhdmElaborator
                 _ => (null, 0)
             };
             return found.Item1 is { } array && nestedAxes.TryGetValue(array, out var axes) && found.Item2 < axes.Length ? (array, found.Item2) : null;
+        }
+
+        // A row with a type of its own has to have the element type of the array it goes to (7.6).
+        private void CheckRowTypes(ExpressionSyntax target, ExpressionSyntax value, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            if (NestedTarget(target, scope) is not { } place || !nestedLeaves.TryGetValue(place.Array, out var leaf)) return;
+            Visit(value);
+            void Visit(ExpressionSyntax part)
+            {
+                switch (StripParens(part))
+                {
+                    case AssignmentPatternExpressionSyntax pattern:
+                        if (pattern.Type is { } type && ResolveDataType(type, scope, owner, sm) is { AliasKind: not null } row &&
+                            (row.VarKind != leaf.VarKind || row.Width != leaf.Width || row.IsSigned != leaf.IsSigned))
+                            AddError($"VFE_UNSUPPORTED_ROW_TYPE {owner.File}:{owner.LineNo} incompatible typed pattern for {place.Array.Name}");
+                        if (pattern.Pattern is SimpleAssignmentPatternSyntax simple) foreach (var item in simple.Items.Nodes) Visit(item);
+                        break;
+                    case ConcatenationExpressionSyntax list:
+                        foreach (var item in list.Expressions.Nodes) Visit(item);
+                        break;
+                }
+            }
         }
 
         // The answer of an array query function (20.7) that does not depend on the contents of the array.

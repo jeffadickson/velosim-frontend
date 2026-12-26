@@ -1809,6 +1809,9 @@ public sealed partial class UhdmElaborator
                             cb.SetRef("Clocking_event", LowerClockingEvent(cd.Event, scope, cb, sm));
                         string? FormatClockingSkew(ClockingSkewSyntax? skew)
                         {
+                            // Such a skew waits for an edge of the clock, which would silently be left out.
+                            if (skew is { Edge.IsEmpty: false })
+                                AddError($"VFE_UNSUPPORTED_CLOCKING_SKEW {cb.File}:{sm.GetLineNumber(skew.Edge.Location)} {skew.Edge.ValueText} as the skew of clocking block '{cbName}'");
                             if (skew?.Delay is OneStepDelaySyntax) return "#1step";
                             if (skew?.Delay is DelaySyntax ds)
                             {
@@ -4655,11 +4658,6 @@ public sealed partial class UhdmElaborator
             var evalScope = dimScope ?? scope;
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
-                var arr = db.Create(UhdmObjectType.ArrayVar);
-                arr.Parent = owner;
-                SetLoc(arr, decl, sm);
-                arr.SetString("VpiName", name);
-                arr.SetString("VpiFullName", scope.HierPath + "." + name);
                 var declared=ti;
                 UhdmNode? Nested() => !isPort && !isNet && !recordColumn && NestedShape(decl,declared,evalScope,owner,sm) is { } axes
                     ? EmitNested(NewArray(),axes,declared,name,scope,owner,decl,sm) : null;
@@ -4673,6 +4671,16 @@ public sealed partial class UhdmElaborator
                     fresh.SetString("VpiFullName",scope.HierPath+"."+name);
                     return fresh;
                 }
+                // Fields of classes may be random, and the constraints know only the shapes below. So do maps of maps.
+                if (owner.ObjectType!=UhdmObjectType.ClassDefn && !isPort && !isNet && !recordColumn &&
+                    NestedShape(decl,declared,evalScope,owner,sm) is { } levels &&
+                    levels.Any(level => level.Kind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray))
+                    return EmitNested(NewArray(),levels,declared,name,scope,owner,decl,sm);
+                var arr = db.Create(UhdmObjectType.ArrayVar);
+                arr.Parent = owner;
+                SetLoc(arr, decl, sm);
+                arr.SetString("VpiName", name);
+                arr.SetString("VpiFullName", scope.HierPath + "." + name);
                 // A runtime-sized dimension has no fixed [0:0] range.
                 int shape=ti.AliasKind ?? UhdmVpi.VpiStaticArray;
                 // Declarator dimensions precede typedef dimensions. Do not
@@ -5395,6 +5403,7 @@ public sealed partial class UhdmElaborator
         private void BindCallArguments(UhdmNode call, UhdmNode? targetTf, ArgumentListSyntax? arguments,
             ScopeContext scope, SourceManager sm, Func<ExpressionSyntax, UhdmNode>? customActual = null)
         {
+            string list = call.ObjectType == UhdmObjectType.Extends ? "Arguments" : "Tf_call_args";   // extends holds what the base constructor gets
             if (targetTf is null)
             {
                 if (arguments is null) return;
@@ -5407,7 +5416,7 @@ public sealed partial class UhdmElaborator
                         _ => null,
                     };
                     if (inner is not null)
-                        call.AddListRef("Tf_call_args", customActual != null ? customActual(inner) : LowerExpr(inner, scope, call, sm));
+                        call.AddListRef(list, customActual != null ? customActual(inner) : LowerExpr(inner, scope, call, sm));
                 }
                 return;
             }
@@ -5500,17 +5509,22 @@ public sealed partial class UhdmElaborator
             {
                 if (formatValues is not null && i == formalCount - 1 && boundExpr[i] is { } format)
                 {
-                    call.AddListRef("Tf_call_args", FormatActual(format, formatValues, scope, call, sm));
+                    call.AddListRef(list, FormatActual(format, formatValues, scope, call, sm));
                 }
                 else if (boundExpr[i] is { } actualExpr)
                 {
-                    call.AddListRef("Tf_call_args", LowerActual(actualExpr, ioDecls[i], scope, call, sm, customActual));
+                    call.AddListRef(list, LowerActual(actualExpr, ioDecls[i], scope, call, sm, customActual));
                 }
                 else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
                 {
                     var loweredDefault = sequenceFormals.Contains(ioDecls[i])
                         ? SequenceValue(def.Expr, RecordOf(ioDecls[i].GetFieldRef("Typespec")), def.DefScope, call, def.Sm)
                         : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
+                    if (targetTf.Name == "new" && targetTf.Parent?.ObjectType == UhdmObjectType.ClassDefn && ReadsObject(loweredDefault))
+                    {
+                        AddError($"VFE_UNSUPPORTED_DEFAULT_ARGUMENT {call.File}:{call.LineNo} default of constructor argument '{ioDecls[i].Name}' reads the object under construction");
+                        return;
+                    }
                     // "this" is the receiver there, not the caller. The simulator evaluates such a
                     // default from the formal, on the object the method is called on.
                     if (call.GetFieldRef("Prefix") is { } receiver && receiver is not {ObjectType:UhdmObjectType.RefObj,Name:"this" or "super"} &&
@@ -5521,13 +5535,13 @@ public sealed partial class UhdmElaborator
                         loweredDefault.SetString("VpiName", "vfe.default_argument.1");
                     }
                     if (AddNamedFormals(call, ioDecls, i, boundExpr, loweredDefault, scope, sm, customActual) is not { } boundDefault) return;
-                    call.AddListRef("Tf_call_args", boundDefault);
+                    call.AddListRef(list, boundDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))
                 {
                     var cDef = MakeUIntConst(defVal, 32, true);
                     cDef.Parent = call;
-                    call.AddListRef("Tf_call_args", cDef);
+                    call.AddListRef(list, cDef);
                 }
                 else if (explicitDefault[i] || i < lastProvided)
                 {
@@ -5579,7 +5593,7 @@ public sealed partial class UhdmElaborator
                     }
                     value = LowerActual(actual, formals[k], scope, call, sm, customActual);
                 }
-                else value = call.GetFieldList("Tf_call_args")[k];
+                else value = call.GetFieldList(call.ObjectType == UhdmObjectType.Extends ? "Arguments" : "Tf_call_args")[k];
                 marker.AddListRef("Tf_call_args", MakeRefObj(formals[k].Name, formals[k], marker));
                 marker.AddListRef("Tf_call_args", value);
             }

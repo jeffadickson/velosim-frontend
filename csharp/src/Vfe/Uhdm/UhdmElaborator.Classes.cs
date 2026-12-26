@@ -975,7 +975,7 @@ public sealed partial class UhdmElaborator
                                 continue;
                             }
                             DeclareClass(cls,root,design,tree.SourceManager);
-                            if (cls.Parameters!=null && !RegisterTypeTemplate(cls,root,tree.SourceManager)) RegisterValueTemplate(cls,root,tree.SourceManager);
+                            if (cls.Parameters!=null && !RegisterTypeTemplate(cls,UnitView(cls),tree.SourceManager)) RegisterValueTemplate(cls,UnitView(cls),tree.SourceManager);
                         }
                         else if (member is CovergroupDeclarationSyntax unitCg)
                         {
@@ -1025,7 +1025,7 @@ public sealed partial class UhdmElaborator
                         var cgCls = db.Create(UhdmObjectType.ClassDefn);
                         cgCls.Parent = rootScope.ScopeNode ?? inst;
                         SetLoc(cgCls, cg, sm);
-                        string fullCgName = scope == rootScope ? cgName : scope.HierPath + "::" + cgName;
+                        string fullCgName = scope.Is(rootScope) ? cgName : scope.HierPath + "::" + cgName;
                         cgCls.SetString("VpiName", fullCgName);
                         cgCls.SetString("VpiFullName", fullCgName);
                         classDeclarations.Add(cgCls);
@@ -1175,19 +1175,31 @@ public sealed partial class UhdmElaborator
         }
 
         // Named arguments, and patterns whose fields need a type, are matched to the formals
-        // of the constructor. Returns false when the arguments can be lowered in order.
-        private bool BindConstructor(UhdmNode call,UhdmNode? owner,ArgumentListSyntax arguments,ScopeContext scope,SourceManager sm)
+        // of the constructor, and defaults that name something are evaluated where the constructor
+        // is declared. Returns false when the arguments can be lowered in order.
+        private bool BindConstructor(UhdmNode call,UhdmNode? owner,ArgumentListSyntax? arguments,ScopeContext scope,SourceManager sm)
         {
             if (owner?.GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name=="new") is not { } constructor) return false;
-            var actuals=arguments.Parameters.Nodes.ToList();
+            var actuals=arguments?.Parameters.Nodes.ToList() ?? [];
             bool named=actuals.Any(a=>a is NamedArgumentSyntax);
-            if (!named && !actuals.Any(a=>a is OrderedArgumentSyntax {Expr: { } value} &&
-                UnwrapPropExpr(value) is AssignmentPatternExpressionSyntax {Type:null})) return false;
             EnsureFunctionSignature(constructor);
+            if (!named && !actuals.Any(a=>a is OrderedArgumentSyntax {Expr: { } value} &&
+                UnwrapPropExpr(value) is AssignmentPatternExpressionSyntax {Type:null}) &&
+                !constructor.GetFieldList("Io_decls").Skip(actuals.Count(a=>a is OrderedArgumentSyntax))
+                    .Any(formal=>formalDefaultAst.ContainsKey(formal) && !IsLiteral(formal.GetFieldRef("Expr")))) return false;
             if (!named && constructor.GetFieldList("Io_decls").Any(associativeKeys.ContainsKey)) return false;
             BindCallArguments(call,constructor,arguments,scope,sm);
             return true;
         }
+
+        // The call can only be the first statement of the constructor.
+        private static bool CallsBaseConstructor(ClassDeclarationSyntax syntax) => syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>()
+            .Any(m=>ExtractNameText(m.Declaration.Prototype.Name)=="new" && m.Declaration.Items.Items.Any(i=>i is ExpressionStatementSyntax
+                {Expr:NewClassExpressionSyntax {ScopedNew:ScopedNameSyntax {Left.Kind:SyntaxKind.SuperHandle}}}));
+
+        // Whether a value is made of constants only, so that it means the same in every scope.
+        private static bool IsLiteral(UhdmNode? value) => value?.ObjectType==UhdmObjectType.Constant ||
+            value?.ObjectType==UhdmObjectType.Operation && value.GetFieldList("Operands").All(IsLiteral);
 
         private void PopulateClasses(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
         {
@@ -1368,7 +1380,7 @@ public sealed partial class UhdmElaborator
         private void DeclareClass(ClassDeclarationSyntax syntax, ScopeContext parent, UhdmNode design, SourceManager sm, string? specialization=null)
         {
             string key=specialization ?? syntax.Name.ValueText;
-            string name=parent==rootScope ? key : parent.HierPath+"::"+key;
+            string name=parent.Is(rootScope) ? key : parent.HierPath+"::"+key;
             var cls=db.Create(UhdmObjectType.ClassDefn);
             cls.Parent=parent.ScopeNode ?? design;
             SetLoc(cls,syntax,sm);
@@ -1428,6 +1440,8 @@ public sealed partial class UhdmElaborator
             string? specialization=null,long? argument=null,TypeInfo? typeArgument=null,ConstBits? configuration=null,bool nestedDeclaration=false)
         {
             ScopeContext scope;
+            if (inherited==rootScope) inherited=UnitView(syntax);
+            if (parent==rootScope) parent=UnitView(syntax);
             ++populateDepth;
             try { scope=PopulateClassMembers(syntax,parent,inherited,sm,specialization,argument,typeArgument,configuration,nestedDeclaration); }
             finally { --populateDepth; }
@@ -1629,6 +1643,8 @@ public sealed partial class UhdmElaborator
                                 ext.AddListRef("Arguments",LowerExpr(value,scope,ext,sm));
                             else
                                 AddError($"VFE_UNSUPPORTED_CLASS_NEW {ext.File}:{ext.LineNo} positional base arguments required");
+                    else if (baseType.GetFieldRef("Class_defn") is { } implied && !CallsBaseConstructor(syntax))
+                        classInitializers.Enqueue(()=>BindConstructor(ext,implied,null,scope,sm));   // super.new() without being written
                     cls.SetRef("Extends",ext);
                 }
             }
@@ -1849,7 +1865,7 @@ public sealed partial class UhdmElaborator
                     proto.Prototype.Name is IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName})
                 {
                     var key=ExtractNameText(proto.Prototype.Name);
-                    bool scoped=parent!=rootScope;
+                    bool scoped=!parent.Is(rootScope);
                     string owner=scoped || syntax.Parameters!=null ? syntax.Name.ValueText : name;
                     string fullName=(scoped ? parent.HierPath+"::" : "")+owner+"::"+key;
                     if (!externalMembers.TryGetValue(fullName,out var source) ||
@@ -1940,7 +1956,7 @@ public sealed partial class UhdmElaborator
                 var rule=member as ConstraintDeclarationSyntax;
                 var ruleSource=sm;
                 string? externalKey=null;
-                if (member is ConstraintPrototypeSyntax external && parent==rootScope &&
+                if (member is ConstraintPrototypeSyntax external && parent.Is(rootScope) &&
                     external.Specifiers.Count==0 && external.Name is IdentifierNameSyntax ruleId &&
                     (external.Qualifiers.Tokens.Length==0 ||
                      external.Qualifiers.Tokens.Length==1 && external.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword))
@@ -3245,7 +3261,10 @@ public sealed partial class UhdmElaborator
                             if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
                                 TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
                                     ? own : LookupContainer(method.Left,scope)),0,sm);
-                            call.AddListRef("Tf_call_args",LowerMethodActual(value));
+                            // An element that is an array itself keeps even a pattern of one item apart.
+                            bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
+                                NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
+                            call.AddListRef("Tf_call_args",row ? AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
                         }
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");

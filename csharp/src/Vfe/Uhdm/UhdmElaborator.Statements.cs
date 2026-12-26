@@ -1632,7 +1632,7 @@ public sealed partial class UhdmElaborator
                 var derived=scope;
                 while (derived is not null && derived.ScopeNode?.ObjectType!=UhdmObjectType.ClassDefn) derived=derived.Parent;
                 var baseClass=derived?.ScopeNode?.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
-                if (init.ArgList!=null && !BindConstructor(ctor,baseClass,init.ArgList,scope,sm))
+                if (!BindConstructor(ctor,baseClass,init.ArgList,scope,sm) && init.ArgList!=null)
                     foreach (var a in init.ArgList.Parameters.Nodes)
                         if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
@@ -1752,6 +1752,7 @@ public sealed partial class UhdmElaborator
                     StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     sequential ? AsSequence(rhsSyn, () => LowerExpr(rhsSyn, scope, asgn, sm)) : LowerExpr(rhsSyn, scope, asgn, sm));
+                if (nestedAxes.Count != 0) CheckRowTypes(bin.Left, rhsSyn, scope, asgn, sm);
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
                 {
