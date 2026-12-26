@@ -105,6 +105,8 @@ public sealed partial class UhdmElaborator
         {
             if (variable.ObjectType != UhdmObjectType.IoDecl || variable.GetFieldInt("VpiDirection") != UhdmVpi.VpiRef ||
                 staticReferences.Contains(variable)) return;
+            // An event is a handle. It outlives the task, so nothing can go wrong, and t_timing_localevent does this.
+            if (IsEventNode(variable)) return;
             ReportIllegalAt("VFE_DETACHED_REFERENCE", $"{user.File}:{user.LineNo} ",
                 $"argument '{variable.Name}' is passed by reference, so fork ... {detachedFork} cannot use it unless it is declared 'ref static' (IEEE 1800-2023 13.5.2)");
         }

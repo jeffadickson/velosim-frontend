@@ -18636,6 +18636,7 @@ RunTest("detached_processes_and_references", () =>
         AssertEq(Refused("ref int a", $"fork begin automatic int a; a = 1; end {end}"), null, $"another variable of that name, {end}");
     }
     AssertEq(Refused("ref int a", "fork #1 a = 1; #2 a = 2; join"), null, "join waits");
+    AssertEq(Refused("ref event e", "fork #1 ->e; join_none"), null, "an event is a handle");
 });
 
 RunTest("counted_events_in_assignments", () =>
