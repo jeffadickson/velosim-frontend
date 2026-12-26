@@ -17,6 +17,18 @@ public sealed partial class UhdmElaborator
             variable.ObjectType==UhdmObjectType.ArrayVar && !sequenceAxes.ContainsKey(variable) &&
             variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray;
 
+        // Also an argument or the result of a function, whose dimensions are part of its type.
+        private bool HoldsFixedArray(UhdmNode variable) => IsFixedArray(variable) ||
+            variable.ObjectType!=UhdmObjectType.ArrayVar && UnwrapRefTypespec(variable.GetFieldRef("Typespec")) is {ObjectType:UhdmObjectType.ArrayTypespec} type &&
+            type.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray;
+
+        // What one element of an array holds. The type of an argument describes the whole array.
+        private static TypeInfo ElementOf(TypeInfo array)
+        {
+            if (array.AliasKind==UhdmVpi.VpiStaticArray) (array.AliasKind,array.AliasRange,array.AliasDims)=(null,null,null);
+            return array;
+        }
+
         private bool HasActivationStorage(UhdmNode variable,ScopeContext scope) =>
             !IsFixedArray(variable) || scope.LookupArrayDims(variable.Name) is not { } shape ||
             shape.TotalDepth<=MaxActivationArray;
@@ -94,9 +106,10 @@ public sealed partial class UhdmElaborator
         private UhdmNode? FixedArrayPattern(UhdmNode array,ExpressionSyntax value,ScopeContext scope,
             UhdmNode parent,SourceManager sm,int selected=0)
         {
-            if (!IsFixedArray(array) || StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null} ||
+            if (!HoldsFixedArray(array) || StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null} ||
                 (arrayShapes.TryGetValue(array,out var known) ? known.Shape : scope.LookupArrayDims(array.Name)) is not { TotalDepth: >=1 and <=MaxActivationArray } shape ||
-                (arrayShapes.ContainsKey(array) ? known.Element : scope.LookupDeclType(array.Name)) is not { } element) return null;
+                (arrayShapes.ContainsKey(array) ? known.Element : scope.LookupDeclType(array.Name)) is not { } declared) return null;
+            var element=ElementOf(declared);
             bool record=UnwrapRefTypespec(element.Typespec)?.ObjectType==UhdmObjectType.StructTypespec;
             int count=(int)shape.TotalDepth;
             for (int i=0;i<selected;i++) count/=(int)shape.Dims[i].Length;
@@ -216,7 +229,7 @@ public sealed partial class UhdmElaborator
                     selected+=member.Selectors.Count;
                     target=WithoutSelects(path);
                 }
-                if (HierarchicalOwner(target,scope) is not var (owner,signal)) return null;
+                if (MemberHome(target,scope) is not var (owner,signal)) return null;
                 (home,name)=(owner,signal);
             }
             else if (target is IdentifierSelectNameSyntax names && names.Selectors.Items.All<ElementSelectSyntax>(item=>item.Selector is BitSelectSyntax))
@@ -226,8 +239,15 @@ public sealed partial class UhdmElaborator
             }
             else if (target is IdentifierNameSyntax id) name=id.Identifier.ValueText;
             else return null;
-            return (selected>0 || target is not IdentifierNameSyntax) && home.LookupDecl(name) is { } array && IsFixedArray(array) &&
-                home.LookupArrayDims(name) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
+            return (selected>0 || target is not IdentifierNameSyntax) && home.LookupDecl(name) is { } array && HoldsFixedArray(array) &&
+                ShapeKnown(array) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
+
+            // The caller's scope can hide the name, or not have it.
+            ArrayDimInfo? ShapeKnown(UhdmNode array)
+            {
+                if (home.LookupArrayDims(name) is { } shape && home!=scope && home.LookupDeclType(name) is { } type) arrayShapes.TryAdd(array,(shape,type));
+                return home.LookupArrayDims(name);
+            }
         }
 
         // A number, or a variable or part of one, which no reader takes for a list of elements.

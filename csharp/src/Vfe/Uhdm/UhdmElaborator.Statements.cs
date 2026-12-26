@@ -1749,10 +1749,10 @@ public sealed partial class UhdmElaborator
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
-                    (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
-                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) :
-                        FixedArrayRow(bin.Left, scope) is var (row, axes) ?
-                        FixedArrayPattern(row, rhsSyn, scope, asgn, sm, axes) : null) ??
+                    (FixedArrayRow(bin.Left, scope) is var (row, axes) ?
+                        FixedArrayPattern(row, rhsSyn, scope, asgn, sm, axes) :
+                        lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
+                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
                     RecordElements(bin.Left, rhsSyn, scope, asgn, sm) ??
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&

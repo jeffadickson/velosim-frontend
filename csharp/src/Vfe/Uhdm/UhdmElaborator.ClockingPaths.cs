@@ -45,6 +45,26 @@ public sealed partial class UhdmElaborator
             return item?.GetFieldRef("Expr") is { ObjectType: UhdmObjectType.RefObj } signal && home.LookupDecl(signal.Name) is not null ? (home, signal.Name) : null;
         }
 
+        // The scope and the name of the variable that a dotted path names: a signal of another instance,
+        // a property of a class, or a signal behind a virtual interface.
+        private (ScopeContext Home, string Name)? MemberHome(ExpressionSyntax? target, ScopeContext scope)
+        {
+            return HierarchicalOwner(target, scope) ?? PropertyHome(target, scope);
+        }
+
+        // The same for a variable that an object or a virtual interface holds.
+        private (ScopeContext Home, string Name)? PropertyHome(ExpressionSyntax? target, ScopeContext scope)
+        {
+            if (ClockingPath(target) is not var (owner, name)) return null;
+            var home = ReceiverClass(owner, scope) is { } type ? classEnvironments.GetValueOrDefault(type)
+                : VirtualInterface(owner, scope) is { } view ? interfaceScopes.GetValueOrDefault(view) : null;
+            return home?.LookupDecl(name) is not null ? (home, name) : null;
+        }
+
+        private TypeInfo? MemberTypeInfo(ExpressionSyntax? target, ScopeContext scope, bool arrays = false) =>
+            MemberHome(target, scope) is var (home, name) &&
+            (arrays || home.LookupDecl(name)?.ObjectType != UhdmObjectType.ArrayVar && home.LookupArrayDims(name) is null) ? home.LookupDeclType(name) : null;
+
         // The interface that the type of a virtual interface names.
         private string? VirtualInterface(ExpressionSyntax owner, ScopeContext scope)
         {
