@@ -3414,7 +3414,7 @@ public sealed partial class UhdmElaborator
             for (int i = 0; allConst && i < adi.Dims.Length; i++)
             {
                 var bs = (BitSelectSyntax)sels[i].Selector!;
-                if (EvalConst(bs.Expr, scope) is not long iv) { allConst = false; break; }
+                if (EvalConstIndex(bs.Expr, scope) is not long iv) { allConst = false; break; }
                 var d = adi.Dims[i];
                 if (iv < d.Low || iv >= d.Low + d.Length) oobConst = true;
                 flatConst += (iv - d.Low) * d.Stride;
@@ -3435,7 +3435,7 @@ public sealed partial class UhdmElaborator
                 for (int i = 0; i < adi.Dims.Length; i++)
                 {
                     var bs = (BitSelectSyntax)sels[i].Selector!;
-                    UhdmNode ix = EvalConst(bs.Expr, scope) is long iv
+                    UhdmNode ix = EvalConstIndex(bs.Expr, scope) is long iv
                         ? MakeUIntConst(iv, isSigned: iv < 0)
                         : LowerExpr(bs.Expr, scope, md, sm);
                     ix.Parent = md;
@@ -3450,7 +3450,7 @@ public sealed partial class UhdmElaborator
                 var bs = (BitSelectSyntax)sels[i].Selector!;
                 var d = adi.Dims[i];
                 UhdmNode term;
-                if (EvalConst(bs.Expr, scope) is long iv)
+                if (EvalConstIndex(bs.Expr, scope) is long iv)
                 {
                     long cval = (iv - d.Low) * d.Stride;
                     if (cval == 0) continue;
@@ -3818,7 +3818,7 @@ public sealed partial class UhdmElaborator
             for (int d = 0; d < nd; d++)
             {
                 var bs = Unsafe.As<BitSelectSyntax>(selectors[d].Selector!);
-                if (EvalConst(bs.Expr, scope) is long iv)
+                if (EvalConstIndex(bs.Expr, scope) is long iv)
                     constIndices[d] = iv;
                 else
                 {
@@ -4194,7 +4194,7 @@ public sealed partial class UhdmElaborator
                         {
                             long Norm(long iv) => l0 >= r0 ? (iv - r0) : (r0 - iv);
                             (long LoIdx, long HiIdx)? bounds = null;
-                            if (EvalConst(rs0.Left, scope) is long lv && EvalConst(rs0.Right, scope) is long rv)
+                            if (EvalConstIndex(rs0.Left, scope) is long lv && EvalConst(rs0.Right, scope) is long rv)
                             {
                                 if (rs0.Kind == SyntaxKind.SimpleRangeSelect)
                                 {
@@ -4214,6 +4214,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (bounds is var (loIdx, hiIdx))
                             {
+                                if (hiIdx < 0 || loIdx > Math.Abs(l0 - r0)) (loIdx, hiIdx) = (loIdx - hiIdx - 1, -1); // all of it is outside
                                 long lo = loIdx * elemW;
                                 long hi = (hiIdx + 1) * elemW - 1;
                                 var ps = db.Create(UhdmObjectType.PartSelect);
@@ -4298,9 +4299,11 @@ public sealed partial class UhdmElaborator
                         }
                         if (sels[idx].Selector is not BitSelectSyntax bs0)
                             break;
-                        if (EvalConst(bs0.Expr, scope) is long iv)
+                        if (EvalConstIndex(bs0.Expr, scope) is long iv)
                         {
                             long idxFromLsb = l0 >= r0 ? (iv - r0) : (r0 - iv);
+                            if (idxFromLsb > Math.Abs(l0 - r0)) idxFromLsb = -1; // outside, like any index below 0
+                            idxFromLsb = Math.Max(idxFromLsb, -1);
                             long lo = idxFromLsb * elemW;
                             long hi = lo + elemW - 1;
                             var ps = db.Create(UhdmObjectType.PartSelect);
@@ -4419,7 +4422,7 @@ public sealed partial class UhdmElaborator
                     baseActual?.ObjectType==UhdmObjectType.BitSelect && bs.Expr.Kind==SyntaxKind.StringLiteralExpression ||
                     baseActual?.ObjectType==UhdmObjectType.ArrayVar &&
                     baseActual.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray;
-                var index=mapOrPath || EvalConst(bs.Expr,scope) is not long iv
+                var index=mapOrPath || EvalConstIndex(bs.Expr,scope) is not long iv
                     ? MapIndex(baseActual,bs.Expr,scope,node,sm) : MakeUIntConst(iv,isSigned:iv<0);
                 index.Parent=node;
                 node.SetRef("VpiIndex",index);
@@ -4455,7 +4458,7 @@ public sealed partial class UhdmElaborator
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
                 node.SetInt("VpiIndexedPartSelectType", irs.Kind == SyntaxKind.AscendingRangeSelect ? UhdmVpi.VpiPosIndexed : UhdmVpi.VpiNegIndexed);
-                if (EvalConst(irs.Left, scope) is long bvBase)
+                if (EvalConstIndex(irs.Left, scope) is long bvBase)
                 {
                     node.SetBool("VpiConstantSelect", true);
                     node.SetRef("Base_expr", MakeUIntConst(bvBase, isSigned: bvBase < 0));
