@@ -771,6 +771,15 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // The enumeration at the bottom of a packed type and how many indices lead to one value of it.
+        private (UhdmNode Enum, int Indices)? PackedEnum(UhdmNode type)
+        {
+            if (packedEnumByTs.TryGetValue(type, out var known)) return known;
+            int indices = type.ObjectType == UhdmObjectType.PackedArrayTypespec ? type.GetFieldList("Ranges").Count : 0;
+            if (indices > 0) type = UnwrapRefTypespec(type.GetFieldRef("Elem_typespec")) ?? type;
+            return type.ObjectType == UhdmObjectType.EnumTypespec ? (type, indices) : null;
+        }
+
         private TypeInfo? WrapPackedTypeSelectors(TypeInfo btd, IReadOnlyList<ElementSelectSyntax> selectors,
             ScopeContext scope, UhdmNode? owner, bool requireConstSelectors = false)
         {
@@ -834,6 +843,8 @@ public sealed partial class UhdmElaborator
             }
             wrapped.PackedLevelSigned = pls;
             packedSignsByTs[pts] = pls;
+            if (btd.Typespec is { } inner && PackedEnum(inner) is { } labels)
+                packedEnumByTs[pts] = (labels.Enum, labels.Indices + selectors.Count);
             if (Array.IndexOf(pls, true) >= 0) signedElements[wrapped.PackedDims] = pls;
             if (wrapped.ElemStructTs is not null)
             {
