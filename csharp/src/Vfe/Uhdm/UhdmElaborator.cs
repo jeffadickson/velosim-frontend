@@ -659,6 +659,8 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> shiftedAxisByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, bool[]> packedSignsByTs = new(ReferenceEqualityComparer.Instance);
+        // Packed arrays of an enumeration: how many indices select one element.
+        private readonly Dictionary<UhdmNode, (UhdmNode Enum, int Indices)> packedEnumByTs = new(ReferenceEqualityComparer.Instance);
         // Which levels of an array of a named type are signed (7.4.1), by the list of its packed dimensions.
         private readonly Dictionary<(long Left, long Right)[], bool[]> signedElements = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
