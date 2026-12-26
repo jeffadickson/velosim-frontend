@@ -113,10 +113,19 @@ dotnet run -c Release --project tests/Vfe.Tests/Vfe.Tests.csproj
 dotnet run -c Release --project src/Vfe.Cli/Vfe.Cli.csproj -- --parse-only --cst-json - --cst-json-mode full design.sv
 dotnet run -c Release --project src/Vfe.Cli/Vfe.Cli.csproj -- --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
 
-# Publish a self-contained NativeAOT binary (~4.9 MB, zero JIT startup)
-dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPreference=Speed src/Vfe.Cli/Vfe.Cli.csproj -o out-aot
-./out-aot/vfe-cs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 macros.svh design.sv
+# The standard build for use: vfe-cs as a native program of about 12 MB. It needs no .NET and starts at once.
+dotnet publish -c Release src/Vfe.Cli -o out
+./out/vfe-cs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 macros.svh design.sv
+
+# The same as vfe-cs.dll, which needs .NET to run but no native compiler to build
+dotnet publish -c Release -p:EnableAot=false src/Vfe.Cli -o out-dll
 ```
+
+Publishing the native program needs a linker: clang or gcc on Linux, Xcode's command line tools on a Mac, and Visual Studio's
+"Desktop development with C++" on Windows. Without one, `dotnet publish` warns and makes `vfe-cs.dll` with its starter `vfe-cs`.
+It builds for the system it runs on. Both kinds write the same files.
+Starting .NET takes 0.5 seconds or more for each design, which the native program saves. On designs that take half a minute, both
+are about equally fast.
 
 ---
 
