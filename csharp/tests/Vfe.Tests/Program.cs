@@ -4425,8 +4425,12 @@ RunTest("typed_allocation_selects_derived_constructor", () =>
     AssertTrue(owner==call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group"),"upcast lost selected type");
     AssertEq(owner.GetFieldRef("Extends")!.GetFieldList("Arguments").Single().GetFieldString("VpiDecompile"),"7");
     AssertEq(call.GetFieldList("Tf_call_args").Single().GetFieldString("VpiDecompile"),"13");
-    foreach (var bad in new[]{src.Replace("B::new","Missing::new"),src.Replace("A(7)","A(.x(7))")})
-        AssertTrue(!compile(bad).TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_NEW"),bad);
+    AssertTrue(compile(src.Replace("A(7)","A(.x(7))")).TryGetValue(out var named,out var unnamed),unnamed?.Message ?? "base argument by name");
+    AssertEq(UhdmDatabase.Load(named!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="B")
+        .GetFieldRef("Extends")!.GetFieldList("Arguments").Single().GetFieldString("VpiDecompile"),"7");
+    foreach (var (bad,code) in new[]{(src.Replace("B::new","Missing::new"),"VFE_UNSUPPORTED_CLASS_NEW"),
+        (src.Replace("A(7)","A(.y(7))"),"VFE_INVALID_CALL_ARGUMENT")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var error) && error!.Message.Contains(code),bad);
 });
 
 RunTest("package_external_is_owned_and_checked", () =>
