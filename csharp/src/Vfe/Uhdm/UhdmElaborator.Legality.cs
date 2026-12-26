@@ -96,6 +96,21 @@ public sealed partial class UhdmElaborator
                     foreach (var decl in old.Declarators.Nodes) Report(header.Direction, decl.Name.ValueText);
         }
 
+        // The fork ... join_any or join_none whose processes are being lowered, and formals declared `ref static`.
+        private string? detachedFork;
+        private readonly HashSet<UhdmNode> staticReferences = new(ReferenceEqualityComparer.Instance);
+
+        // IEEE 1800-2023 13.5.2: such a process can outlive the variable that the caller passed.
+        private void CheckDetachedReference(UhdmNode variable, UhdmNode user)
+        {
+            if (variable.ObjectType != UhdmObjectType.IoDecl || variable.GetFieldInt("VpiDirection") != UhdmVpi.VpiRef ||
+                staticReferences.Contains(variable)) return;
+            // An event is a handle. It outlives the task, so nothing can go wrong, and t_timing_localevent does this.
+            if (IsEventNode(variable)) return;
+            ReportIllegalAt("VFE_DETACHED_REFERENCE", $"{user.File}:{user.LineNo} ",
+                $"argument '{variable.Name}' is passed by reference, so fork ... {detachedFork} cannot use it unless it is declared 'ref static' (IEEE 1800-2023 13.5.2)");
+        }
+
         private static bool CanSuspend(FunctionDeclarationSyntax fd)
         {
             bool found = false;

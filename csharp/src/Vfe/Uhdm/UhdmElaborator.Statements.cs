@@ -395,6 +395,8 @@ public sealed partial class UhdmElaborator
                             RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
                     }
                     bool prevBlkTimingOff = blkScope.TimingOff;
+                    var outerFork = detachedFork;
+                    bool detaches = isFork && blk.End.Kind is TokenKind.JoinAnyKeyword or TokenKind.JoinNoneKeyword;
                     try
                     {
                     bool arrayStores=false;
@@ -406,6 +408,7 @@ public sealed partial class UhdmElaborator
                         else if (item is not BlockStatementSyntax)
                             ScanTimingPragmas(item, sm, ref itemTimingOff);
                         blkScope.TimingOff = itemTimingOff;
+                        detachedFork = detaches && item is StatementSyntax ? blk.End.ValueText : outerFork;
                         if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
                             ElaborateLocalDeclaration(item, blkScope, b, sm);
                         else if (item is DataDeclarationSyntax dd)
@@ -477,6 +480,7 @@ public sealed partial class UhdmElaborator
                         ScanTimingPragmasFromToken(blk.End, sm, ref endTimingOff);
                         blkScope.TimingOff = endTimingOff;
                         scope.TimingOff = blkScope.TimingOff;
+                        detachedFork = outerFork;
                     }
                     return b;
                 }
@@ -1772,6 +1776,7 @@ public sealed partial class UhdmElaborator
                 asgn.SetRef("Rhs", rhs);
                 if (intraTiming != null && !scope.TimingOff)
                 {
+                    again:
                     switch (intraTiming)
                     {
                         case DelaySyntax dc:
@@ -1803,6 +1808,23 @@ public sealed partial class UhdmElaborator
                             dnode.SetString("VpiDelay", "#1step");
                             asgn.SetRef("Delay_control", dnode);
                             break;
+                        }
+                        case RepeatedEventControlSyntax { EventControl: EventControlWithExpressionSyntax or EventControlSyntax } counted:
+                        {
+                            // The count goes where a delay would be, with a mark. No other assignment has both a delay and an event.
+                            var times = db.Create(UhdmObjectType.DelayControl);
+                            times.Parent = asgn;
+                            SetLoc(times, counted, sm);
+                            times.SetRef("Delay", LowerExpr(counted.Expr, scope, times, sm));
+                            var mark = db.Create(UhdmObjectType.Attribute);
+                            mark.Parent = times;
+                            SetLoc(mark, counted, sm);
+                            mark.SetString("VpiName", "vfe.repeat_event.1");
+                            mark.SetString("VpiValue", "1");
+                            times.AddListRef("Attributes", mark);
+                            asgn.SetRef("Delay_control", times);
+                            intraTiming = counted.EventControl;
+                            goto again;
                         }
                         case EventControlWithExpressionSyntax ecwe:
                         {
@@ -2012,7 +2034,8 @@ public sealed partial class UhdmElaborator
         }
 
         private UhdmNode LowerEventName(ExpressionSyntax name, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
-            (IsGlobalClock(name) ? LowerEventExpr(new SignalEventExpressionSyntax(Token.Empty, name, null), scope, parent, sm) : null) ?? LowerExpr(name, scope, parent, sm);
+            (IsGlobalClock(name) ? LowerEventExpr(new SignalEventExpressionSyntax(Token.Empty, name, null), scope, parent, sm) : null) ??
+            LowerSequenceEvent(name, scope, parent, sm) ?? LowerExpr(name, scope, parent, sm);
 
         private UhdmNode? LowerEventExpr(EventExpressionSyntax? ev, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -2065,7 +2088,7 @@ public sealed partial class UhdmElaborator
                     }
                     else
                     {
-                        evNode = LowerExpr(se.Expr, scope, parent, sm);
+                        evNode = LowerSequenceEvent(se.Expr, scope, parent, sm) ?? LowerExpr(se.Expr, scope, parent, sm);
                     }
                     if (evNode is null) return null;
                     if (se.IffClause?.Expr is { } iffExpr)

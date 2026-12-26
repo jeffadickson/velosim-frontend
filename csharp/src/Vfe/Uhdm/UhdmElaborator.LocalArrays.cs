@@ -236,7 +236,7 @@ public sealed partial class UhdmElaborator
             if (StripParens(value) is IdentifierNameSyntax id)
             {
                 if (!frame.Arrays.TryGetValue(id.Identifier.ValueText,out var source) ||
-                    source.ElemWidth!=target.ElemWidth || source.IsSigned!=target.IsSigned || source.ElemStructTs!=null ||
+                    source.ElemWidth!=target.ElemWidth || source.IsSigned!=target.IsSigned || !ReferenceEquals(source.ElemStructTs,target.ElemStructTs) ||
                     !source.Dims.Select(axis=>axis.Length).SequenceEqual(target.Dims.Select(axis=>axis.Length))) return false;
                 source.Elems.CopyTo(target.Elems,0);
                 return true;

@@ -2083,6 +2083,7 @@ public sealed partial class UhdmElaborator
                     io.SetInt("VpiDirection", dir);
                     io.SetInt("VpiSize", pti.Width);
                     io.SetBool("VpiSigned", pti.IsSigned);
+                    if (!fp.StaticKeyword.IsEmpty) staticReferences.Add(io);
                     pti=BindFormalType(io,fp.Declarator,pti,fnScope,sm);
                     tf.AddListRef("Io_decls", io);
                     fnScope.Decls[pname] = io;
@@ -4142,6 +4143,26 @@ public sealed partial class UhdmElaborator
                 Reject("expected a packed signal or a matching input literal");
                 return;
             }
+            // A port that is an array itself takes one element of the first dimension, or the whole array if the shapes match.
+            if (port.One(UhdmVpi.VpiLowConn)?.GetFieldRef("Actual_group") is { } formal && arrayShapes.TryGetValue(formal,out var rows))
+            {
+                long[] inner=[.. rows.Shape.Dims.Select(axis=>axis.Length)];
+                long[] outer=[.. (parent.LookupArrayDims(actual.Name)?.Dims ?? []).Select(axis=>axis.Length)];
+                if (shape.Width==width && direction==UhdmVpi.VpiInput && outer.SequenceEqual(inner)) return;
+                if (shape.Width!=width || !IsFixedArray(decl) || !outer.SequenceEqual([count,.. inner]))
+                {
+                    Reject($"expected an array of {count} by {string.Join(" by ",inner)} elements of {width} bits");
+                    return;
+                }
+                var lead=parent.LookupArrayDims(actual.Name)!.Value.Dims[0];
+                var location=value?.FirstToken()?.Location ?? default;
+                var element=new ElementSelectSyntax(MakeToken(TokenKind.OpenBracket,"[",location),
+                    new BitSelectSyntax(MakeInteger(lead.Left+(lead.Left<=lead.Right ? position : -position),location)),
+                    MakeToken(TokenKind.CloseBracket,"]",location));
+                port.SetRef("High_conn",PortValue(new ElementSelectExpressionSyntax(
+                    value ?? new IdentifierNameSyntax(MakeToken(TokenKind.Identifier,actual.Name,location)),element),parent,port,sm));
+                return;
+            }
             // A single unpacked dimension denotes one whole word per
             // instance. Use the bus's declared indices, never storage offsets.
             if (parent.LookupArrayDims(actual.Name) is { } array)
@@ -5605,6 +5626,7 @@ public sealed partial class UhdmElaborator
             r.SetString("VpiName", name);
             if (actual is not null)
             {
+                if (detachedFork is not null) CheckDetachedReference(actual, parent);
                 r.SetRef("Actual_group", actual);
                 if (actual.ObjectType == UhdmObjectType.Parameter)
                 {

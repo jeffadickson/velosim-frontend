@@ -28,6 +28,10 @@ public sealed partial class UhdmElaborator
 
         private static ExpressionSyntax MakeInteger(long value, SourceLocation location)
         {
+            if (value < 0 && value != long.MinValue)
+                return new ParenthesizedExpressionSyntax(MakeToken(TokenKind.OpenParenthesis, "(", location),
+                    new PrefixUnaryExpressionSyntax(SyntaxKind.UnaryMinusExpression, MakeToken(TokenKind.Minus, "-", location),
+                        SyntaxList<AttributeInstanceSyntax>.Empty, MakeInteger(-value, location)), MakeToken(TokenKind.CloseParenthesis, ")", location));
             string text = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return new LiteralExpressionSyntax(SyntaxKind.IntegerLiteralExpression,
                 new Token(TokenKind.IntegerLiteral, text, location, Trivia.EmptyArray, false, IntTokenValue.FromDecimalSpan(text)));
