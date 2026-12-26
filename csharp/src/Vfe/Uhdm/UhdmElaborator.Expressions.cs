@@ -3982,6 +3982,7 @@ public sealed partial class UhdmElaborator
         private (ScopeContext Home,string Name)? HierarchicalOwner(ExpressionSyntax? receiver,ScopeContext scope)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
+            if (ClockedSignal(receiver,scope) is { } clocked) return clocked;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2 || scope.LookupDecl(path[0])!=null) return null;
             // A signal of an interface port is declared in this scope under its dotted name.
@@ -4081,6 +4082,7 @@ public sealed partial class UhdmElaborator
             UhdmNode parent,SourceManager sm)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
+            if (ClockedSelect(receiver, sels, location, scope, parent, sm) is { } clocked) return clocked;
             if (ClassArraySelect(receiver, sels, location, scope, parent, sm) is { } property) return property;
             if (ClassPackedSelect(receiver, sels, location, scope, parent, sm) is { } packed) return packed;
             var path=new List<string>();
