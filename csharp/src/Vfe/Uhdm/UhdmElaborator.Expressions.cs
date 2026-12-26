@@ -4140,6 +4140,16 @@ public sealed partial class UhdmElaborator
         /// <summary>How many selects lead to an element of a queue, a dynamic array or a map. 0 for anything else.</summary>
         private static int ContainerDepth(UhdmNode? array)
         {
+            if (array is { ObjectType: UhdmObjectType.IoDecl })
+            {
+                int levels = 0;
+                for (var type = UnwrapRefTypespec(array.GetFieldRef("Typespec")); type is { ObjectType: UhdmObjectType.ArrayTypespec }; type = UnwrapRefTypespec(type.GetFieldRef("Elem_typespec")))
+                {
+                    if (type.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray && levels == 0) return 0; // Its scope knows the dimensions.
+                    levels += type.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray ? Math.Max(1, type.GetFieldList("Ranges").Count) : 1;
+                }
+                return levels;
+            }
             if (array is not { ObjectType: UhdmObjectType.ArrayVar } ||
                 array.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray) &&
                 array.GetFieldList("Variables").FirstOrDefault()?.ObjectType != UhdmObjectType.ArrayVar) return 0; // Its scope knows the dimensions of a plain fixed array.

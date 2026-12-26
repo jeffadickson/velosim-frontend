@@ -18894,6 +18894,20 @@ RunTest("ranges_with_a_tolerance", () =>
     }
 });
 
+RunTest("queue_arguments_with_packed_rows", () =>
+{
+    // The first index selects an element of the queue, not a bit of it.
+    var db = ElabOk("""
+        module t; typedef logic [1:0][2:0] q_t[$];
+          function automatic int f(input q_t y); return y[0]; endfunction
+          function automatic void g(input int x); string s[$] = '{$sformatf("%0d", x), "b"}; endfunction
+        endmodule
+        """, "queue.sv");
+    var select = db.GetFactory(UhdmObjectType.BitSelect).Single(n => n.Name == "y");
+    AssertTrue(select.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.IoDecl }, "argument");
+    AssertTrue(db.GetFactory(UhdmObjectType.ArrayVar).Any(n => n.Name == "s" && n.GetFieldRef("Expr") != null), "texts");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

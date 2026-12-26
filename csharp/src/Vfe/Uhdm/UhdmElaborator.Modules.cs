@@ -5041,7 +5041,7 @@ public sealed partial class UhdmElaborator
                             pattern.AddListRef("Operands",LowerExpr(literal,scope,pattern,sm));
                         arr.SetRef("Expr",pattern);
                     }
-                    else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
+                    else BindArrayValue(arr,textInit,scope,sm);
                 }
                 if (isNet) MarkNetArray(arr);
                 // No declaration may lose its initial value.
