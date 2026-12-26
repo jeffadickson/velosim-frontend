@@ -18376,6 +18376,30 @@ RunTest("dpi_functions_of_unused_packages_are_kept", () =>
     AssertTrue(!names.Contains("plain"), "nothing sees this one");
 });
 
+RunTest("constant_conditions_and_indices_keep_their_widths", () =>
+{
+    static void Check(string condition, bool expected)
+    {
+        string text = $"module t; if ({condition}) $info(\"taken\"); else $info(\"left\"); endmodule";
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "widths.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!result.Errors.Any(), string.Join(' ', result.Errors));
+        string message = string.Join('|', result.Database.ElaborationMessages);
+        AssertTrue(message.Contains(expected ? "taken" : "left"), $"{condition}: '{message}'");
+    }
+    Check("65'hffff_ffff_ffff_ffff < '0", false);
+    Check("65'h1_0000_0000_0000_0000 > 65'd5", true);
+    Check("4'd15 + 4'd1 == 4'd0", true);
+    Check("4'd15 + 4'd1 == 0", false);
+    Check("$signed(3'b100) < 0", true);
+    Check("4'shF == -1", true);
+    Check("(4'shF >>> 1) == -1", true);
+    Check("~4'd0 == 4'd15", true);
+    Check("-1 < 0", true);
+    Check("$onehot0(4'sh8)", true);
+    Check("$countones(4'shF) == 4", true);
+    Check("4'd15 + 4'd1 inside {4'd0}", true);
+});
+
 RunTest("large_design_constants_have_values", () =>
 {
     static void Check(string text, string expected)
