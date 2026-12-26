@@ -18882,6 +18882,18 @@ RunTest("clocking_skews_with_an_edge_are_refused", () =>
             new ElaborationOptions { TopModule = "t" }).ToResult().TryGetValue(out _, out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLOCKING_SKEW"), skew);
 });
 
+RunTest("ranges_with_a_tolerance", () =>
+{
+    static string Check(string a, string b) => $"module t; localparam bit A = {a}, B = {b}; if (A && !B) $error(\"in\"); endmodule";
+    foreach (var (yes, no) in new[] { ("12 inside {[10 +/- 2]}", "13 inside {[10 +/- 2]}"), ("8 inside {1, [10 +/- 2]}", "7 inside {1, [10 +/- 2]}"),
+        ("60 inside {[50 +%- 20]}", "61 inside {[50 +%- 20]}"), ("40 inside {[50 +%- 20]}", "39 inside {[50 +%- 20]}") })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(Check(yes, no), "range.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(!result.TryGetValue(out _, out var error) && error!.Message.Contains("in"), $"{yes}, {no}: {error?.Message}");
+        ElabOk($"module t; localparam bit A = {yes}, B = {no}; if (!A || B) $error(\"out\"); endmodule", "range.sv");
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

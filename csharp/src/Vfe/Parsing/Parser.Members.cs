@@ -1686,7 +1686,7 @@ public sealed partial class Parser
         if (Base.PeekKind() == TokenKind.IntersectKeyword)
         {
             var ikw = Base.Consume();
-            var rl = ParseRangeList();
+            var rl = ParseRangeList(bins: true);
             ic = new IntersectClauseSyntax(ikw, rl);
         }
         return new BinsSelectConditionExprSyntax(bo, op, nm, cp, ic);
@@ -1780,7 +1780,7 @@ public sealed partial class Parser
             }
             else if (Base.PeekKind() == TokenKind.OpenBrace)
             {
-                var ranges = ParseRangeList();
+                var ranges = ParseRangeList(bins: true);
                 WithClauseSyntax? withClause = Base.PeekKind() == TokenKind.WithKeyword
                     ? new WithClauseSyntax(Base.Consume(), Base.Expect(TokenKind.OpenParenthesis), ParseExpression(), Base.Expect(TokenKind.CloseParenthesis))
                     : null;

@@ -225,7 +225,7 @@ public sealed partial class Parser
                 List<SyntaxElement<ExpressionSyntax>> exprs = [];
                 while (!Base.IsAtEnd && Base.PeekKind() is not (TokenKind.Colon or TokenKind.EndCaseKeyword))
                 {
-                    exprs.Add(isInside ? ParseValueRangeElement() : ParseExpression());
+                    exprs.Add(isInside ? WithBounds(ParseValueRangeElement()) : ParseExpression());
                     if (Base.ConsumeIf(TokenKind.Comma) is Token comma) exprs.Add(comma);
                     else break;
                 }
