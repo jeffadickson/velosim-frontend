@@ -61,6 +61,21 @@ public sealed partial class UhdmElaborator
             return bits;
         }
 
+        // A cast to a two-state type turns X and Z digits of the operand into 0.
+        private bool DropUnknown(ExpressionSyntax operand, ScopeContext scope, ConstEvalFrame? frame, int depth, uint width, ref ConstBits value)
+        {
+            if (unknownFill == UnknownFill.None) return true;
+            if (EvalUnknownBits(() => TryEvalConstBits(operand, scope, frame, depth + 1, out var bits, width) ? bits : null) is not { } part) return false;
+            if (part.HasXZ)
+            {
+                var fill = unknownFill;
+                unknownFill = UnknownFill.Zeros;
+                value = FillUnknown(part.Bin, part.IsSigned);
+                unknownFill = fill;
+            }
+            return true;
+        }
+
         private bool TryUnknownLiteral(ExpressionSyntax literal, ScopeContext scope, uint contextWidth, out ConstBits result)
         {
             result = default;
@@ -160,6 +175,12 @@ public sealed partial class UhdmElaborator
             return value;
         }
 
+        private static bool HasFill(ExpressionSyntax? expr) => StripConstWrappers(expr) switch
+        {
+            ConditionalExpressionSyntax choice => HasFill(choice.Left) || HasFill(choice.Right),
+            var arm => IsUnbasedFill(arm),
+        };
+
         // A part of a parameter with X or Z digits, as a constant of its own.
         private UhdmNode? UnknownPart(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -182,8 +203,10 @@ public sealed partial class UhdmElaborator
                     when !ReferenceEquals(root, expr) => PackageDeclaration(package.Identifier.ValueText, name.Identifier.ValueText),
                 _ => null,
             };
-            // A choice between constants, as in WIDE ? 8'h1? : 8'h2?.
-            return (expr is ConditionalExpressionSyntax || UnknownParameterDigits(declaration) is not null) &&
+            // A choice between constants, as in WIDE ? 8'h1? : 8'h2?. An arm like 'x fills the width of its context, which
+            // isn't known here. An item of a case statement is as wide as its largest arm.
+            bool choice = expr is ConditionalExpressionSyntax && (parent.ObjectType == UhdmObjectType.CaseItem || !HasFill(expr));
+            return (choice || UnknownParameterDigits(declaration) is not null) &&
                 EvalUnknownBits(() => EvalConstBits(expr, scope, null)) is { HasXZ: true } part
                     ? MakeUnknownConst(part.Bin, part.IsSigned, expr, parent, sm) : null;
         }

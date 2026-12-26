@@ -3967,6 +3967,8 @@ public sealed partial class UhdmElaborator
                             var (w, s) = ResolveTypeWidthConst(dts, scope);
                             if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerD, w) &&
                                 !TryEvalRealToBits(castE.Right.Expression, scope, frame, depth + 1, out innerD)) return false;
+                            if (dts.Kind is (SyntaxKind.BitType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.IntType or SyntaxKind.LongIntType) &&
+                                !DropUnknown(castE.Right.Expression, scope, frame, depth, w, ref innerD)) return false;
                             result = CoerceParamBits(castE.Right.Expression, innerD, (w, s));
                             return true;
                         }
@@ -3980,6 +3982,7 @@ public sealed partial class UhdmElaborator
                         uint tw = (uint)Math.Clamp(ti.Width, 1L, 65536L);
                         if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerT, tw) &&
                                 !TryEvalRealToBits(castE.Right.Expression, scope, frame, depth + 1, out innerT)) return false;
+                        if (ti.IsTwoState && !DropUnknown(castE.Right.Expression, scope, frame, depth, tw, ref innerT)) return false;
                         result = CoerceParamBits(castE.Right.Expression, innerT, (tw, ti.IsSigned));
                         return true;
                     }
