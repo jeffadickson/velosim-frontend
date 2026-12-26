@@ -23,14 +23,55 @@ public sealed partial class UhdmElaborator
         {
             if (expr is null || evalConstDepth > MaxConstExprDepth) return null;
             evalConstDepth++;
+            bool outer = ignoresWidths;
+            var outerSized = sizedNow;
             try
             {
+                if (!outer && DependsOnWidth(expr) && !ReferenceEquals(expr, sizedNow))   // which asks here for some calls
+                {
+                    sizedNow = expr;
+                    if (TryEvalConstBits(expr, scope, null, 0, out var sized))
+                    {
+                        // `N - 1` of an unsigned 32-bit parameter N that is 0 means -1 where it is a bound or an index.
+                        if (sized is not { Width: 32, IsSigned: false } || sized.ToI64() <= int.MaxValue) return sized.ToI64();
+                        ignoresWidths = true;
+                        return EvalConstInner(expr, scope) is long wrapped && wrapped < 0 ? wrapped : sized.ToI64();
+                    }
+                    ignoresWidths = true;
+                }
                 return EvalConstInner(expr, scope);
             }
             finally
             {
+                ignoresWidths = outer;
+                sizedNow = outerSized;
                 evalConstDepth--;
             }
+        }
+
+        // Whether widths and signs can change the value: 4'd15 + 4'd1 is 0 and 1'sb1 is -1. EvalConstInner
+        // calculates with 64 bits, so it is only for what the bit evaluator can't work out.
+        private static bool DependsOnWidth(ExpressionSyntax expr) => expr switch
+        {
+            BinaryExpressionSyntax or ConditionalExpressionSyntax or PrefixUnaryExpressionSyntax or SignedCastExpressionSyntax => true,
+            InsideExpressionSyntax => true,
+            InvocationExpressionSyntax { Left: SystemNameSyntax name } => name.SystemIdentifier.ValueText is "$signed" or "$unsigned" or
+                "$countones" or "$countbits" or "$onehot" or "$onehot0" or "$clog2",
+            IntegerVectorExpressionSyntax vector => vector.Base.RawText.AsSpan().IndexOfAny('s', 'S') >= 0,
+            _ => false,
+        };
+
+        // The value of a constant index, or a number outside every variable if it has too many bits for one.
+        private long? EvalConstIndex(ExpressionSyntax expr, ScopeContext scope)
+        {
+            if (EvalConst(expr, scope) is not long value) return null;
+            if (TryEvalConstBits(expr, scope, null, 0, out var bits))
+            {
+                if (bits.Width == 32) return (int)value;   // as in a model: 32'd2 - 32'd3 is one place before 0
+                for (uint i = 63; bits.Width > 64 && i < bits.Width; i++)
+                    if (bits.GetBit(i) != bits.SignBit) return bits.SignBit ? int.MinValue : int.MaxValue;
+            }
+            return Math.Clamp(value, int.MinValue, int.MaxValue);
         }
 
         // Inverted bits depend on the width of the whole expression, which the 64-bit

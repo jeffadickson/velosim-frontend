@@ -641,6 +641,8 @@ public sealed partial class UhdmElaborator
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
         private int letDepth;
         private int evalConstDepth;
+        private bool ignoresWidths; // While EvalConst calculates what the bit evaluator could not
+        private ExpressionSyntax? sizedNow; // The expression that EvalConst has given to the bit evaluator
         private readonly Dictionary<UhdmNode, Dictionary<string, IfacePortInfo>> ifacePorts = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> ifaceInstParamsByHier = [];
         private readonly Dictionary<UhdmNode, List<LogicalPort>> logicalPorts = new(ReferenceEqualityComparer.Instance);
