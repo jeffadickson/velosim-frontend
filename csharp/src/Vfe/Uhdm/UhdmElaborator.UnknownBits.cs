@@ -370,13 +370,27 @@ public sealed partial class UhdmElaborator
 
         private enum WildcardRule { None, OnlyZ, All }
 
+        // Whether the value depends on the width that a comparison or an assignment needs (11.6.1).
+        private static bool TakesContext(ExpressionSyntax? expr) => StripConstWrappers(expr) switch
+        {
+            ConditionalExpressionSyntax => true,
+            PrefixUnaryExpressionSyntax unary => unary.Kind is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression or SyntaxKind.UnaryBitwiseNotExpression,
+            BinaryExpressionSyntax binary => binary.Kind is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression or
+                SyntaxKind.DivideExpression or SyntaxKind.ModExpression or SyntaxKind.PowerExpression or SyntaxKind.BinaryAndExpression or
+                SyntaxKind.BinaryOrExpression or SyntaxKind.BinaryXorExpression or SyntaxKind.BinaryXnorExpression or
+                SyntaxKind.LogicalShiftLeftExpression or SyntaxKind.LogicalShiftRightExpression or
+                SyntaxKind.ArithmeticShiftLeftExpression or SyntaxKind.ArithmeticShiftRightExpression,
+            var other => IsUnbasedFill(other),
+        };
+
         // Compares a known value with an item that has X or Z digits, outside of EvalUnknownBits.
-        // False means that the item isn't constant.
+        // False means that the item isn't constant, or that one side depends on the width of the comparison.
         private bool TryMatchUnknown(in ConstBits value, ExpressionSyntax item, ScopeContext scope, ConstEvalFrame? frame, int depth,
-            WildcardRule rule, out bool match)
+            WildcardRule rule, out bool match, ExpressionSyntax? compared = null)
         {
             match = false;
-            if (HasFill(item) || EvalUnknownBits(() => EvalConstBits(item, scope, frame, depth + 1)) is not { } pattern || value.IsSigned && pattern.IsSigned)
+            if (TakesContext(item) || EvalUnknownBits(() => EvalConstBits(item, scope, frame, depth + 1)) is not { } pattern ||
+                value.IsSigned && pattern.IsSigned || pattern.Bin.Length > value.Width && TakesContext(compared))
             {
                 unknownSeen = true;   // EvalUnknownBits extends the operands
                 return false;

@@ -18613,6 +18613,15 @@ RunTest("unknown_digits_reach_every_constant", () =>
     Is("|4'b1x00", "0001");
     Is("^4'b1x00", "000x");
     Is("5 inside {[3:4'b1xxx]}", "000x");
+    // An item has the width of the whole comparison before anything is calculated (11.6.1), and its x and z match anything (11.4.6).
+    Is("8'h57 inside {('x << 1'bz)}", "0001");
+    Is("(8'h57 >>> 1'h1) inside {('x << 32'sbz)}", "0001");
+    Is("32'h7fff ==? (16'h8000 - 1'sbz)", "0001");
+    Is("9'h100 ==? (8'hff + 8'h1)", "0001");
+    Is("(8'hff + 8'h1) inside {9'b1_0000_000x}", "0001");
+    Is("8'h00 ==? (8'hff + 8'h1)", "0001");
+    Is("9'h000 ==? (8'hff + 8'h1)", "0000");
+    Holds("localparam logic [8:0] S [2] = '{9'h100, 9'h001}; localparam logic [1:0] A = {(8'hff + 8'h1) inside {S}, (8'h0f + 8'h1) inside {S}};", "A", "10");
     const string Loop = "function automatic logic [3:0] f(input logic [3:0] x); f = 0; for (int i = 0; i < 4; i++) begin if (x[i]) f[i] = 1; else f[i] = x[i] ^ 1'b1; end endfunction ";
     Holds(Loop + "localparam logic [3:0] A = f(4'b10xz);", "A", "11xx");
     Holds("localparam logic [3:0] B = 4'b1010; localparam A = B[1'bx];", "A", "x");
