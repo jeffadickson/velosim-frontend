@@ -532,13 +532,13 @@ public sealed partial class Parser
 
     // --- Ranges & Dist ---
 
-    public RangeListSyntax ParseRangeList()
+    public RangeListSyntax ParseRangeList(bool bins = false)
     {
         var ob = Base.Expect(TokenKind.OpenBrace);
         List<SyntaxElement<ExpressionSyntax>> ranges = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
         {
-            ranges.Add(ParseValueRangeElement());
+            ranges.Add(bins ? ParseValueRangeElement() : WithBounds(ParseValueRangeElement()));
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) ranges.Add(comma);
             else break;
         }
@@ -560,6 +560,32 @@ public sealed partial class Parser
         return ParseExpression();
     }
 
+    // `[a +/- b]` stands for `[a - b : a + b]`, and `[a +%- b]` for a plus or minus b percent of it (IEEE 1800-2023
+    // 11.4.13). Coverage bins keep their tolerance, because they have their own rules for its bounds.
+    public static ExpressionSyntax WithBounds(ExpressionSyntax element)
+    {
+        if (element is not ValueRangeExpressionSyntax range || range.Op.Kind is not (TokenKind.PlusDivMinus or TokenKind.PlusModMinus))
+            return element;
+        var at = range.Op.Location;
+        Token Mark(TokenKind kind, string text) => new(kind, text, at, Trivia.EmptyArray, false, default);
+        ExpressionSyntax Group(ExpressionSyntax e) =>
+            new ParenthesizedExpressionSyntax(Mark(TokenKind.OpenParenthesis, "("), e, Mark(TokenKind.CloseParenthesis, ")"));
+        ExpressionSyntax Binary(SyntaxKind kind, ExpressionSyntax l, TokenKind op, string text, ExpressionSyntax r) =>
+            new BinaryExpressionSyntax(kind, l, Mark(op, text), SyntaxList<AttributeInstanceSyntax>.Empty, r);
+        var middle = Group(range.Left);
+        var distance = Group(range.Right);
+        if (range.Op.Kind == TokenKind.PlusModMinus)
+        {
+            var hundred = new LiteralExpressionSyntax(SyntaxKind.IntegerLiteralExpression,
+                new Token(TokenKind.IntegerLiteral, "100", at, Trivia.EmptyArray, false, IntTokenValue.FromDecimalSpan("100")));
+            distance = Group(Binary(SyntaxKind.DivideExpression,
+                Binary(SyntaxKind.MultiplyExpression, middle, TokenKind.Star, "*", distance), TokenKind.Slash, "/", hundred));
+        }
+        return new ValueRangeExpressionSyntax(range.OpenBracket,
+            Binary(SyntaxKind.SubtractExpression, middle, TokenKind.Minus, "-", distance), Mark(TokenKind.Colon, ":"),
+            Binary(SyntaxKind.AddExpression, middle, TokenKind.Plus, "+", distance), range.CloseBracket);
+    }
+
     public DistConstraintListSyntax ParseDistConstraintList()
     {
         var dist = Base.Expect(TokenKind.DistKeyword);
@@ -570,7 +596,7 @@ public sealed partial class Parser
             if (Base.PeekKind() == TokenKind.DefaultKeyword)
                 items.Add(new DefaultDistItemSyntax(Base.Consume(), ParseDistWeight()));
             else
-                items.Add(new DistItemSyntax(ParseValueRangeElement(), ParseDistWeight()));
+                items.Add(new DistItemSyntax(WithBounds(ParseValueRangeElement()), ParseDistWeight()));
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) items.Add(comma);
             else break;
         }

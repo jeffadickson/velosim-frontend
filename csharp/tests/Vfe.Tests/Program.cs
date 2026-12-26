@@ -18882,6 +18882,32 @@ RunTest("clocking_skews_with_an_edge_are_refused", () =>
             new ElaborationOptions { TopModule = "t" }).ToResult().TryGetValue(out _, out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLOCKING_SKEW"), skew);
 });
 
+RunTest("ranges_with_a_tolerance", () =>
+{
+    static string Check(string a, string b) => $"module t; localparam bit A = {a}, B = {b}; if (A && !B) $error(\"in\"); endmodule";
+    foreach (var (yes, no) in new[] { ("12 inside {[10 +/- 2]}", "13 inside {[10 +/- 2]}"), ("8 inside {1, [10 +/- 2]}", "7 inside {1, [10 +/- 2]}"),
+        ("60 inside {[50 +%- 20]}", "61 inside {[50 +%- 20]}"), ("40 inside {[50 +%- 20]}", "39 inside {[50 +%- 20]}") })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(Check(yes, no), "range.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(!result.TryGetValue(out _, out var error) && error!.Message.Contains("in"), $"{yes}, {no}: {error?.Message}");
+        ElabOk($"module t; localparam bit A = {yes}, B = {no}; if (!A || B) $error(\"out\"); endmodule", "range.sv");
+    }
+});
+
+RunTest("queue_arguments_with_packed_rows", () =>
+{
+    // The first index selects an element of the queue, not a bit of it.
+    var db = ElabOk("""
+        module t; typedef logic [1:0][2:0] q_t[$];
+          function automatic int f(input q_t y); return y[0]; endfunction
+          function automatic void g(input int x); string s[$] = '{$sformatf("%0d", x), "b"}; endfunction
+        endmodule
+        """, "queue.sv");
+    var select = db.GetFactory(UhdmObjectType.BitSelect).Single(n => n.Name == "y");
+    AssertTrue(select.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.IoDecl }, "argument");
+    AssertTrue(db.GetFactory(UhdmObjectType.ArrayVar).Any(n => n.Name == "s" && n.GetFieldRef("Expr") != null), "texts");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
