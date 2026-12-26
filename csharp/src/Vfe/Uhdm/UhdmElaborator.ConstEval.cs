@@ -1121,7 +1121,7 @@ public sealed partial class UhdmElaborator
             if (expr is IdentifierNameSyntax id)
             {
                 string key=id.Identifier.ValueText;
-                return frame.EnumTypes.TryGetValue(key,out var type) && frame.Vars.TryGetValue(key,out var bits)
+                return frame.EnumTypes.TryGetValue(key,out var type) && frame.Vars.TryGetValue(key,out var bits) && IsSet(frame,key)
                     ? new(bits,type) : null;
             }
 
@@ -1636,7 +1636,8 @@ public sealed partial class UhdmElaborator
                             else
                             {
                                 var (vw, vs) = ResolveTypeWidthConst(dd.Type, fnOuter);
-                                var iv = d.Initializer?.Expr is { } ie ? EvalConstBits(ie, fnOuter, fnFrame, depth + 1, vw) : ConstBits.Zero(vw, vs);
+                                if (dd.Type is { } declared) (fnFrame.DeclaredTypes ??= new(StringComparer.Ordinal))[vn] = declared;
+                                var iv = d.Initializer?.Expr is { } ie ? EvalConstBits(ie, fnOuter, fnFrame, depth + 1, vw) : StartValue(fnFrame, vn, fnOuter, vw, vs);
                                 if (iv is not ConstBits cb) { aborted = true; return ConstFlow.Abort; }
                                 fnFrame.Vars[vn] = cb.Resize(vw, vs);
                             }
@@ -1676,6 +1677,7 @@ public sealed partial class UhdmElaborator
                         {
                             if (EvalConstBits(assign.Right, fnOuter, fnFrame, depth + 1, cur.Width) is not ConstBits cv) { aborted = true; return ConstFlow.Abort; }
                             fnFrame.Vars[ln] = cv.Resize(cur.Width, cur.IsSigned);
+                            fnFrame.Unset?.Remove(ln);
                             return ConstFlow.Normal;
                         }
                         aborted = true;
@@ -1964,6 +1966,8 @@ public sealed partial class UhdmElaborator
             // How the function's own variables and formals are declared, for $bits and the dimension queries.
             public Dictionary<string,DataTypeSyntax>? DeclaredTypes;
             public Dictionary<DataTypeSyntax, bool>? TwoState;
+            // The bits of the function's own four-state variables that haven't been stored yet.
+            public Dictionary<string, ConstBits>? Unset;
             public Dictionary<string,string>? Strings;
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
             // Array results are committed only after the complete function
@@ -3141,6 +3145,7 @@ public sealed partial class UhdmElaborator
             val = default;
             int selIdx = 0;
             (long Left, long Right)[]? packedDimsForBase = null;
+            ConstBits? unset = null;
             if (bname.Length > 0)
             {
                 bool nowhere = false;
@@ -3157,7 +3162,11 @@ public sealed partial class UhdmElaborator
                         idxs[i] = idxB.ToIndex();
                     }
                     int? lin = nowhere ? null : arr.LinearIndex(idxs);
-                    if (lin is not null) val = ReadLocal(frame, bname, scope, in arr.Elems[lin.Value]);
+                    if (lin is not null)
+                    {
+                        val = ReadLocal(frame, bname, scope, in arr.Elems[lin.Value]);
+                        if (arr.Unset is not null && arr.Unset[lin.Value] is { IsNonZero: true } missing) unset = missing;
+                    }
                     else if (!TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out val)) return false;
                     packedDimsForBase = arr.ElemDims;
                     selIdx = nd;
@@ -3198,6 +3207,7 @@ public sealed partial class UhdmElaborator
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
                     val = ReadLocal(frame, bname, scope, frame.Vars[bname]);
+                    if (frame.Unset is { Count: > 0 } && frame.Unset.TryGetValue(bname, out var missing)) unset = missing;
                     if (scope.LookupDeclType(bname) is { } localDt)
                     {
                         if (localDt.PackedDims is { Length: >= 1 } lpd)
@@ -3225,6 +3235,12 @@ public sealed partial class UhdmElaborator
                 if (packedDimsForBase is null && ResolveExprPackedDims(baseExpr, scope) is { Length: >= 1 } rpd)
                     packedDimsForBase = rpd;
                 if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
+            }
+            // The same part of the bits that haven't been stored tells whether this one has a value.
+            if (unset is { } start && (!TrySelectBits(ref start, packedDimsForBase, sels[selIdx..], scope, frame, depth, bname) || start.IsNonZero))
+            {
+                unknownSeen = true;
+                return false;
             }
             return TrySelectBits(ref val, packedDimsForBase, sels[selIdx..], scope, frame, depth, bname);
         }
@@ -3440,7 +3456,7 @@ public sealed partial class UhdmElaborator
                     if (frame is not null && frame.Vars.TryGetValue(nm, out result))
                     {
                         result = ReadLocal(frame, nm, scope, in result);
-                        return true;
+                        return IsSet(frame, nm);
                     }
                     if (frame is { AllowNonLocalScalars: true } && scope.LookupDeclType(nm) is TypeInfo gti &&
                         gti.AliasKind == null && gti.Width is > 0 and <= 64 &&
@@ -3505,7 +3521,7 @@ public sealed partial class UhdmElaborator
                             int? li = IsUnknown(in idxB) ? null : arr.LinearIndex1D(idxB.ToIndex());
                             if (li is not int i) return TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out result);
                             result = ReadLocal(frame, bname, scope, in arr.Elems[i]);
-                            return true;
+                            return IsSet(arr, i);
                         }
                     }
                     return TryEvalSelectChainBits(isn.Identifier.ValueText, null, items.AsSpan(), scope, frame, depth, out result);
@@ -3523,7 +3539,7 @@ public sealed partial class UhdmElaborator
                             int? li = IsUnknown(in idxB) ? null : arr.LinearIndex1D(idxB.ToIndex());
                             if (li is not int i) return TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out result);
                             result = ReadLocal(frame, bname, scope, in arr.Elems[i]);
-                            return true;
+                            return IsSet(arr, i);
                         }
                     }
                     if (RecordArrayValue(ese.Left,scope) is { } field)
@@ -3767,7 +3783,8 @@ public sealed partial class UhdmElaborator
                     var mb = ConstBits.Zero(mw, msg);
                     for (uint b = 0; b < mw; b++)
                         if (baseBits.GetBit(lo + b)) mb.SetBit(b, true);
-                    result = mb;
+                    // A two-state member of a four-state structure has no X when it is read (7.2.1).
+                    result = unknownFill != UnknownFill.None && IsTwoStateTypespec(mts) ? DropUnknown(in mb) : mb;
                     return true;
                 }
                 case SyntaxKind.ScopedName:
@@ -4581,7 +4598,7 @@ public sealed partial class UhdmElaborator
                 if (capture==null) return null;
                 frame.Strings=new(StringComparer.Ordinal) { [fname]=string.Empty };
             }
-            else frame.Vars[fname] = ConstBits.Zero(retW, retS);
+            else frame.Vars[fname] = StartValue(frame, fname, fscope, retW, retS);
             frame.AllowNonLocalScalars = arrayCall == null && runtimeOpportunisticFold == 0 && capture != null;
             bool TryEnsureNonLocalScalar(string nm)
             {
@@ -4690,6 +4707,7 @@ public sealed partial class UhdmElaborator
             void StoreElement(LocalConstArray array,string name,int index,ConstBits value,bool whole=true)
             {
                 array.Elems[index]=value;
+                if (whole && array.Unset is { } unset) unset[index]=ConstBits.Zero(array.ElemWidth);
                 if (whole && frame.ResultWritten is { } written && name==fname &&
                     ReferenceEquals(frame.Arrays[fname],array)) written[index]=true;
             }
@@ -4728,6 +4746,9 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            // The bits that the last store to a part of a variable wrote.
+            (uint Low, uint High)? stored = null;
+
             // Stores to the bits from low to high. Bits outside of the variable, or of its element, are lost (11.5.1).
             bool StoreRange(ref ConstBits target, long low, long high, long first, long end, string name, SyntaxKind kind, in ConstBits value)
             {
@@ -4742,11 +4763,13 @@ public sealed partial class UhdmElaborator
                 }
                 part = part.Resize((uint)(high - low + 1), false).Slice((uint)(to - low), (uint)(from - low));
                 target.SetSlice((uint)to, (uint)from, in part);
+                stored = ((uint)from, (uint)to);
                 return true;
             }
 
             bool ExecSelectAssign(string bname, ReadOnlySpan<ElementSelectSyntax> sels, SyntaxKind opKind, in ConstBits rv)
             {
+                stored = null;
                 LocalConstArray? targetArr = null;
                 int targetArrIdx = -1;
                 ConstBits targetVal;
@@ -4772,6 +4795,7 @@ public sealed partial class UhdmElaborator
                     }
                     int? lin = arr.LinearIndex(idxs);
                     if (nowhere || lin is null) return true;
+                    if (opKind != SyntaxKind.AssignmentExpression && !IsSet(arr, lin.Value)) return false;
                     targetArr = arr;
                     targetArrIdx = lin.Value;
                     targetVal = ReadLocal(frame, bname, fscope, in arr.Elems[targetArrIdx]);
@@ -4782,7 +4806,7 @@ public sealed partial class UhdmElaborator
                 else
                 {
                     ref var curV = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
-                    if (Unsafe.IsNullRef(ref curV)) return false;
+                    if (Unsafe.IsNullRef(ref curV) || opKind != SyntaxKind.AssignmentExpression && !IsSet(frame, bname)) return false;
                     targetVal = ReadLocal(frame, bname, fscope, in curV);
                     curWidth = targetVal.Width;
                     if (fscope.LookupDeclType(bname) is { } localDt)
@@ -4836,6 +4860,7 @@ public sealed partial class UhdmElaborator
                         var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
                         var resized = nv.Resize((uint)curWidth, false);
                         targetVal.SetSlice(hi, lo, in resized);
+                        stored = (lo, hi);
                     }
                 }
                 else if (selIdx + 1 == sels.Length)
@@ -4854,6 +4879,7 @@ public sealed partial class UhdmElaborator
                             var curB = ConstBits.FromU64(targetVal.GetBit((uint)bitPos) ? 1UL : 0UL, 1, false);
                             var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, curB, rv);
                             targetVal.SetBit((uint)bitPos, nv.GetBit(0));
+                            stored = ((uint)bitPos, (uint)bitPos);
                         }
                     }
                     else if (sel is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srs)
@@ -4899,9 +4925,13 @@ public sealed partial class UhdmElaborator
                 else return false;
 
                 if (targetArr is not null)
+                {
                     StoreElement(targetArr,bname,targetArrIdx,targetVal,selIdx==sels.Length);
+                    if (targetArr.Unset is { } unset && stored is var (low, high)) unset[targetArrIdx].SetSlice(high, low, ConstBits.Zero(high - low + 1));
+                }
                 else
                 {
+                    if (stored is var (low, high)) MarkSet(frame, bname, low, high);
                     ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
                     if (!Unsafe.IsNullRef(ref slot)) slot = targetVal;
                     else frame.Vars[bname] = targetVal;
@@ -5059,17 +5089,22 @@ public sealed partial class UhdmElaborator
             [MethodImpl(MethodImplOptions.NoInlining)]
             bool ExecConstStructAssign(ExpressionSyntax lhs, SyntaxKind opKind, in ConstBits rv)
             {
-                if (!ResolveConstStructLhs(lhs, out string bname, out uint lo, out uint mw, out bool ms, out _))
+                if (!ResolveConstStructLhs(lhs, out string bname, out uint lo, out uint mw, out bool ms, out var member))
                     return false;
                 // A store outside of an array changes nothing.
                 if (targetElement is { Index: < 0 }) return true;
                 ref var slot = ref targetElement is var (cells, index) ? ref cells.Elems[index] : ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
                 if (Unsafe.IsNullRef(ref slot)) return false;
+                bool compound = opKind != SyntaxKind.AssignmentExpression;
+                if (compound && !(targetElement is var (read, at) ? IsSet(read, at) : IsSet(frame, bname))) return false;
                 uint hi = lo + (mw > 0 ? mw - 1 : 0);
                 var curSlice = ReadLocal(frame, bname, fscope, slot.Slice(hi, lo).Resize(mw, ms));
+                if (compound && unknownFill != UnknownFill.None && IsTwoStateTypespec(member)) curSlice = DropUnknown(in curSlice);
                 var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
                 var resized = nv.Resize(mw, ms);
                 slot.SetSlice(hi, lo, in resized);
+                if (targetElement is not var (array, place)) MarkSet(frame, bname, lo, hi);
+                else if (array.Unset is { } unset) unset[place].SetSlice(hi, lo, ConstBits.Zero(hi - lo + 1));
                 return true;
             }
 
@@ -5119,6 +5154,7 @@ public sealed partial class UhdmElaborator
                         if (!TryEnsureNonLocalScalar(id1.Identifier.ValueText)) return false;
                         cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id1.Identifier.ValueText);
                     }
+                    if (!IsSet(frame, id1.Identifier.ValueText)) return false;
                     cur = ReadLocal(frame, id1.Identifier.ValueText, fscope, in cur);
                     cur = ApplyCompound(post.Kind == SyntaxKind.PostincrementExpression ? SyntaxKind.AddAssignmentExpression : SyntaxKind.SubtractAssignmentExpression,
                         in cur, ConstBits.FromU64(1, cur.Width, cur.IsSigned));
@@ -5134,6 +5170,7 @@ public sealed partial class UhdmElaborator
                         if (!TryEnsureNonLocalScalar(id2.Identifier.ValueText)) return false;
                         cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id2.Identifier.ValueText);
                     }
+                    if (!IsSet(frame, id2.Identifier.ValueText)) return false;
                     cur = ReadLocal(frame, id2.Identifier.ValueText, fscope, in cur);
                     cur = ApplyCompound(pre.Kind == SyntaxKind.UnaryPreincrementExpression ? SyntaxKind.AddAssignmentExpression : SyntaxKind.SubtractAssignmentExpression,
                         in cur, ConstBits.FromU64(1, cur.Width, cur.IsSigned));
@@ -5169,6 +5206,7 @@ public sealed partial class UhdmElaborator
                         if (!FillConstArrayPattern(bin.Right,array.ElemWidth,array.IsSigned,array.ElemStructTs,
                             array.Dims,0,0,next,fscope,exact:true)) return false;
                         next.CopyTo(array.Elems,0);
+                        array.Unset=null;
                         return true;
                     }
                     if (ek==SyntaxKind.AssignmentExpression && bin.Left is IdentifierNameSyntax whole &&
@@ -5185,6 +5223,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (!TryEvalPackedPattern(lanes,previous.Width,shape.Axes,0,fscope,frame,depth+1,out var filled)) return false;
                         frame.Vars[vector.Identifier.ValueText]=filled.Resize(previous.Width,previous.IsSigned);
+                        frame.Unset?.Remove(vector.Identifier.ValueText);
                         return true;
                     }
                     if (bin.Left is IdentifierNameSyntax dest && frame.Strings?.ContainsKey(dest.Identifier.ValueText)==true)
@@ -5317,7 +5356,11 @@ public sealed partial class UhdmElaborator
                                 slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
                             }
                             if (opKind == SyntaxKind.AssignmentExpression)
+                            {
                                 slot = val.Resize(slot.Width, slot.IsSigned);
+                                frame.Unset?.Remove(id3.Identifier.ValueText);
+                            }
+                            else if (!IsSet(frame, id3.Identifier.ValueText)) return false;
                             else
                                 slot = ApplyCompound(opKind, ReadLocal(frame, id3.Identifier.ValueText, fscope, in slot), in val).Resize(slot.Width, slot.IsSigned);
                             return true;
@@ -5426,6 +5469,7 @@ public sealed partial class UhdmElaborator
                 else if (fvd.Declarator.Initializer!=null) aborted=true;
                 if (dt is not null) (frame.DeclaredTypes ??= new(StringComparer.Ordinal))[fvd.Declarator.Name.ValueText] = dt;
                 frame.Vars[fvd.Declarator.Name.ValueText] = v;
+                frame.Unset?.Remove(fvd.Declarator.Name.ValueText);
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
@@ -5498,6 +5542,8 @@ public sealed partial class UhdmElaborator
                 {
                     var (key,left,right)=axes[level];
                     bool shadowed=frame.Vars.TryGetValue(key,out var previous);
+                    ConstBits? unset=null;
+                    if (frame.Unset!=null && frame.Unset.Remove(key,out var missing)) unset=missing;
                     try
                     {
                         for (long i=left;;i+=left<=right ? 1 : -1)
@@ -5513,6 +5559,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (shadowed) frame.Vars[key]=previous;
                         else frame.Vars.Remove(key);
+                        if (unset is { } bits) frame.Unset![key]=bits;
                     }
                 }
             }
@@ -5609,6 +5656,11 @@ public sealed partial class UhdmElaborator
                                 }
                                 frame.Arrays[vname] = cells;
                                 (frame.DeclaredTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
+                                if (d.Initializer==null && !IsTwoStateLocal(frame,vname,fscope))
+                                {
+                                    if (unknownFill!=UnknownFill.None) Array.Fill(elems,FillUnknown(new string('x',(int)vw),vs));
+                                    else Array.Fill(cells.Unset=new ConstBits[elems.Length],ConstBits.Ones(vw));
+                                }
                                 (localTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                             }
                             else
@@ -5621,7 +5673,7 @@ public sealed partial class UhdmElaborator
                                     (frame.Strings??=new(StringComparer.Ordinal))[vname]=text;
                                     continue;
                                 }
-                                var initV = ConstBits.Zero(vw, vs);
+                                var initV = d.Initializer is null ? StartValue(frame, vname, fscope, vw, vs) : ConstBits.Zero(vw, vs);
                                 // Static initializers run at simulation startup. Each
                                 // constant invocation uses fresh default storage instead.
                                 if (arrayCall!=null && d.Initializer!=null)
@@ -5645,6 +5697,7 @@ public sealed partial class UhdmElaborator
                                     initV = CoerceParamBits(ie, iv, (vw, vs));
                                 }
                                 frame.Vars[vname] = initV;
+                                if (d.Initializer is not null) frame.Unset?.Remove(vname);
                             }
                         }
                         return ConstFlow.Normal;
@@ -5701,7 +5754,6 @@ public sealed partial class UhdmElaborator
                             if ((written ?? EvalConstBits(rs.ReturnValue, fscope, frame, depth + 1, retW)) is not ConstBits rv) { aborted = true; return ConstFlow.Abort; }
                             retVal = rv.Resize(retW, retS);
                         }
-                        else if (capture==null && arrayCall==null) retVal = frame.Vars[fname];
                         return ConstFlow.Return;
                     }
                     case SyntaxKind.CaseStatement:
@@ -5783,7 +5835,7 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ParallelBlockStatement:
                     {
                         var blk = Unsafe.As<BlockStatementSyntax>(item);
-                        List<(string Name, bool HadVar, ConstBits OldVar, bool HasStr, bool HadStr, string? OldStr)>? shadowed = null;
+                        List<(string Name, bool HadVar, ConstBits OldVar, bool HasStr, bool HadStr, string? OldStr, ConstBits? Unset)>? shadowed = null;
                         foreach (var sub in blk.Items.Items)
                         {
                             if (sub is DataDeclarationSyntax dd &&
@@ -5798,12 +5850,13 @@ public sealed partial class UhdmElaborator
                                     {
                                         string? oldS = null;
                                         bool hadS = frame.Strings != null && frame.Strings.TryGetValue(vn, out oldS);
-                                        (shadowed ??= []).Add((vn, false, default, true, hadS, oldS));
+                                        (shadowed ??= []).Add((vn, false, default, true, hadS, oldS, null));
                                     }
                                     else
                                     {
                                         bool hadV = frame.Vars.TryGetValue(vn, out var oldV);
-                                        (shadowed ??= []).Add((vn, hadV, oldV, false, false, null));
+                                        ConstBits? unset = frame.Unset is not null && frame.Unset.TryGetValue(vn, out var missing) ? missing : null;
+                                        (shadowed ??= []).Add((vn, hadV, oldV, false, false, null, unset));
                                     }
                                 }
                             }
@@ -5846,6 +5899,8 @@ public sealed partial class UhdmElaborator
                                     {
                                         if (s.HadVar) frame.Vars[s.Name] = s.OldVar;
                                         else frame.Vars.Remove(s.Name);
+                                        frame.Unset?.Remove(s.Name);
+                                        if (s.Unset is { } bits) (frame.Unset ??= new(StringComparer.Ordinal))[s.Name] = bits;
                                     }
                                 }
                             }
@@ -5940,6 +5995,7 @@ public sealed partial class UhdmElaborator
                 frame.ArrayComplete=retVal==null && frame.ResultWritten!.All(w=>w);
                 return null;
             }
+            if (retVal is null && !IsSet(frame, fname)) return null;
             return ReadLocal(frame, fname, fscope, retVal ?? frame.Vars[fname].Resize(retW, retS));
         }
 

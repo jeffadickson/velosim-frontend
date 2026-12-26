@@ -308,6 +308,8 @@ public sealed partial class UhdmElaborator
                     // be evaluated, because it can hold the recursive call that the
                     // condition is there to stop.
                     var other = take ? cond.Right : cond.Left;
+                    bool seen = unknownSeen;
+                    unknownSeen = false;
                     if (TryGetConstOperandType(other, scope, frame, depth + 1, out uint otherW, out bool otherS) ||
                         frame is null && TryGetVariableType(other, scope, depth + 1, out otherW, out otherS))
                     {
@@ -315,6 +317,8 @@ public sealed partial class UhdmElaborator
                         signed &= otherS;
                     }
                     else if (frame is null && NamesVariable(other, scope)) return false; // Its width may matter, so this waits for run time.
+                    else if (unknownSeen) return false;   // An evaluation with X gives its width.
+                    unknownSeen = seen;
                     return true;
                 }
                 default:
@@ -843,12 +847,16 @@ public sealed partial class UhdmElaborator
             else if (StripConstWrappers(item) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
                 (frame?.Arrays.GetValueOrDefault(name) ?? (frame?.Vars.ContainsKey(name) == true ? null : scope.LookupConstArray(name))) is { } array)
             {
-                if (!TryEvalConstBits(selector, scope, frame, depth + 1, out var value)) return false;
+                if (!IsSet(array) || !TryEvalConstBits(selector, scope, frame, depth + 1, out var value)) return false;
                 uint width = Math.Max(value.Width, array.ElemWidth);
                 bool signed = value.IsSigned && array.IsSigned;
                 value = value.ResizeWithExt(width, signed, signed);
-                foreach (var element in array.Elems)
+                bool twoState = frame is not null && unknownFill != UnknownFill.None && IsTwoStateLocal(frame, name, scope);
+                foreach (var stored in array.Elems)
+                {
+                    var element = twoState ? DropUnknown(in stored) : stored;
                     hit = Either(in hit, Matched(UnknownRule.Wildcard, in value, element.ResizeWithExt(width, signed, signed)));
+                }
             }
             else
             {
