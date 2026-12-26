@@ -10,6 +10,8 @@
          "dotnet build" always makes vfe-cs.dll and needs no native compiler. -->
     <EnableAot Condition="'$(EnableAot)' == '' and '$(_IsPublishing)' == 'true'">true</EnableAot>
     <PublishAot Condition="'$(EnableAot)' == 'true'">true</PublishAot>
+    <!-- The same result under every locale, and no need for the ICU library on Linux. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
   <ItemGroup>
