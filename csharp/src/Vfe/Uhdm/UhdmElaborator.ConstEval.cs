@@ -3957,7 +3957,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (b.Kind is not (SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression) ||
                             !TryEvalConstBits(b.Left, scope, frame, depth + 1, out bl) ||
-                            unknownFill != UnknownFill.None || !TryMatchUnknown(in bl, b.Right, scope, frame, depth, WildcardRule.All, out bool holds)) return false;
+                            unknownFill != UnknownFill.None || !TryMatchUnknown(in bl, b.Right, scope, frame, depth, WildcardRule.All, out bool holds, b.Left)) return false;
                         result = ConstBits.FromU64(isEq == holds ? 1UL : 0UL, 1, false);
                         return true;
                     }
