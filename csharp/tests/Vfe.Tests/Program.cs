@@ -17686,6 +17686,19 @@ RunTest("streams_of_expressions_and_records_in_later_instances", () =>
             .Database.Errors.Any(e => e.Contains("VFE_STREAM_SLICE")), bad);
 });
 
+RunTest("folded_calls_keep_the_enumeration_of_their_function", () =>
+{
+    var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText("""
+        package p; typedef enum logic [1:0] {A = 2'h3, B = 2'h1} e_t; function automatic e_t same(input e_t a); return a; endfunction endpackage
+        module t; import p::*; function automatic logic [6:0] plain(input e_t a); return 7'(a) + 100; endfunction
+          initial $display("%p %p %p", same(A), p::same(B), plain(B)); endmodule
+        """), new ElaborationOptions { TopModule = "t" }).Database;
+    AssertEq(0, graph.Errors.Count());
+    var labels = graph.GetFactory(UhdmObjectType.Constant)
+        .Where(c => c.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.EnumTypespec).Select(c => c.GetFieldString("VpiValue"));
+    AssertEq("1 3", string.Join(' ', labels.Select(v => v![(v.IndexOf(':') + 1)..]).Order()));
+});
+
 RunTest("streamed_parts_may_start_anywhere", () =>
     ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
 
