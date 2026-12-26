@@ -3276,7 +3276,8 @@ public sealed partial class UhdmElaborator
         }
 
         private long? PackedBits(ExpressionSyntax item, ScopeContext scope, SourceManager sm) => EvalBitsOfExpr(item, scope) ??
-            (TryInferExprType(item, scope, null, sm) is { AliasKind: null, Typespec: { } type } inferred && IsIntegralTypespec(type) ? inferred.Width : null);
+            (TryInferExprType(item, scope, null, sm) is { AliasKind: null, Typespec: { } type } inferred &&
+                (IsIntegralTypespec(type) || UnwrapToStructTypespec(type)?.GetFieldBool("VpiPacked") == true) ? inferred.Width : null);
 
         private UhdmNode LowerStreamLhs(StreamingConcatenationExpressionSyntax stc, ScopeContext scope,
             UhdmNode parent, SourceManager sm)

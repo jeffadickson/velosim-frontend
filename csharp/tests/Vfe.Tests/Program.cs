@@ -18844,6 +18844,9 @@ RunTest("packed_dimensions_behind_a_queue_in_a_fixed_array", () =>
     AssertTrue(graph.GetFactory(UhdmObjectType.IndexedPartSelect).Count() == 0 && graph.GetFactory(UhdmObjectType.PartSelect).Count() == 0, "no part of an element");
 });
 
+RunTest("streams_of_packed_structures_in_objects", () =>
+    ElabOk("module t; typedef struct packed {logic [7:0] a, b;} s_t; class C; s_t f; endclass C c; initial begin c = new; $display(\"%h\", 16'({<<4{c.f}})); end endmodule", "stream.sv"));
+
 RunTest("packages_imported_by_the_compilation_unit", () =>
     ElabOk("package p; typedef logic [7:0] byte_t; localparam int N = 3; endpackage import p::*; typedef byte_t [N-1:0] row_t; function automatic row_t f(byte_t b); return {N{b}}; endfunction " +
         "module t; row_t r = f(5); if ($bits(r) != 24) $error(\"size\"); endmodule", "unit.sv"));
