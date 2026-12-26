@@ -18636,6 +18636,10 @@ RunTest("detached_processes_and_references", () =>
         AssertEq(Refused("ref int a", $"fork begin automatic int a; a = 1; end {end}"), null, $"another variable of that name, {end}");
     }
     AssertEq(Refused("ref int a", "fork #1 a = 1; #2 a = 2; join"), null, "join waits");
+    // In a static task the lifetime is the fault, and it is reported once.
+    var once = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int x; initial f(x); task f(ref int a); fork a = #1 2; join_none endtask endmodule", "once.sv"),
+        new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(!once.TryGetValue(out _, out var fault) && fault!.Message.Contains("VFE_STATIC_REF_ARGUMENT") && !fault.Message.Contains("VFE_DETACHED_REFERENCE"), $"static task: {fault?.Message}");
     AssertEq(Refused("ref event e", "fork #1 ->e; join_none"), null, "an event is a handle");
 });
 

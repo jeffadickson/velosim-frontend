@@ -79,15 +79,19 @@ public sealed partial class UhdmElaborator
         // at once, where the reference cannot outlive its call. Refuse only those that
         // can suspend, as Verilator does. Class methods are always automatic, and
         // others take the default lifetime of the enclosing design unit.
-        private void CheckReferenceLifetime(FunctionDeclarationSyntax fd, bool member, ScopeContext parentScope, SourceManager sm)
+        private void CheckReferenceLifetime(FunctionDeclarationSyntax fd, UhdmNode routine, bool member, ScopeContext parentScope, SourceManager sm)
         {
             if (member || fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword) return;
             if (fd.Prototype.Lifetime.IsEmpty)
                 for (ScopeContext? s = parentScope; s != null; s = s.Parent)
                     if (s.AutomaticUnit || s.AutomaticLocals) return;
             if (!CanSuspend(fd)) return;
-            void Report(Token at, string name) => ReportIllegal("VFE_STATIC_REF_ARGUMENT", at, sm,
-                $"argument '{name}' cannot be passed by reference to a static subroutine that can suspend (IEEE 1800-2023 13.5.2)");
+            void Report(Token at, string name)
+            {
+                refusedReferences.Add(routine);
+                ReportIllegal("VFE_STATIC_REF_ARGUMENT", at, sm,
+                    $"argument '{name}' cannot be passed by reference to a static subroutine that can suspend (IEEE 1800-2023 13.5.2)");
+            }
             foreach (var port in fd.Prototype.PortList?.Ports.Nodes ?? [])
                 if (port is FunctionPortSyntax { Direction.Kind: TokenKind.RefKeyword } formal)
                     Report(formal.Direction, formal.Declarator.Name.ValueText);
@@ -99,12 +103,14 @@ public sealed partial class UhdmElaborator
         // The fork ... join_any or join_none whose processes are being lowered, and formals declared `ref static`.
         private string? detachedFork;
         private readonly HashSet<UhdmNode> staticReferences = new(ReferenceEqualityComparer.Instance);
+        // Subroutines whose references are refused already. Their use in a fork is the same fault.
+        private readonly HashSet<UhdmNode> refusedReferences = new(ReferenceEqualityComparer.Instance);
 
         // IEEE 1800-2023 13.5.2: such a process can outlive the variable that the caller passed.
         private void CheckDetachedReference(UhdmNode variable, UhdmNode user)
         {
             if (variable.ObjectType != UhdmObjectType.IoDecl || variable.GetFieldInt("VpiDirection") != UhdmVpi.VpiRef ||
-                staticReferences.Contains(variable)) return;
+                staticReferences.Contains(variable) || variable.Parent is { } routine && refusedReferences.Contains(routine)) return;
             // An event is a handle. It outlives the task, so nothing can go wrong, and t_timing_localevent does this.
             if (IsEventNode(variable)) return;
             ReportIllegalAt("VFE_DETACHED_REFERENCE", $"{user.File}:{user.LineNo} ",
