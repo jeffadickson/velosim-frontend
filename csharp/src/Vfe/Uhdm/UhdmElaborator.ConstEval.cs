@@ -30,7 +30,12 @@ public sealed partial class UhdmElaborator
                 if (!outer && DependsOnWidth(expr) && !ReferenceEquals(expr, sizedNow))   // which asks here for some calls
                 {
                     sizedNow = expr;
-                    if (TryEvalConstBits(expr, scope, null, 0, out var sized))
+                    bool seen = unknownSeen;
+                    unknownSeen = false;
+                    bool known = TryEvalConstBits(expr, scope, null, 0, out var sized), unknown = !known && unknownSeen;
+                    unknownSeen |= seen;
+                    if (unknown) return null;
+                    if (known)
                     {
                         // `N - 1` of an unsigned 32-bit parameter N that is 0 means -1 where it is a bound or an index.
                         if (sized is not { Width: 32, IsSigned: false } || sized.ToI64() <= int.MaxValue) return sized.ToI64();
@@ -1462,10 +1467,10 @@ public sealed partial class UhdmElaborator
                 if (rl is not null || rr is not null)
                 {
                     double? lv = rl ?? (EvalConstBits(bin.Left, scope, frame, depth + 1) is ConstBits lcb
-                        ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                        ? RealOf(in lcb)
                         : (EvalConst(bin.Left, scope) is long li ? li : null));
                     double? rv = rr ?? (EvalConstBits(bin.Right, scope, frame, depth + 1) is ConstBits rcb
-                        ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                        ? RealOf(in rcb)
                         : (EvalConst(bin.Right, scope) is long ri ? ri : null));
                     if (lv is not double dl || rv is not double dr) return false;
                     truth = bin.Kind switch
@@ -1482,7 +1487,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             if (EvalConstReal(e, scope, depth + 1, realLocals, frame) is double rd) { truth = rd != 0.0; return true; }
-            if (EvalConstBits(e, scope, frame, depth + 1) is ConstBits bcb) { truth = bcb.IsNonZero; return true; }
+            if (EvalConstBits(e, scope, frame, depth + 1) is ConstBits bcb) { truth = IsTrue(in bcb); return true; }
             if (EvalConst(e, scope) is long cl) { truth = cl != 0; return true; }
             return false;
         }
@@ -1958,6 +1963,7 @@ public sealed partial class UhdmElaborator
             public Dictionary<string,TypeInfo>? EnumTypes;
             // How the function's own variables and formals are declared, for $bits and the dimension queries.
             public Dictionary<string,DataTypeSyntax>? DeclaredTypes;
+            public Dictionary<DataTypeSyntax, bool>? TwoState;
             public Dictionary<string,string>? Strings;
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
             // Array results are committed only after the complete function
@@ -3137,6 +3143,7 @@ public sealed partial class UhdmElaborator
             (long Left, long Right)[]? packedDimsForBase = null;
             if (bname.Length > 0)
             {
+                bool nowhere = false;
                 if (frame is not null && frame.Arrays.TryGetValue(bname, out var arr))
                 {
                     int nd = arr.Dims.Length;
@@ -3146,12 +3153,12 @@ public sealed partial class UhdmElaborator
                     {
                         if (sels[i].Selector is not BitSelectSyntax bs) return false;
                         if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
-                        TraceUnknown(in idxB);
-                        idxs[i] = idxB.ToI64();
+                        nowhere |= IsUnknown(in idxB);
+                        idxs[i] = idxB.ToIndex();
                     }
-                    int? lin = arr.LinearIndex(idxs);
-                    if (lin is null) { val = ConstBits.Zero(arr.ElemWidth, arr.IsSigned); return true; }
-                    val = arr.Elems[lin.Value];
+                    int? lin = nowhere ? null : arr.LinearIndex(idxs);
+                    if (lin is not null) val = ReadLocal(frame, bname, scope, in arr.Elems[lin.Value]);
+                    else if (!TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out val)) return false;
                     packedDimsForBase = arr.ElemDims;
                     selIdx = nd;
                 }
@@ -3164,6 +3171,7 @@ public sealed partial class UhdmElaborator
                         // A character of a string. One that isn't there reads as 0 (6.16).
                         if (sels[0].Selector is not BitSelectSyntax character ||
                             !TryEvalConstBits(character.Expr, scope, frame, depth + 1, out var place)) return false;
+                        TraceUnknown(in place);
                         long at = place.ToI64();
                         val = ConstBits.FromU64(at >= 0 && at < text.Length ? (byte)text[(int)at] : 0UL, 8, false);
                         selIdx = 1;
@@ -3178,18 +3186,18 @@ public sealed partial class UhdmElaborator
                     {
                         if (sels[i].Selector is not BitSelectSyntax bs) return false;
                         if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
-                        TraceUnknown(in idxB);
-                        idxs[i] = idxB.ToI64();
+                        nowhere |= IsUnknown(in idxB);
+                        idxs[i] = idxB.ToIndex();
                     }
-                    int? lin = carr.LinearIndex(idxs);
-                    if (lin is null) return false;
-                    val = carr.Elems[lin.Value];
+                    int? lin = nowhere ? null : carr.LinearIndex(idxs);
+                    if (lin is not null) val = carr.Elems[lin.Value];
+                    else if (!TryMissing(carr.ElemWidth, carr.IsSigned, bname, scope, frame, out val)) return false;
                     packedDimsForBase = carr.ElemDims;
                     selIdx = nd;
                 }
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
-                    val = frame.Vars[bname];
+                    val = ReadLocal(frame, bname, scope, frame.Vars[bname]);
                     if (scope.LookupDeclType(bname) is { } localDt)
                     {
                         if (localDt.PackedDims is { Length: >= 1 } lpd)
@@ -3218,12 +3226,12 @@ public sealed partial class UhdmElaborator
                     packedDimsForBase = rpd;
                 if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
             }
-            return TrySelectBits(ref val, packedDimsForBase, sels[selIdx..], scope, frame, depth);
+            return TrySelectBits(ref val, packedDimsForBase, sels[selIdx..], scope, frame, depth, bname);
         }
 
         // Applies selects to a packed value with the given dimensions.
         private bool TrySelectBits(ref ConstBits val, (long Left, long Right)[]? packedDimsForBase, ReadOnlySpan<ElementSelectSyntax> sels,
-            ScopeContext scope, ConstEvalFrame? frame, int depth)
+            ScopeContext scope, ConstEvalFrame? frame, int depth, string name = "")
         {
             int selIdx = 0;
             var signs = ElementSigns(packedDimsForBase);
@@ -3235,8 +3243,8 @@ public sealed partial class UhdmElaborator
                 {
                     if (sels[selIdx].Selector is not BitSelectSyntax bs) break;
                     if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
-                    TraceUnknown(in idxB);
-                    long idx = idxB.ToI64();
+                    bool nowhere = IsUnknown(in idxB);
+                    long idx = idxB.ToIndex();
                     long elemW = 1;
                     for (int d = dimI + 1; d < pdims.Length; d++)
                         elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
@@ -3244,8 +3252,7 @@ public sealed partial class UhdmElaborator
                     long off = dl >= dr ? (idx - dr) : (dr - idx);
                     long lo = off * elemW;
                     long hi = lo + elemW - 1;
-                    if (lo < 0) return false;
-                    val = val.Slice((uint)hi, (uint)lo);
+                    if (nowhere ? !TryMissing((uint)elemW, false, name, scope, frame, out val) : !TryPart(ref val, lo, hi, name, scope, frame)) return false;
                     selIdx++;
                     dimI++;
                 }
@@ -3260,7 +3267,7 @@ public sealed partial class UhdmElaborator
                         !TryEvalConstBits(range.Right, scope, frame, depth + 1, out var second)) return false;
                     TraceUnknown(in first);
                     TraceUnknown(in second);
-                    long from = first.ToI64(), to = second.ToI64();
+                    long from = first.ToIndex(), to = second.ToIndex();
                     if (range.Kind == SyntaxKind.AscendingRangeSelect) to = from + to - 1;
                     else if (range.Kind == SyntaxKind.DescendingRangeSelect) to = from - to + 1;
                     long elemW = 1;
@@ -3283,11 +3290,11 @@ public sealed partial class UhdmElaborator
                 if (sel is BitSelectSyntax bs)
                 {
                     if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
-                    TraceUnknown(in idxB);
-                    long idx = idxB.ToI64();
+                    bool nowhere = IsUnknown(in idxB);
+                    long idx = idxB.ToIndex();
                     long bitPos = dim1 is { } d ? (d.Left >= d.Right ? (idx - d.Right) : (d.Right - idx)) : idx;
-                    bool bit = bitPos >= 0 && (uint)bitPos < val.Width && val.GetBit((uint)bitPos);
-                    val = ConstBits.FromU64(bit ? 1UL : 0UL, 1, false);
+                    if (!nowhere && bitPos >= 0 && bitPos < val.Width) val = OneBit(val.GetBit((uint)bitPos));
+                    else if (!TryMissing(1, false, name, scope, frame, out val)) return false;
                 }
                 else if (sel is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srs)
                 {
@@ -3295,20 +3302,19 @@ public sealed partial class UhdmElaborator
                         !TryEvalConstBits(srs.Right, scope, frame, depth + 1, out var rv)) return false;
                     TraceUnknown(in lv);
                     TraceUnknown(in rv);
-                    long lvi = lv.ToI64(), rvi = rv.ToI64();
+                    long lvi = lv.ToIndex(), rvi = rv.ToIndex();
                     long lp = dim1 is { } d ? (d.Left >= d.Right ? (lvi - d.Right) : (d.Right - lvi)) : lvi;
                     long rp = dim1 is { } d2 ? (d2.Left >= d2.Right ? (rvi - d2.Right) : (d2.Right - rvi)) : rvi;
                     long hi = Math.Max(lp, rp), lo = Math.Min(lp, rp);
-                    if (lo < 0) return false;
-                    val = val.Slice((uint)hi, (uint)lo);
+                    if (!TryPart(ref val, lo, hi, name, scope, frame)) return false;
                 }
                 else if (sel is RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irs)
                 {
                     if (!TryEvalConstBits(irs.Left, scope, frame, depth + 1, out var bv) ||
                         !TryEvalConstBits(irs.Right, scope, frame, depth + 1, out var wv) || wv.ToI64() <= 0) return false;
-                    TraceUnknown(in bv);
                     TraceUnknown(in wv);
-                    long b0 = bv.ToI64(), sw = wv.ToI64();
+                    bool nowhere = IsUnknown(in bv);
+                    long b0 = bv.ToIndex(), sw = wv.ToI64();
                     long lo, hi;
                     if (dim1 is { } d && d.Left < d.Right)
                     {
@@ -3323,8 +3329,7 @@ public sealed partial class UhdmElaborator
                         lo = (irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1)) - dr;
                         hi = lo + sw - 1;
                     }
-                    if (lo < 0) return false;
-                    val = val.Slice((uint)hi, (uint)lo);
+                    if (nowhere ? !TryMissing((uint)Math.Min(sw, uint.MaxValue), false, name, scope, frame, out val) : !TryPart(ref val, lo, hi, name, scope, frame)) return false;
                 }
                 else return false;
             }
@@ -3365,7 +3370,28 @@ public sealed partial class UhdmElaborator
         private ConstBits? EvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth = 0, uint contextWidth = 0) =>
             TryEvalConstBits(expr, scope, frame, depth, out var r, contextWidth) ? r : null;
 
-        private bool TryEvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, uint contextWidth = 0)
+        private bool TryEvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, uint contextWidth = 0) =>
+            depth == 0 && frame is null && unknownFill == UnknownFill.None
+                ? TryEvalWholeBits(expr, scope, out result, contextWidth)
+                : TryEvalPartBits(expr, scope, frame, depth, out result, contextWidth);
+
+        // Operands with X and Z digits can still give a known value, as in 4'b1x1 === 4'b1x1.
+        private bool TryEvalWholeBits(ExpressionSyntax? expr, ScopeContext scope, out ConstBits result, uint contextWidth)
+        {
+            bool seen = unknownSeen;
+            unknownSeen = false;
+            bool known = TryEvalPartBits(expr, scope, null, 0, out result, contextWidth);
+            if (!known && unknownSeen &&
+                EvalUnknownBits(() => TryEvalPartBits(expr, scope, null, 0, out var bits, contextWidth) ? bits : null) is { HasXZ: false } value)
+            {
+                result = FromDigits(value.Bin, value.IsSigned);
+                known = true;
+            }
+            unknownSeen = seen || !known && unknownSeen;
+            return known;
+        }
+
+        private bool TryEvalPartBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result, uint contextWidth)
         {
             while (expr is not null)
             {
@@ -3411,7 +3437,11 @@ public sealed partial class UhdmElaborator
                         RestoreLetArgFrames(tail);
                         return ok;
                     }
-                    if (frame is not null && frame.Vars.TryGetValue(nm, out result)) return true;
+                    if (frame is not null && frame.Vars.TryGetValue(nm, out result))
+                    {
+                        result = ReadLocal(frame, nm, scope, in result);
+                        return true;
+                    }
                     if (frame is { AllowNonLocalScalars: true } && scope.LookupDeclType(nm) is TypeInfo gti &&
                         gti.AliasKind == null && gti.Width is > 0 and <= 64 &&
                         gti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or
@@ -3472,8 +3502,9 @@ public sealed partial class UhdmElaborator
                         {
                             var bs = Unsafe.As<BitSelectSyntax>(sel0);
                             if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) { result = default; return false; }
-                            int? li = arr.LinearIndex1D(idxB.ToI64());
-                            result = li is int i ? arr.Elems[i] : ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
+                            int? li = IsUnknown(in idxB) ? null : arr.LinearIndex1D(idxB.ToIndex());
+                            if (li is not int i) return TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out result);
+                            result = ReadLocal(frame, bname, scope, in arr.Elems[i]);
                             return true;
                         }
                     }
@@ -3489,8 +3520,9 @@ public sealed partial class UhdmElaborator
                         {
                             var bs = Unsafe.As<BitSelectSyntax>(sel0);
                             if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) { result = default; return false; }
-                            int? li = arr.LinearIndex1D(idxB.ToI64());
-                            result = li is int i ? arr.Elems[i] : ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
+                            int? li = IsUnknown(in idxB) ? null : arr.LinearIndex1D(idxB.ToIndex());
+                            if (li is not int i) return TryMissing(arr.ElemWidth, arr.IsSigned, bname, scope, frame, out result);
+                            result = ReadLocal(frame, bname, scope, in arr.Elems[i]);
                             return true;
                         }
                     }
@@ -3499,7 +3531,8 @@ public sealed partial class UhdmElaborator
                         result=default;
                         if (ese.Select.Selector is not BitSelectSyntax index ||
                             !TryEvalConstBits(index.Expr,scope,frame,depth+1,out var subscript) ||
-                            field.LinearIndex1D(subscript.ToI64()) is not int offset) return false;
+                            field.LinearIndex1D(subscript.ToIndex()) is not int offset) return false;
+                        TraceUnknown(in subscript);
                         result=field.Elems[offset];
                         return true;
                     }
@@ -3523,9 +3556,9 @@ public sealed partial class UhdmElaborator
                 case SyntaxKind.ArithmeticShiftLeftExpression:
                 case SyntaxKind.LogicalShiftRightExpression:
                 case SyntaxKind.ArithmeticShiftRightExpression:
-                    return Traced(expr, TryEvalBinaryBits(Unsafe.As<BinaryExpressionSyntax>(expr), scope, frame, depth, out result, contextWidth), in result);
+                    return TryEvalBinaryBits(Unsafe.As<BinaryExpressionSyntax>(expr), scope, frame, depth, out result, contextWidth);
                 default:
-                    return Traced(expr, TryEvalConstBitsSlow(expr, scope, frame, depth, out result, contextWidth), in result);
+                    return TryEvalConstBitsSlow(expr, scope, frame, depth, out result, contextWidth);
             }
         }
 
@@ -3595,10 +3628,10 @@ public sealed partial class UhdmElaborator
                     if (drl is not null || drr is not null)
                     {
                         double? lvR = drl ?? (TryEvalConstBits(b.Left, scope, frame, depth + 1, out var lcb)
-                            ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                            ? RealOf(in lcb)
                             : (EvalConst(b.Left, scope) is long liR ? liR : null));
                         double? rvR = drr ?? (TryEvalConstBits(b.Right, scope, frame, depth + 1, out var rcb)
-                            ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                            ? RealOf(in rcb)
                             : (EvalConst(b.Right, scope) is long riR ? riR : null));
                         if (lvR is double dl && rvR is double dr)
                         {
@@ -3622,15 +3655,23 @@ public sealed partial class UhdmElaborator
                     result = default;
                     return false;
                 }
-                switch (b.Kind)
+                int order = ConstBits.Cmp(in rl, in rr);
+                result = Ordered(in rl, in rr, b.Kind switch
                 {
-                    case SyntaxKind.LessThanExpression: result = ConstBits.FromU64(ConstBits.Cmp(in rl, in rr) < 0 ? 1UL : 0UL, 1, false); return true;
-                    case SyntaxKind.LessThanEqualExpression: result = ConstBits.FromU64(ConstBits.Cmp(in rl, in rr) <= 0 ? 1UL : 0UL, 1, false); return true;
-                    case SyntaxKind.GreaterThanExpression: result = ConstBits.FromU64(ConstBits.Cmp(in rl, in rr) > 0 ? 1UL : 0UL, 1, false); return true;
-                    case SyntaxKind.GreaterThanEqualExpression: result = ConstBits.FromU64(ConstBits.Cmp(in rl, in rr) >= 0 ? 1UL : 0UL, 1, false); return true;
-                }
+                    SyntaxKind.LessThanExpression => order < 0,
+                    SyntaxKind.LessThanEqualExpression => order <= 0,
+                    SyntaxKind.GreaterThanExpression => order > 0,
+                    _ => order >= 0,
+                });
+                return true;
             }
             return TryEvalContextBits(b, scope, frame, depth, contextWidth, out result);
+        }
+
+        private double RealOf(in ConstBits value)
+        {
+            TraceUnknown(in value);
+            return value.IsSigned ? value.ToI64() : value.ToU64();
         }
 
         private static bool TryLookupHierarchicalParam(ScopeContext startScope, IReadOnlyList<string> parts,
@@ -3806,6 +3847,7 @@ public sealed partial class UhdmElaborator
                 {
                     var mce = Unsafe.As<MultipleConcatenationExpressionSyntax>(expr);
                     if (!TryEvalConstBits(mce.Expression, scope, frame, depth + 1, out var cntB)) return false;
+                    TraceUnknown(in cntB);
                     long c = cntB.ToI64();
                     if (c < 0) return false;
                     if (options.ReplicationLimit > 0 && c > options.ReplicationLimit)
@@ -3833,17 +3875,17 @@ public sealed partial class UhdmElaborator
                 {
                     var un = Unsafe.As<PrefixUnaryExpressionSyntax>(expr);
                     if (!TryEvalConstBits(un.Operand, scope, frame, depth + 1, out var v)) return false;
-                    switch (expr.Kind)
+                    uint ones = v.PopCount();
+                    result = expr.Kind switch
                     {
-                        case SyntaxKind.UnaryLogicalNotExpression: result = ConstBits.FromU64(v.IsNonZero ? 0UL : 1UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseAndExpression: result = ConstBits.FromU64(v.PopCount() == v.Width ? 1UL : 0UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseNandExpression: result = ConstBits.FromU64(v.PopCount() != v.Width ? 1UL : 0UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseOrExpression: result = ConstBits.FromU64(v.PopCount() != 0 ? 1UL : 0UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseNorExpression: result = ConstBits.FromU64(v.PopCount() == 0 ? 1UL : 0UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseXorExpression: result = ConstBits.FromU64((v.PopCount() & 1u) != 0 ? 1UL : 0UL, 1, false); return true;
-                        case SyntaxKind.UnaryBitwiseXnorExpression: result = ConstBits.FromU64((v.PopCount() & 1u) == 0 ? 1UL : 0UL, 1, false); return true;
-                        default: return false;
-                    }
+                        SyntaxKind.UnaryLogicalNotExpression or SyntaxKind.UnaryBitwiseOrExpression or SyntaxKind.UnaryBitwiseNorExpression => Truth(in v),
+                        SyntaxKind.UnaryBitwiseAndExpression or SyntaxKind.UnaryBitwiseNandExpression =>
+                            Settle(UnknownRule.ReduceAnd, in v, in v, OneBit(ones == v.Width)),
+                        _ => Settle(UnknownRule.ReduceXor, in v, in v, OneBit((ones & 1u) != 0)),
+                    };
+                    if (expr.Kind is SyntaxKind.UnaryLogicalNotExpression or SyntaxKind.UnaryBitwiseNandExpression or
+                        SyntaxKind.UnaryBitwiseNorExpression or SyntaxKind.UnaryBitwiseXnorExpression) result = Invert(in result);
+                    return true;
                 }
                 case SyntaxKind.EqualityExpression:
                 case SyntaxKind.InequalityExpression:
@@ -3873,10 +3915,10 @@ public sealed partial class UhdmElaborator
                         if (drl is not null || drr is not null)
                         {
                             double? lvR = drl ?? (TryEvalConstBits(b.Left, scope, frame, depth + 1, out var lcb)
-                                ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                                ? RealOf(in lcb)
                                 : (EvalConst(b.Left, scope) is long liR ? liR : null));
                             double? rvR = drr ?? (TryEvalConstBits(b.Right, scope, frame, depth + 1, out var rcb)
-                                ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                                ? RealOf(in rcb)
                                 : (EvalConst(b.Right, scope) is long riR ? riR : null));
                             if (lvR is double dl && rvR is double dr)
                             {
@@ -3898,12 +3940,17 @@ public sealed partial class UhdmElaborator
                     {
                         if (b.Kind is not (SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression) ||
                             !TryEvalConstBits(b.Left, scope, frame, depth + 1, out bl) ||
-                            !TryMatchUnknown(in bl, b.Right, scope, frame, depth, WildcardRule.All, out bool holds)) return false;
+                            unknownFill != UnknownFill.None || !TryMatchUnknown(in bl, b.Right, scope, frame, depth, WildcardRule.All, out bool holds)) return false;
                         result = ConstBits.FromU64(isEq == holds ? 1UL : 0UL, 1, false);
                         return true;
                     }
-                    bool beq = ConstBits.Cmp(in bl, in br) == 0;
-                    result = ConstBits.FromU64((isEq ? beq : !beq) ? 1UL : 0UL, 1, false);
+                    result = Matched(b.Kind switch
+                    {
+                        SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression => UnknownRule.Equal,
+                        SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression => UnknownRule.Same,
+                        _ => UnknownRule.Wildcard,
+                    }, in bl, in br);
+                    if (!isEq) result = Invert(in result);
                     return true;
                 }
                 case SyntaxKind.LogicalAndExpression:
@@ -3913,17 +3960,19 @@ public sealed partial class UhdmElaborator
                 {
                     var b = Unsafe.As<BinaryExpressionSyntax>(expr);
                     if (!TryEvalConstBits(b.Left, scope, frame, depth + 1, out var bl)) return false;
-                    if (b.Kind == SyntaxKind.LogicalAndExpression && !bl.IsNonZero) { result = ConstBits.FromU64(0UL, 1, false); return true; }
-                    if (b.Kind == SyntaxKind.LogicalOrExpression && bl.IsNonZero) { result = ConstBits.FromU64(1UL, 1, false); return true; }
-                    if (b.Kind == SyntaxKind.LogicalImplicationExpression && !bl.IsNonZero) { result = ConstBits.FromU64(1UL, 1, false); return true; }
+                    // The right side doesn't have to be constant if the left one decides.
+                    var left = Truth(in bl);
+                    if (b.Kind == SyntaxKind.LogicalImplicationExpression) left = Invert(in left);
+                    if (b.Kind != SyntaxKind.LogicalEquivalenceExpression && !IsUnknown(in left) &&
+                        left.IsNonZero == (b.Kind != SyntaxKind.LogicalAndExpression)) { result = left; return true; }
                     if (!TryEvalConstBits(b.Right, scope, frame, depth + 1, out var br)) return false;
-                    bool resBool = b.Kind switch
+                    var right = Truth(in br);
+                    result = b.Kind switch
                     {
-                        SyntaxKind.LogicalImplicationExpression => !bl.IsNonZero || br.IsNonZero,
-                        SyntaxKind.LogicalEquivalenceExpression => bl.IsNonZero == br.IsNonZero,
-                        _ => br.IsNonZero,
+                        SyntaxKind.LogicalAndExpression => Both(in left, in right),
+                        SyntaxKind.LogicalEquivalenceExpression => Matched(UnknownRule.Equal, in left, in right),
+                        _ => Either(in left, in right),
                     };
-                    result = ConstBits.FromU64(resBool ? 1UL : 0UL, 1, false);
                     return true;
                 }
                 case SyntaxKind.ConditionalExpression:
@@ -3947,11 +3996,13 @@ public sealed partial class UhdmElaborator
                                 UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar ||
                             !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value,(uint)target.Width)) return false;
                         result=CoerceParamBits(castE.Right.Expression,value,((uint)target.Width,target.IsSigned));
+                        if (target.IsTwoState) result=DropUnknown(in result);
                         return true;
                     }
                     // IEEE 1800 6.24.1: cast target width propagates as contextWidth into the operand.
                     if (TryEvalConstBits(castE.Left, scope, frame, depth + 1, out var wv) && wv.ToI64() > 0)
                     {
+                        TraceUnknown(in wv);
                         uint tw = (uint)Math.Clamp(wv.ToI64(), 1L, 65536L);
                         if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerW, tw)) return false;
                         result = CoerceParamBits(castE.Right.Expression, innerW, (tw, innerW.IsSigned));
@@ -3967,9 +4018,9 @@ public sealed partial class UhdmElaborator
                             var (w, s) = ResolveTypeWidthConst(dts, scope);
                             if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerD, w) &&
                                 !TryEvalRealToBits(castE.Right.Expression, scope, frame, depth + 1, out innerD)) return false;
-                            if (dts.Kind is (SyntaxKind.BitType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.IntType or SyntaxKind.LongIntType) &&
-                                !DropUnknown(castE.Right.Expression, scope, frame, depth, w, ref innerD)) return false;
                             result = CoerceParamBits(castE.Right.Expression, innerD, (w, s));
+                            if (dts.Kind is SyntaxKind.BitType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.IntType or SyntaxKind.LongIntType)
+                                result = DropUnknown(in result);
                             return true;
                         }
                     }
@@ -3982,8 +4033,8 @@ public sealed partial class UhdmElaborator
                         uint tw = (uint)Math.Clamp(ti.Width, 1L, 65536L);
                         if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerT, tw) &&
                                 !TryEvalRealToBits(castE.Right.Expression, scope, frame, depth + 1, out innerT)) return false;
-                        if (ti.IsTwoState && !DropUnknown(castE.Right.Expression, scope, frame, depth, tw, ref innerT)) return false;
                         result = CoerceParamBits(castE.Right.Expression, innerT, (tw, ti.IsSigned));
+                        if (ti.IsTwoState) result = DropUnknown(in result);
                         return true;
                     }
                     if (castE.Left is NamedTypeSyntax) return false;
@@ -4022,7 +4073,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (sfn == "$clog2" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var cv))
                             {
-                                result = ConstBits.FromI64(cv.Clog2(), 32, true);
+                                result = Settle(UnknownRule.Arithmetic, in cv, in cv, ConstBits.FromI64(cv.Clog2(), 32, true));
                                 return true;
                             }
                             // Truncation toward zero (20.5), unlike a cast or an assignment, which round.
@@ -4033,18 +4084,23 @@ public sealed partial class UhdmElaborator
                             }
                             if (sfn == "$countones" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var cov))
                             {
-                                result = ConstBits.FromI64(cov.PopCount(), 32, true);
+                                result = ConstBits.FromI64(DropUnknown(in cov).PopCount(), 32, true);
                                 return true;
                             }
                             if (sfn == "$countbits") return TryEvalCountBits(inv, scope, frame, depth, out result);
                             if (sfn == "$onehot" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var ohv))
                             {
-                                result = ConstBits.FromU64(ohv.PopCount() == 1 ? 1UL : 0UL, 1, false);
+                                result = OneBit(DropUnknown(in ohv).PopCount() == 1);
                                 return true;
                             }
                             if (sfn == "$onehot0" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var oh0v))
                             {
-                                result = ConstBits.FromU64(oh0v.PopCount() <= 1 ? 1UL : 0UL, 1, false);
+                                result = OneBit(DropUnknown(in oh0v).PopCount() <= 1);
+                                return true;
+                            }
+                            if (sfn == "$isunknown" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var asked))
+                            {
+                                result = OneBit(IsUnknown(in asked));
                                 return true;
                             }
                             if (sfn == "$isunbounded")
@@ -4087,7 +4143,12 @@ public sealed partial class UhdmElaborator
                         result = folded;
                         return true;
                     }
-                    if (frame is null && (inv.Left is SystemNameSyntax || depth == 0 && evalConstDepth == 0) && EvalConst(expr, scope) is long iv2) { result = ConstBits.FromI64(iv2, 32, true); return true; }
+                    if (frame is null && !unknownSeen && (inv.Left is SystemNameSyntax || depth == 0 && evalConstDepth == 0) && EvalConst(expr, scope) is long iv2)
+                    {
+                        result = ConstBits.FromI64(iv2, 32, true);
+                        TraceUnknown(in result);
+                        return true;
+                    }
                     return false;
                 }
                 default:
@@ -4566,6 +4627,7 @@ public sealed partial class UhdmElaborator
                         string pname = decl.Name.ValueText;
                         if (arrayArgs is not null && arrayArgs.ContainsKey(pname))
                         {
+                            if (effDt is not null) (frame.DeclaredTypes ??= new(StringComparer.Ordinal))[pname] = effDt;
                             argIdx++;
                             continue;
                         }
@@ -4639,37 +4701,49 @@ public sealed partial class UhdmElaborator
                 return true;
             }
 
-            static ConstBits DivideAssign(in ConstBits lv, in ConstBits rv, bool remainder)
-            {
-                uint w = Math.Max(lv.Width, rv.Width);
-                bool s = lv.IsSigned && rv.IsSigned;
-                return ConstBits.DivRem(lv.ResizeWithExt(w, s, s), rv.ResizeWithExt(w, s, s), remainder, out var value)
-                    ? value : ConstBits.Zero(lv.Width, lv.IsSigned);
-            }
-
             [MethodImpl(MethodImplOptions.NoInlining)]
             ConstBits ApplyCompound(SyntaxKind k, in ConstBits lv, in ConstBits rv)
             {
-                var value = Compute(k, in lv, in rv);
-                TraceUnknown(in value);
-                return value;
+                bool shift = k is SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or
+                    SyntaxKind.LogicalRightShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression;
+                uint width = Math.Max(lv.Width, rv.Width);
+                bool signed = lv.IsSigned && rv.IsSigned;
+                ConstBits l = shift ? lv : lv.ResizeWithExt(width, signed, signed), r = shift ? rv : rv.ResizeWithExt(width, signed, signed);
+                switch (k)
+                {
+                    case SyntaxKind.AddAssignmentExpression: return Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Add(in l, in r));
+                    case SyntaxKind.SubtractAssignmentExpression: return Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Sub(in l, in r));
+                    case SyntaxKind.MultiplyAssignmentExpression: return Settle(UnknownRule.Arithmetic, in l, in r, ConstBits.Mul(in l, in r));
+                    case SyntaxKind.DivideAssignmentExpression:
+                    case SyntaxKind.ModAssignmentExpression:
+                        if (TryDivide(in l, in r, k == SyntaxKind.ModAssignmentExpression, out var value)) return value;
+                        aborted = true;
+                        return lv;
+                    case SyntaxKind.AndAssignmentExpression: return Both(in l, in r);
+                    case SyntaxKind.OrAssignmentExpression: return Either(in l, in r);
+                    case SyntaxKind.XorAssignmentExpression: return Settle(UnknownRule.Xor, in l, in r, ConstBits.BitXor(in l, in r));
+                    case SyntaxKind.LogicalRightShiftAssignmentExpression: return Settle(UnknownRule.Shift, in l, in r, l.Shr(r.ToShiftAmount()));
+                    case SyntaxKind.ArithmeticRightShiftAssignmentExpression: return Settle(UnknownRule.Shift, in l, in r, l.Shr(r.ToShiftAmount(), true));
+                    default: return shift ? Settle(UnknownRule.Shift, in l, in r, l.Shl(r.ToShiftAmount())) : r;
+                }
             }
 
-            static ConstBits Compute(SyntaxKind k, in ConstBits lv, in ConstBits rv) => k switch
+            // Stores to the bits from low to high. Bits outside of the variable, or of its element, are lost (11.5.1).
+            bool StoreRange(ref ConstBits target, long low, long high, long first, long end, string name, SyntaxKind kind, in ConstBits value)
             {
-                SyntaxKind.AddAssignmentExpression => ConstBits.Add(lv, rv),
-                SyntaxKind.SubtractAssignmentExpression => ConstBits.Sub(lv, rv),
-                SyntaxKind.MultiplyAssignmentExpression => ConstBits.Mul(lv, rv),
-                SyntaxKind.DivideAssignmentExpression => DivideAssign(lv, rv, false),
-                SyntaxKind.ModAssignmentExpression => DivideAssign(lv, rv, true),
-                SyntaxKind.AndAssignmentExpression => ConstBits.BitAnd(lv, rv),
-                SyntaxKind.OrAssignmentExpression => ConstBits.BitOr(lv, rv),
-                SyntaxKind.XorAssignmentExpression => ConstBits.BitXor(lv, rv),
-                SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.ArithmeticLeftShiftAssignmentExpression => lv.Shl(rv.ToU64()),
-                SyntaxKind.LogicalRightShiftAssignmentExpression => lv.Shr(rv.ToU64(), false),
-                SyntaxKind.ArithmeticRightShiftAssignmentExpression => lv.Shr(rv.ToU64(), true),
-                _ => rv,
-            };
+                long from = Math.Max(low, first), to = Math.Min(high, Math.Min(end, target.Width) - 1);
+                if (from > to || high - low >= ConstBits.MaxWidth) return true;
+                var part = value;
+                if (kind != SyntaxKind.AssignmentExpression)
+                {
+                    var old = target.Slice((uint)(first + (end - first) - 1), (uint)first);
+                    if (!TryPart(ref old, low - first, high - first, name, fscope, frame)) return false;
+                    part = ApplyCompound(kind, in old, in value);
+                }
+                part = part.Resize((uint)(high - low + 1), false).Slice((uint)(to - low), (uint)(from - low));
+                target.SetSlice((uint)to, (uint)from, in part);
+                return true;
+            }
 
             bool ExecSelectAssign(string bname, ReadOnlySpan<ElementSelectSyntax> sels, SyntaxKind opKind, in ConstBits rv)
             {
@@ -4682,6 +4756,8 @@ public sealed partial class UhdmElaborator
                 long curWidth = 0;
                 // The width of what one index of a range selects.
                 long lane = 1;
+                // A store at an unknown index changes nothing.
+                bool nowhere = false;
                 if (frame.Arrays.TryGetValue(bname, out var arr))
                 {
                     int nd = arr.Dims.Length;
@@ -4691,13 +4767,14 @@ public sealed partial class UhdmElaborator
                     {
                         if (sels[i].Selector is not BitSelectSyntax bs) return false;
                         if (EvalConstBits(bs.Expr, fscope, frame, depth + 1) is not ConstBits iv) return false;
-                        idxs[i] = iv.ToI64();
+                        nowhere |= IsUnknown(in iv);
+                        idxs[i] = iv.ToIndex();
                     }
                     int? lin = arr.LinearIndex(idxs);
-                    if (lin is null) return true;
+                    if (nowhere || lin is null) return true;
                     targetArr = arr;
                     targetArrIdx = lin.Value;
-                    targetVal = arr.Elems[targetArrIdx];
+                    targetVal = ReadLocal(frame, bname, fscope, in arr.Elems[targetArrIdx]);
                     curWidth = targetVal.Width;
                     packedDims = arr.ElemDims;
                     selIdx = nd;
@@ -4706,7 +4783,7 @@ public sealed partial class UhdmElaborator
                 {
                     ref var curV = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
                     if (Unsafe.IsNullRef(ref curV)) return false;
-                    targetVal = curV;
+                    targetVal = ReadLocal(frame, bname, fscope, in curV);
                     curWidth = targetVal.Width;
                     if (fscope.LookupDeclType(bname) is { } localDt)
                     {
@@ -4724,7 +4801,8 @@ public sealed partial class UhdmElaborator
                         {
                             if (sels[selIdx].Selector is not BitSelectSyntax bsP) break;
                             if (EvalConstBits(bsP.Expr, fscope, frame, depth + 1) is not ConstBits idxB) return false;
-                            long idx = idxB.ToI64();
+                            if (IsUnknown(in idxB)) return true;
+                            long idx = idxB.ToIndex();
                             long elemW = 1;
                             for (int d = dimI + 1; d < pdims.Length; d++)
                                 elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
@@ -4767,7 +4845,8 @@ public sealed partial class UhdmElaborator
                     if (sel is BitSelectSyntax bs)
                     {
                         if (EvalConstBits(bs.Expr, fscope, frame, depth + 1) is not ConstBits iv) return false;
-                        long idx = iv.ToI64();
+                        if (IsUnknown(in iv)) return true;
+                        long idx = iv.ToIndex();
                         long localBit = dim1 is { } d ? (d.Left >= d.Right ? (idx - d.Right) : (d.Right - idx)) : idx;
                         long bitPos = bitOffset + localBit;
                         if (localBit >= 0 && localBit < curWidth && bitPos >= 0 && (uint)bitPos < targetVal.Width)
@@ -4781,25 +4860,22 @@ public sealed partial class UhdmElaborator
                     {
                         if (EvalConstBits(srs.Left, fscope, frame, depth + 1) is not ConstBits lv ||
                             EvalConstBits(srs.Right, fscope, frame, depth + 1) is not ConstBits rrv) return false;
-                        long lvi = lv.ToI64(), rvi = rrv.ToI64();
+                        TraceUnknown(in lv);
+                        TraceUnknown(in rrv);
+                        long lvi = lv.ToIndex(), rvi = rrv.ToIndex();
                         long lp = dim1 is { } d ? (d.Left >= d.Right ? (lvi - d.Right) : (d.Right - lvi)) : lvi;
                         long rp = dim1 is { } d2 ? (d2.Left >= d2.Right ? (rvi - d2.Right) : (d2.Right - rvi)) : rvi;
                         long hiL = (Math.Max(lp, rp) + 1) * lane - 1, loL = Math.Min(lp, rp) * lane;
                         long lo = bitOffset + loL, hi = bitOffset + hiL;
-                        if (loL >= 0 && hiL < curWidth && lo >= 0 && hi >= lo)
-                        {
-                            uint sw = (uint)(hi - lo + 1);
-                            var curSlice = targetVal.Slice((uint)hi, (uint)lo);
-                            var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
-                            var resized = nv.Resize(sw, false);
-                            targetVal.SetSlice((uint)hi, (uint)lo, in resized);
-                        }
+                        if (!StoreRange(ref targetVal, lo, hi, bitOffset, bitOffset + curWidth, bname, opKind, in rv)) return false;
                     }
                     else if (sel is RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irs)
                     {
                         if (EvalConstBits(irs.Left, fscope, frame, depth + 1) is not ConstBits bv ||
                             EvalConstBits(irs.Right, fscope, frame, depth + 1) is not ConstBits wv || wv.ToI64() <= 0) return false;
-                        long b0 = bv.ToI64(), sw = wv.ToI64();
+                        TraceUnknown(in wv);
+                        if (IsUnknown(in bv)) return true;
+                        long b0 = bv.ToIndex(), sw = wv.ToI64();
                         long loL, hiL;
                         if (dim1 is { } d && d.Left < d.Right)
                         {
@@ -4816,13 +4892,7 @@ public sealed partial class UhdmElaborator
                         }
                         (loL, hiL) = (loL * lane, (hiL + 1) * lane - 1);
                         long lo = bitOffset + loL, hi = bitOffset + hiL;
-                        if (loL >= 0 && hiL < curWidth && lo >= 0 && hi >= lo)
-                        {
-                            var curSlice = targetVal.Slice((uint)hi, (uint)lo);
-                            var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
-                            var resized = nv.Resize((uint)(hi - lo + 1), false);
-                            targetVal.SetSlice((uint)hi, (uint)lo, in resized);
-                        }
+                        if (!StoreRange(ref targetVal, lo, hi, bitOffset, bitOffset + curWidth, bname, opKind, in rv)) return false;
                     }
                     else return false;
                 }
@@ -4864,7 +4934,8 @@ public sealed partial class UhdmElaborator
                 if (sel is BitSelectSyntax bs)
                 {
                     if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                    first = last = iv.ToI64();
+                    TraceUnknown(in iv);
+                    first = last = iv.ToIndex();
                     if (axes.Length > 1)
                     {
                         pendingAxes = axes[1..];
@@ -4876,7 +4947,9 @@ public sealed partial class UhdmElaborator
                 {
                     if (!TryEvalConstBits(rs.Left, fscope, frame, depth + 1, out var lv) ||
                         !TryEvalConstBits(rs.Right, fscope, frame, depth + 1, out var rrv)) return false;
-                    long l = lv.ToI64(), r = rrv.ToI64();
+                    TraceUnknown(in lv);
+                    TraceUnknown(in rrv);
+                    long l = lv.ToIndex(), r = rrv.ToIndex();
                     (first, last) = rs.Kind switch
                     {
                         SyntaxKind.SimpleRangeSelect => (l, r),
@@ -4908,6 +4981,7 @@ public sealed partial class UhdmElaborator
                 for (int i = 0; i < place.Length; i++)
                 {
                     if (selects[i].Selector is not BitSelectSyntax select || !TryEvalConstBits(select.Expr, fscope, frame, depth + 1, out var number)) return false;
+                    TraceUnknown(in number);
                     place[i] = number.ToI64();
                 }
                 targetElement = (array, array.LinearIndex(place) ?? -1);
@@ -4992,7 +5066,7 @@ public sealed partial class UhdmElaborator
                 ref var slot = ref targetElement is var (cells, index) ? ref cells.Elems[index] : ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
                 if (Unsafe.IsNullRef(ref slot)) return false;
                 uint hi = lo + (mw > 0 ? mw - 1 : 0);
-                var curSlice = slot.Slice(hi, lo).Resize(mw, ms);
+                var curSlice = ReadLocal(frame, bname, fscope, slot.Slice(hi, lo).Resize(mw, ms));
                 var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
                 var resized = nv.Resize(mw, ms);
                 slot.SetSlice(hi, lo, in resized);
@@ -5045,8 +5119,9 @@ public sealed partial class UhdmElaborator
                         if (!TryEnsureNonLocalScalar(id1.Identifier.ValueText)) return false;
                         cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id1.Identifier.ValueText);
                     }
-                    var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
-                    cur = post.Kind == SyntaxKind.PostincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
+                    cur = ReadLocal(frame, id1.Identifier.ValueText, fscope, in cur);
+                    cur = ApplyCompound(post.Kind == SyntaxKind.PostincrementExpression ? SyntaxKind.AddAssignmentExpression : SyntaxKind.SubtractAssignmentExpression,
+                        in cur, ConstBits.FromU64(1, cur.Width, cur.IsSigned));
                     return true;
                 }
                 if (e is PrefixUnaryExpressionSyntax pre &&
@@ -5059,8 +5134,9 @@ public sealed partial class UhdmElaborator
                         if (!TryEnsureNonLocalScalar(id2.Identifier.ValueText)) return false;
                         cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id2.Identifier.ValueText);
                     }
-                    var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
-                    cur = pre.Kind == SyntaxKind.UnaryPreincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
+                    cur = ReadLocal(frame, id2.Identifier.ValueText, fscope, in cur);
+                    cur = ApplyCompound(pre.Kind == SyntaxKind.UnaryPreincrementExpression ? SyntaxKind.AddAssignmentExpression : SyntaxKind.SubtractAssignmentExpression,
+                        in cur, ConstBits.FromU64(1, cur.Width, cur.IsSigned));
                     return true;
                 }
                 // Unknown expression statements can have observable effects.
@@ -5243,7 +5319,7 @@ public sealed partial class UhdmElaborator
                             if (opKind == SyntaxKind.AssignmentExpression)
                                 slot = val.Resize(slot.Width, slot.IsSigned);
                             else
-                                slot = ApplyCompound(opKind, in slot, in val).Resize(slot.Width, slot.IsSigned);
+                                slot = ApplyCompound(opKind, ReadLocal(frame, id3.Identifier.ValueText, fscope, in slot), in val).Resize(slot.Width, slot.IsSigned);
                             return true;
                         }
                         if (lk == SyntaxKind.ElementSelectExpression)
@@ -5256,7 +5332,7 @@ public sealed partial class UhdmElaborator
                                 {
                                     var bs = Unsafe.As<BitSelectSyntax>(sel0);
                                     if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                                    if (arr.LinearIndex1D(iv.ToI64()) is int li)
+                                    if (!IsUnknown(in iv) && arr.LinearIndex1D(iv.ToIndex()) is int li)
                                         StoreElement(arr,bname,li,val.Resize(arr.ElemWidth, arr.IsSigned));
                                     return true;
                                 }
@@ -5278,7 +5354,7 @@ public sealed partial class UhdmElaborator
                                 {
                                     var bs = Unsafe.As<BitSelectSyntax>(sel0);
                                     if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                                    if (arr.LinearIndex1D(iv.ToI64()) is int li)
+                                    if (!IsUnknown(in iv) && arr.LinearIndex1D(iv.ToIndex()) is int li)
                                         StoreElement(arr,bname,li,val.Resize(arr.ElemWidth, arr.IsSigned));
                                     return true;
                                 }
@@ -5336,7 +5412,7 @@ public sealed partial class UhdmElaborator
             int EvalCondBool(ExpressionSyntax? expr)
             {
                 if (!TryEvalConstBits(expr, fscope, frame, depth + 1, out var cv)) return -1;
-                return cv.IsNonZero ? 1 : 0;
+                return IsTrue(in cv) ? 1 : 0;
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
@@ -5347,7 +5423,8 @@ public sealed partial class UhdmElaborator
                 var v = ConstBits.Zero(vw, vs);
                 if (fvd.Declarator.Initializer?.Expr is { } ie && TryEvalConstBits(ie, fscope, frame, depth + 1, out var iv, vw))
                     v = iv.Resize(vw, vs);
-                else if (arrayCall!=null && fvd.Declarator.Initializer!=null) aborted=true;
+                else if (fvd.Declarator.Initializer!=null) aborted=true;
+                if (dt is not null) (frame.DeclaredTypes ??= new(StringComparer.Ordinal))[fvd.Declarator.Name.ValueText] = dt;
                 frame.Vars[fvd.Declarator.Name.ValueText] = v;
             }
 
@@ -5595,8 +5672,10 @@ public sealed partial class UhdmElaborator
                                     }
                                     else if (EvalConstForTarget(ie, fscope, localWs, frame, depth + 1) is ConstBits iv)
                                     {
-                                        fscope.Params[pn] = iv.ToI64();
-                                        fscope.WideParams[pn] = iv;
+                                        var kept = unknownFill != UnknownFill.None && pd.Type is not ImplicitTypeSyntax &&
+                                            ResolveDataType(pd.Type, fscope, null, fscope.ParameterSource ?? new SourceManager()).IsTwoState ? DropUnknown(in iv) : iv;
+                                        fscope.Params[pn] = kept.ToI64();
+                                        fscope.WideParams[pn] = kept;
                                     }
                                 }
                             }
@@ -5650,7 +5729,7 @@ public sealed partial class UhdmElaborator
                         }
                         else if (EvalConstBits(lp.Expr, fscope, frame, depth + 1) is ConstBits cntB)
                         {
-                            long cnt = cntB.ToI64();
+                            long cnt = IsUnknown(in cntB) ? 0 : cntB.ToI64();
                             for (long k = 0; k < cnt && steps < MaxSteps; k++)
                             {
                                 var bf = Exec(lp.Statement);
@@ -5660,6 +5739,7 @@ public sealed partial class UhdmElaborator
                                 if (bf == ConstFlow.Break) break;
                             }
                         }
+                        else aborted = true;
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
                     }
                     case SyntaxKind.DoWhileStatement:
@@ -5672,7 +5752,9 @@ public sealed partial class UhdmElaborator
                             if (bf == ConstFlow.Return) return ConstFlow.Return;
                             if (bf == ConstFlow.Disable) return ConstFlow.Disable;
                             if (bf == ConstFlow.Break) break;
-                            if (EvalCondBool(dw.Expr) <= 0) break;
+                            int again = EvalCondBool(dw.Expr);
+                            aborted |= again < 0;
+                            if (again <= 0) break;
                         }
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
                     }
@@ -5858,7 +5940,7 @@ public sealed partial class UhdmElaborator
                 frame.ArrayComplete=retVal==null && frame.ResultWritten!.All(w=>w);
                 return null;
             }
-            return retVal ?? frame.Vars[fname].Resize(retW, retS);
+            return ReadLocal(frame, fname, fscope, retVal ?? frame.Vars[fname].Resize(retW, retS));
         }
 
         private long? EvalConstFunc(FunctionDeclarationSyntax fd, List<long> args, ScopeContext outerScope, int depth)

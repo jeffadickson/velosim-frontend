@@ -254,6 +254,8 @@ public sealed partial class UhdmElaborator
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)bov.ToI64(), isLocal, true, sm); continue; }
+                                    if (!isLocal && OverridesWithUnknown(bov, explicitWs, actuals, pname, curPos, callerScope) &&
+                                        BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, effType, explicitTypeInfo, decl, sm)) continue;
                                     var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
@@ -261,6 +263,8 @@ public sealed partial class UhdmElaborator
                                 if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)obov.ToI64(), isLocal, true, sm); continue; }
+                                    if (!isLocal && OverridesWithUnknown(obov, explicitWs, actuals, pname, curPos, callerScope) &&
+                                        BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, effType, explicitTypeInfo, decl, sm)) continue;
                                     var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
@@ -353,7 +357,7 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
-                            long? headerVal = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                            long? headerVal = decl.Initializer?.Expr is { } ie2 ? EvalParamNumber(ie2, scope, explicitTypeInfo, pd.Type) : null;
                             if (headerVal is null && decl.Initializer?.Expr is { } ie4 &&
                                 TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw4)
                             {
@@ -729,6 +733,8 @@ public sealed partial class UhdmElaborator
                     if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)bov.ToI64(), isLocal, true, sm); return; }
+                        if (!isLocal && OverridesWithUnknown(bov, explicitWs, actuals, pname, curPos, callerScope) &&
+                            BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, pd.Type, explicitTypeInfo, decl, sm)) return;
                         var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
@@ -736,6 +742,8 @@ public sealed partial class UhdmElaborator
                     if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)obov.ToI64(), isLocal, true, sm); return; }
+                        if (!isLocal && OverridesWithUnknown(obov, explicitWs, actuals, pname, curPos, callerScope) &&
+                            BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, pd.Type, explicitTypeInfo, decl, sm)) return;
                         var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
@@ -834,7 +842,7 @@ public sealed partial class UhdmElaborator
                         return;
                     }
                 }
-                long? fallback = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                long? fallback = decl.Initializer?.Expr is { } ie2 ? EvalParamNumber(ie2, scope, explicitTypeInfo, pd.Type) : null;
                 if (fallback is null && decl.Initializer?.Expr is { } ie4 &&
                     TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw4)
                 {
@@ -2604,7 +2612,7 @@ public sealed partial class UhdmElaborator
                     scope.Params[name] = typed.ToI64();
                     scope.WideParams[name] = typed;
                 }
-                else if (EvalConst(value, scope) is long number)
+                else if (EvalParamNumber(value, scope, explicitTypeInfo, pd.Type) is long number)
                 {
                     scope.Params[name] = number;
                     if (explicitWs is (uint width, bool signed))
@@ -2687,7 +2695,7 @@ public sealed partial class UhdmElaborator
                         continue;
                     }
                 }
-                long? known = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                long? known = d.Initializer?.Expr is { } ie2 ? EvalParamNumber(ie2, scope, explicitTypeInfo, pd.Type) : null;
                 if (known is null && d.Initializer?.Expr is { } wildcard &&
                     TryLowerFourStateParamConst(wildcard, scope, owner, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw)
                 {
@@ -3150,7 +3158,7 @@ public sealed partial class UhdmElaborator
             if (EvalConstBits(condition, scope, null) is ConstBits bits) return bits.IsNonZero;
             if (EvalConst(condition, scope) is not null) return false;
             if (TryEvalConstRealBool(condition, scope, 0, null, null, out bool truth)) return truth;
-            return TryEvalFourStatePart(condition, scope, null) is { } unknown ? unknown.Bin.Contains('1') : EvalConstString(condition, scope) is string text ? text.Length > 0 : null;
+            return EvalUnknownBits(() => EvalConstBits(condition, scope, null)) is { } unknown ? unknown.Bin.Contains('1') : EvalConstString(condition, scope) is string text ? text.Length > 0 : null;
         }
 
         // Whether an item of a case generate has the selected value: text, a real, or bits compared with ===.
@@ -3173,17 +3181,16 @@ public sealed partial class UhdmElaborator
                     if (bits.GetBit(i) != otherBits.GetBit(i)) return false;
                 return true;
             }
-            var unknown = TryEvalFourStatePart(selector, scope, null);
-            var otherUnknown = TryEvalFourStatePart(item, scope, null);
-            if (unknown is { } p && otherUnknown is { } q)
+            // Digits x and z have to be the same in both.
+            if (EvalUnknownBits(() => EvalConstBits(selector, scope, null)) is { } one && EvalUnknownBits(() => EvalConstBits(item, scope, null)) is { } two)
             {
-                int width = Math.Max(p.Bin.Length, q.Bin.Length);
-                return TryEvalFourStateEnumInit(selector, scope, width) == TryEvalFourStateEnumInit(item, scope, width);
+                uint width = (uint)Math.Max(one.Bin.Length, two.Bin.Length);
+                bool signed = one.IsSigned && two.IsSigned;
+                string? Extended(ExpressionSyntax value) => EvalUnknownBits(() => EvalConstBits(value, scope, null, 0, width)?.ResizeWithExt(width, signed, false))?.Bin;
+                return Extended(selector) is { } left && Extended(item) is { } right ? left == right : null;
             }
             if (EvalConst(selector, scope) is long known && EvalConst(item, scope) is long otherKnown) return known == otherKnown;
-            // Only one of the two has unknown bits.
-            bool one = unknown is not null || EvalConst(selector, scope) is not null, two = otherUnknown is not null || EvalConst(item, scope) is not null;
-            return one && two ? false : null;
+            return null;
         }
 
         private void ElaborateIfGenerate(IfGenerateSyntax ig, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth, ulong? inheritedGenNum = null)
@@ -4526,6 +4533,13 @@ public sealed partial class UhdmElaborator
             {
                 // Preserve 4-state X/Z constants without poisoning scope.Params or scope.WideParams with 0.
                 rhs = rawConstRhs;
+                // A two-state type or an operator can have dropped all of them.
+                if (rhs.GetFieldString("VpiValue") is { } digits && digits.StartsWith("BIN:", StringComparison.Ordinal) && digits.AsSpan(4).IndexOfAnyExcept('0', '1') < 0)
+                {
+                    var known = FromDigits(digits[4..], rhs.GetFieldRef("Typespec") is not null);
+                    scope.Params[pname] = known.ToI64();
+                    scope.WideParams[pname] = known;
+                }
                 psize = Math.Max(1L, rhs.GetFieldInt("VpiSize"));
                 isSigned = rhs.GetFieldInt("VpiConstType") == UhdmVpi.VpiIntConst || rhs.GetFieldRef("Typespec") is not null;
             }
