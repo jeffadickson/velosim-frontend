@@ -99,21 +99,23 @@ public sealed partial class UhdmElaborator
             return array;
         }
 
-        // The value of an array with this many dimensions left. Every pattern keeps its items apart, also a single one,
+        // The value of an array whose first dimensions are selected already. Every pattern keeps its items apart, also a single one,
         // because '{1} is an array with one element and 1 is not.
-        private UhdmNode NestedValue(ExpressionSyntax value, int dimensions, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        private UhdmNode NestedValue(ExpressionSyntax value, UhdmNode array, int selected, ScopeContext scope, UhdmNode owner, SourceManager sm)
         {
             var written = StripParens(value);
+            var axes = nestedAxes[array];
+            int dimensions = axes.Length - selected;
             if (dimensions > 0 && written is ConcatenationExpressionSyntax list) // The items are elements or arrays of them.
             {
                 var parts = Values(UhdmVpi.VpiConcatOp);
-                foreach (var item in list.Expressions.Nodes) parts.AddListRef("Operands", NestedValue(item, dimensions - 1, scope, parts, sm));
+                foreach (var item in list.Expressions.Nodes) parts.AddListRef("Operands", NestedValue(item, array, selected + 1, scope, parts, sm));
                 return parts;
             }
             if (dimensions > 0 && written is AssignmentPatternExpressionSyntax { Pattern: SimpleAssignmentPatternSyntax simple })
             {
                 var items = Values(UhdmVpi.VpiAssignmentPatternOp);
-                foreach (var item in simple.Items.Nodes) items.AddListRef("Operands", NestedValue(item, dimensions - 1, scope, items, sm));
+                foreach (var item in simple.Items.Nodes) items.AddListRef("Operands", NestedValue(item, array, selected + 1, scope, items, sm));
                 return items;
             }
             if (dimensions > 0 && written is AssignmentPatternExpressionSyntax { Pattern: ReplicatedAssignmentPatternSyntax repeat })
@@ -131,8 +133,23 @@ public sealed partial class UhdmElaborator
                 var size = MakeUIntConst(count);
                 size.Parent = repeated;
                 repeated.AddListRef("Operands", size);
-                repeated.AddListRef("Operands", NestedValue(repeat.Items.FirstNode!, dimensions - 1, scope, repeated, sm));
+                repeated.AddListRef("Operands", NestedValue(repeat.Items.FirstNode!, array, selected + 1, scope, repeated, sm));
                 return repeated;
+            }
+            if (dimensions > 0 && axes[selected].Range is { } range && Math.Abs(range.Left - range.Right) < MaxActivationArray &&
+                written is AssignmentPatternExpressionSyntax { Type: null, Pattern: StructuredAssignmentPatternSyntax } keyed)
+            {
+                var elements = Values(UhdmVpi.VpiAssignmentPatternOp);
+                var fallback = ((StructuredAssignmentPatternSyntax)keyed.Pattern).Items.Nodes.FirstOrDefault(item => item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression)?.Expr;
+                foreach (var item in PatternItems(keyed, range, Math.Abs(range.Left - range.Right) + 1, scope, elements) ?? [])
+                {
+                    // A plain default reaches every value inside a row or a structure.
+                    var record = dimensions == 1 ? ElementRecord(array) : null;
+                    bool spread = item == fallback && StripParens(item) is not AssignmentPatternExpressionSyntax && (dimensions > 1 || record is not null && !HasRecordType(item, record, scope));
+                    var inner = spread ? DefaultOnly((StructuredAssignmentPatternSyntax)keyed.Pattern) : item;
+                    elements.AddListRef("Operands", record is not null ? LowerTyped(inner, record, scope, elements, sm) : NestedValue(inner, array, selected + 1, scope, elements, sm));
+                }
+                return elements;
             }
             return dimensions > 0 ? AsSequence(value, () => LowerExpr(value, scope, owner, sm)) : LowerExpr(value, scope, owner, sm);
 

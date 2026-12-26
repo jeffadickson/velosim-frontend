@@ -251,7 +251,7 @@ public sealed partial class Parser
                     break;
 
                 case TokenKind.Apostrophe:
-                    expr = new CastExpressionSyntax(expr, Base.Consume(), ParseParenthesizedExpression());
+                    expr = MakeCast(expr, Base.Consume(), ParseParenthesizedExpression());
                     break;
 
                 case TokenKind.WithKeyword when Base.PeekKindAt(1) is TokenKind.OpenParenthesis or TokenKind.OpenBrace:
@@ -1247,4 +1247,10 @@ public sealed partial class Parser
         }
         return null;
     }
+
+    // `T'('{...})` is `T'{...}`: only the type says what the items of the pattern belong to.
+    private static ExpressionSyntax MakeCast(ExpressionSyntax type, Token apostrophe, ParenthesizedExpressionSyntax value) =>
+        type is NameSyntax name && value.Expression is AssignmentPatternExpressionSyntax { Type: null } pattern
+            ? new AssignmentPatternExpressionSyntax(new NamedTypeSyntax(name), pattern.Pattern)
+            : new CastExpressionSyntax(type, apostrophe, value);
 }

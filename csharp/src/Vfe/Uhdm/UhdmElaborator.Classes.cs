@@ -2167,7 +2167,10 @@ public sealed partial class UhdmElaborator
                             if (shared) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
                             else
                             {
-                                var value=LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
+                                TypePatterns(initializer,ElementType(field),nestedAxes.TryGetValue(field,out var rows) ? rows.Length
+                                    : scope.LookupArrayDims(field.Name)?.Dims.Length ?? 1,sm);
+                                var value=FixedArrayPattern(field,initializer,scope,field,sm) ??
+                                    LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
                                 if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
                                 field.SetRef("Expr",value);
                             }
@@ -3283,13 +3286,13 @@ public sealed partial class UhdmElaborator
                             else
                             {
                                 if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
-                                    TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
-                                        ? own : LookupContainer(method.Left,scope)),0,sm);
+                                    TypePatterns(value,ElementType(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is { } own &&
+                                        (own.ObjectType==UhdmObjectType.ArrayVar || sequenceFormals.Contains(own)) ? own : LookupContainer(method.Left,scope)),0,sm);
                                 // An element that is an array itself keeps even a pattern of one item apart.
                                 bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
                                     NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
                                 call.AddListRef("Tf_call_args",row ? StripParens(value) is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
-                                    ? NestedValue(value,NestedTarget(method!.Left,scope) is { } rows ? nestedAxes[rows.Array].Length-rows.Selected-1 : 1,scope,call,sm)
+                                    ? NestedValue(value,NestedTarget(method!.Left,scope)!.Value.Array,NestedTarget(method.Left,scope)!.Value.Selected+1,scope,call,sm)
                                     : AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
                             }
                         }

@@ -77,8 +77,8 @@ public sealed partial class UhdmElaborator
             value=OrderedPattern(value,scope,sm);
             if (nestedAxes.TryGetValue(variable,out var levels))
             {
-                TypePatterns(value,ElementRecord(variable),levels.Length,sm);
-                initial=NestedValue(value,levels.Length,scope,variable,sm);
+                TypePatterns(value,ElementType(variable),levels.Length,sm);
+                initial=NestedValue(value,variable,0,scope,variable,sm);
             }
             else if (sequenceAxes.ContainsKey(variable))
             {
@@ -92,7 +92,7 @@ public sealed partial class UhdmElaborator
             else if (IsFixedArray(variable))
                 initial=ByteLiteral(variable,value,scope,variable,sm) ??
                     FixedArrayPattern(variable,value,scope,variable,sm) ?? LowerExpr(value,scope,variable,sm);
-            else initial=SequenceValue(value,ElementRecord(variable),scope,variable,sm);
+            else initial=SequenceValue(value,ElementType(variable),scope,variable,sm);
             variable.SetRef("Expr",initial);
         }
 

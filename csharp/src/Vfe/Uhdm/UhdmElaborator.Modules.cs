@@ -1777,10 +1777,13 @@ public sealed partial class UhdmElaborator
                                         contRhs = mc;
                                     }
                                 }
+                                UhdmNode? WholePattern(ExpressionSyntax pattern, UhdmNode owner) =>
+                                    target.ObjectType == UhdmObjectType.RefObj && target.GetFieldRef("Actual_group") is { } whole
+                                        ? FixedArrayPattern(whole, pattern, scope, owner, sm)
+                                        : FixedArrayRow(bin.Left, scope) is var (row, rowAxes) ? FixedArrayPattern(row, pattern, scope, owner, sm, rowAxes) : null;
                                 if (contRhs is null && StripParens(bin.Right) is AssignmentPatternExpressionSyntax { Type: null })
-                                    contRhs = target.ObjectType == UhdmObjectType.RefObj && target.GetFieldRef("Actual_group") is { } whole
-                                        ? FixedArrayPattern(whole, bin.Right, scope, ca, sm)
-                                        : FixedArrayRow(bin.Left, scope) is var (row, rowAxes) ? FixedArrayPattern(row, bin.Right, scope, ca, sm, rowAxes) : null;
+                                    contRhs = WholePattern(bin.Right, ca);
+                                else contRhs ??= EachResult(bin.Right, WholePattern, scope, ca, sm);
                                 contRhs ??= NeedsShape(bin.Right) ? LowerAssigned(bin.Right, bin.Left, scope, ca, sm) : LowerExpr(bin.Right, scope, ca, sm);
                                 ca.SetRef("Rhs", contRhs);
                                 scopeNode.AddListRef("Cont_assigns", ca);
@@ -2239,7 +2242,8 @@ public sealed partial class UhdmElaborator
                 // QueueValues retains the braces of a singleton unpacked
                 // concatenation. A scalar default has a different contract.
                 io.SetRef("Expr", sequence
-                    ? SequenceValue(defaultExpr, RecordOf(io.GetFieldRef("Typespec")), fnScope, io, sm) : LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
+                    ? SequenceValue(defaultExpr, PatternType(io.GetFieldRef("Typespec")), fnScope, io, sm) :
+                        ArrayValue(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm) ?? LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
             }
             return pti;
         }
@@ -4737,8 +4741,9 @@ public sealed partial class UhdmElaborator
                     ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray && ti.AliasRange == null &&
                     (rowElement || ti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.EnumVar) &&
                     EvalDimRange(decl.Dimensions[0], evalScope, false) is { Left: >= 0 and < 65536, Right: >= 0 and < 65536 };
+                // The key type of a map has the same syntax as a size.
                 bool staticAliasMulti = ti.AliasKind == UhdmVpi.VpiStaticArray && decl.Dimensions.Count > 0 &&
-                    decl.Dimensions.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax);
+                    decl.Dimensions.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax && AssociativeDomain(d, evalScope, owner, sm) is null);
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null && !staticAliasMulti && !fixedOuterAlias)
                 {
                     if (Nested() is { } aliased) return aliased;
@@ -5542,8 +5547,8 @@ public sealed partial class UhdmElaborator
                 else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
                 {
                     var loweredDefault = sequenceFormals.Contains(ioDecls[i])
-                        ? SequenceValue(def.Expr, RecordOf(ioDecls[i].GetFieldRef("Typespec")), def.DefScope, call, def.Sm)
-                        : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
+                        ? SequenceValue(def.Expr, PatternType(ioDecls[i].GetFieldRef("Typespec")), def.DefScope, call, def.Sm)
+                        : LowerActual(def.Expr, ioDecls[i], def.DefScope, call, def.Sm, null);
                     if (targetTf.Name == "new" && targetTf.Parent?.ObjectType == UhdmObjectType.ClassDefn && ReadsObject(loweredDefault))
                     {
                         AddError($"VFE_UNSUPPORTED_DEFAULT_ARGUMENT {call.File}:{call.LineNo} default of constructor argument '{ioDecls[i].Name}' reads the object under construction");
