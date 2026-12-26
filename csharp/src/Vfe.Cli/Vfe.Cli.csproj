@@ -6,7 +6,11 @@
     <Nullable>enable</Nullable>
     <AssemblyName>vfe-cs</AssemblyName>
     <RootNamespace>Vfe.Cli</RootNamespace>
+    <!-- "dotnet publish" makes a native program, which starts at once. EnableAot=false publishes vfe-cs.dll instead.
+         "dotnet build" always makes vfe-cs.dll and needs no native compiler. -->
+    <EnableAot Condition="'$(EnableAot)' == '' and '$(_IsPublishing)' == 'true'">true</EnableAot>
     <PublishAot Condition="'$(EnableAot)' == 'true'">true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Vfe/Vfe.csproj" />
