@@ -1274,7 +1274,8 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(UhdmObjectType.ReturnStmt);
                     node.Parent = parent;
                     SetLoc(node, rs, sm);
-                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerTyped(rs.ReturnValue, ReturnType(scope), scope, node, sm));
+                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition",
+                        ArrayValue(rs.ReturnValue, ReturnType(scope), scope, node, sm) ?? LowerTyped(rs.ReturnValue, ReturnType(scope), scope, node, sm));
                     return node;
                 }
                 case VoidCastedCallStatementSyntax ignored:
@@ -1573,7 +1574,7 @@ public sealed partial class UhdmElaborator
             foreach (var value in ((SimpleAssignmentPatternSyntax)pattern.Pattern).Items.Nodes)
                 op.AddListRef("Operands",target!=null && sequenceAxes.ContainsKey(target) ?
                     SequenceRow(value,target,scope,op,sm,element) :
-                    value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} row && !patternTypes.ContainsKey(row) ?
+                    value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} row && !patternTypes.ContainsKey(row) && !patternShapes.ContainsKey(row) ?
                         RowPattern(row,scope,op,sm) : LowerExpr(value,scope,op,sm));
             return op;
         }
@@ -1690,15 +1691,27 @@ public sealed partial class UhdmElaborator
                 var destination=lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} named
                     ? named : LookupContainer(bin.Left,scope);
                 bool sequential=IsSequence(destination) && !IsFixedArray(destination!) && !sequenceAxes.ContainsKey(destination!);
-                if (sequential) TypePatterns(rhsSyn,ElementRecord(destination),1,sm);
+                if (sequential) TypePatterns(rhsSyn,ElementType(destination),1,sm);
+                else if (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } formal && sequenceFormals.Contains(formal))
+                    TypePatterns(rhsSyn,PatternType(formal.GetFieldRef("Typespec")),1,sm);
                 else if (CompoundAssignOp(bin.Kind)==0 && StripParens(rhsSyn) is ConcatenationExpressionSyntax) RejectConcatenation(rhsSyn,RecordTarget(bin.Left,scope),sm);
+                // The elements of a fixed array, or of a row of one.
+                UhdmNode? WholePattern(ExpressionSyntax pattern, UhdmNode owner) =>
+                    (FixedArrayRow(bin.Left, scope) is var (row, axes) ?
+                        FixedArrayPattern(row, pattern, scope, owner, sm, axes) :
+                        lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
+                        FixedArrayPattern(whole, pattern, scope, owner, sm) : null) ??
+                    RecordElements(bin.Left, pattern, scope, owner, sm);
                 var nested=CompoundAssignOp(bin.Kind)==0 && StripParens(rhsSyn) is ConcatenationExpressionSyntax or
-                    AssignmentPatternExpressionSyntax {Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax} &&
+                    AssignmentPatternExpressionSyntax &&
                     lhs.ObjectType is not (UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect)
                     ? NestedTarget(bin.Left,scope) : null;
+                // The keys of a map aren't positions.
+                if (nested is { } keyedRow && rhsSyn is AssignmentPatternExpressionSyntax {Pattern:StructuredAssignmentPatternSyntax} &&
+                    (keyedRow.Selected>=nestedAxes[keyedRow.Array].Length || nestedAxes[keyedRow.Array][keyedRow.Selected].Range is null)) nested=null;
                 if (nested is { } place)
-                    TypePatterns(rhsSyn,ElementRecord(place.Array),nestedAxes[place.Array].Length-place.Selected,sm);
-                var rhs = (nested is { } outer ? NestedValue(rhsSyn,nestedAxes[outer.Array].Length-outer.Selected,scope,asgn,sm) : null) ??
+                    TypePatterns(rhsSyn,ElementType(place.Array),nestedAxes[place.Array].Length-place.Selected,sm);
+                var rhs = (nested is { } outer ? NestedValue(rhsSyn,outer.Array,outer.Selected,scope,asgn,sm) : null) ??
                     (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
                     ? ByteLiteral(lhs.GetFieldRef("Actual_group"),rhsSyn,scope,asgn,sm) : null) ??
                     (intraTiming == null ? RecordFieldPattern(bin,scope,asgn,sm) : null) ??
@@ -1742,22 +1755,19 @@ public sealed partial class UhdmElaborator
                      container.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ?
                     QueueValues(values,scope,asgn,sm) :
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
-                    lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
+                    (lhs.ObjectType==UhdmObjectType.RefObj ? lhs.GetFieldRef("Actual_group") : LookupContainer(bin.Left,scope)) is { } map &&
                     HasMapDomain(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
-                    lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
+                    (lhs.ObjectType==UhdmObjectType.RefObj ? lhs.GetFieldRef("Actual_group") : LookupContainer(bin.Left,scope)) is { } target &&
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
-                    (FixedArrayRow(bin.Left, scope) is var (row, axes) ?
-                        FixedArrayPattern(row, rhsSyn, scope, asgn, sm, axes) :
-                        lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
-                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
-                    RecordElements(bin.Left, rhsSyn, scope, asgn, sm) ??
+                    WholePattern(rhsSyn, asgn) ??
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
-                    StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?
-                    LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
+                    StripParens(rhsSyn) is ConditionalExpressionSyntax && !sequential ?
+                    EachResult(rhsSyn, WholePattern, scope, asgn, sm) ??
+                    (IsSequence(destination) ? LowerExpr(rhsSyn, scope, asgn, sm) : LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm)) :
                     sequential ? AsSequence(rhsSyn, () => LowerExpr(rhsSyn, scope, asgn, sm)) : LowerExpr(rhsSyn, scope, asgn, sm));
                 if (nestedAxes.Count != 0) CheckRowTypes(bin.Left, rhsSyn, scope, asgn, sm);
                 long compOp = CompoundAssignOp(bin.Kind);

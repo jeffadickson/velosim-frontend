@@ -69,9 +69,33 @@ public sealed partial class UhdmElaborator
             return selected < axes.Length && axes.Length <= 32 ? new PackedShape(axes[selected..], record) : null;
         }
 
+        // An element of a queue, dynamic array or map: its type, and how many packed dimensions the target selects inside it.
+        private (UhdmNode Type, int Selected)? ContainerElement(ExpressionSyntax target, ScopeContext scope)
+        {
+            int selects = 0;
+            for (target = StripParens(target); target is ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } element; target = StripParens(element.Left)) selects++;
+            SyntaxList<ElementSelectSyntax>? inside = null;
+            if (target is IdentifierSelectNameSyntax named) (inside, target) = (named.Selectors, new IdentifierNameSyntax(named.Identifier));
+            else if (target is ScopedNameSyntax { Right: IdentifierSelectNameSyntax member } path)
+                (inside, target) = (member.Selectors, new ScopedNameSyntax(path.Left, path.Separator, new IdentifierNameSyntax(member.Identifier)));
+            if (inside is { } listed)
+            {
+                if (!listed.Items.All(s => s.Selector is BitSelectSyntax)) return null;
+                selects += listed.Count;
+            }
+            if (selects == 0) return null;
+            var array = target is IdentifierNameSyntax id ? scope.LookupDecl(id.Identifier.ValueText) : LookupContainer(target, scope);
+            if (array is null) return null;
+            int axes = nestedAxes.TryGetValue(array, out var nested) ? nested.Length : sequenceAxes.ContainsKey(array) || pairedKeys.ContainsKey(array) ? 2 :
+                sequenceFormals.Contains(array) || array.ObjectType == UhdmObjectType.ArrayVar && !IsFixedArray(array) && !stringAxes.ContainsKey(array) ? 1 : 0;
+            return axes > 0 && selects >= axes && ElementType(array) is { } type ? (type, selects - axes) : null;
+        }
+
         // The shape of the variable, element or member that an assignment writes, or of the array that holds it.
         private PackedShape? ShapeOfTarget(ExpressionSyntax target, ScopeContext scope, bool holder = false)
         {
+            if (!holder && ContainerElement(target, scope) is var (container, inner))
+                return ShapeOf(container) is { } held && inner < held.Axes.Length ? held with { Axes = held.Axes[inner..] } : null;
             List<ElementSelectSyntax> selects = [];
             target = StripParens(target);
             while (target is ElementSelectExpressionSyntax element)

@@ -322,6 +322,9 @@ public sealed partial class UhdmElaborator
                 op.AddListRef("Operands",LowerExpr(value,scope,op,sm));
                 return true;
             }
+            // The value of a map whose elements are structures or packed rows is a pattern for one of them, not for a row of the map.
+            var record=pairedKeys.ContainsKey(map) || fixedMapRows.ContainsKey(map) || nestedAxes.ContainsKey(map) ? null : ElementType(map);
+            bool Whole(ExpressionSyntax value) => record is not null && StripParens(value) is AssignmentPatternExpressionSyntax {Type:null};
             UhdmNode? fallback=null;
             foreach (var item in pattern.Items.Nodes)
             {
@@ -330,7 +333,7 @@ public sealed partial class UhdmElaborator
                     // A default is a missing-key value. The reader expects a
                     // terminal tag, never a synthetic key or an extra row.
                     if (fallback!=null || pairedKeys.ContainsKey(map) || stringAxes.ContainsKey(map) ||
-                        item.Expr is AssignmentPatternExpressionSyntax)
+                        item.Expr is AssignmentPatternExpressionSyntax && !Whole(item.Expr))
                     {
                         AddError($"VFE_UNSUPPORTED_MAP_PATTERN {op.File}:{op.LineNo} duplicate or unsupported default for {map.Name}");
                         continue;
@@ -339,10 +342,19 @@ public sealed partial class UhdmElaborator
                     fallback.Parent=op;
                     SetLoc(fallback,item.Key,sm);
                     fallback.SetString("VpiName","default");
-                    fallback.SetRef("Pattern",LowerExpr(item.Expr,scope,fallback,sm));
+                    fallback.SetRef("Pattern",Whole(item.Expr) ? LowerTyped(item.Expr,record,scope,fallback,sm) : LowerExpr(item.Expr,scope,fallback,sm));
                     continue;
                 }
-                if (item.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax nested})
+                if (Whole(item.Expr))
+                {
+                    if (PatternKey(map,item.Key,null,scope,op,sm) is { } key && seen.Add(key.GetFieldString("VpiValue")))
+                    {
+                        op.AddListRef("Operands",key);
+                        op.AddListRef("Operands",LowerTyped(item.Expr,record,scope,op,sm));
+                        continue;
+                    }
+                }
+                else if (item.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax nested})
                 {
                     if (nested.Items.Nodes.All(child=>Emit(item.Key,child.Key,child.Expr))) continue;
                 }

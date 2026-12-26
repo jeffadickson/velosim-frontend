@@ -22,7 +22,7 @@ public sealed partial class UhdmElaborator
                 NamedType(type,scope) is not { } array ||
                 array.AliasKind is null && array.AliasRange is null && array.AliasDims is null) return value;
             // Keys of an associative array don't name positions.
-            if (array.AliasKind is not null and not UhdmVpi.VpiStaticArray) return value;
+            if (array.AliasKind is not null and not UhdmVpi.VpiStaticArray || NestedPattern(in array) is not null) return value;
             ExpressionSyntax? fallback=null;
             ExpressionSyntax?[]? items=null;
             bool valid=array.AliasRange is { } range && array.AliasDims is null &&
@@ -76,22 +76,44 @@ public sealed partial class UhdmElaborator
             return RecordOf(array?.GetFieldRef("Typespec"));
         }
 
-        // Records the structure type of every element pattern below the given number of
-        // unpacked levels. A conditional passes its context to both results.
-        private void TypePatterns(ExpressionSyntax value,UhdmNode? record,int levels,SourceManager sm)
+        // The type that gives a pattern for one element of an array its order: a structure or a vector.
+        private UhdmNode? PatternType(UhdmNode? type)
         {
-            if (record is null) return;
+            if (RecordOf(type) is { } record) return record;
+            type=UnwrapRefTypespec(type);
+            if (type?.ObjectType==UhdmObjectType.ArrayTypespec) type=UnwrapRefTypespec(type.GetFieldRef("Elem_typespec"));
+            return ShapeOf(type) is null ? null : type;
+        }
+
+        private UhdmNode? ElementType(UhdmNode? array)
+        {
+            while (array?.ObjectType==UhdmObjectType.ArrayVar) array=array.GetFieldList("Variables").FirstOrDefault();
+            return PatternType(array?.GetFieldRef("Typespec"));
+        }
+
+        private bool HoldsRows(UhdmNode? type) => ShapeOf(type) is {Axes.Length:>1} or {Record:not null};
+
+        // Records the type of every element pattern below the given number of
+        // unpacked levels. A conditional passes its context to both results.
+        private void TypePatterns(ExpressionSyntax value,UhdmNode? element,int levels,SourceManager sm)
+        {
+            if (element is null) return;
             value=StripParens(value);
             if (value is ConditionalExpressionSyntax choice)
             {
-                TypePatterns(choice.Left,record,levels,sm);
-                TypePatterns(choice.Right,record,levels,sm);
+                TypePatterns(choice.Left,element,levels,sm);
+                TypePatterns(choice.Right,element,levels,sm);
                 return;
             }
             if (levels==0)
             {
-                if (value is AssignmentPatternExpressionSyntax {Type:null} pattern) patternTypes[pattern]=record;
-                RejectConcatenation(value,record,sm);
+                if (element.ObjectType!=UhdmObjectType.StructTypespec)
+                {
+                    ShapePatterns(value,ShapeOf(element));
+                    return;
+                }
+                if (value is AssignmentPatternExpressionSyntax {Type:null} pattern) patternTypes[pattern]=element;
+                RejectConcatenation(value,element,sm);
                 return;
             }
             IEnumerable<ExpressionSyntax> items=value switch
@@ -102,7 +124,7 @@ public sealed partial class UhdmElaborator
                 ConcatenationExpressionSyntax concat => concat.Expressions.Nodes,
                 _ => [],
             };
-            foreach (var item in items) TypePatterns(item,record,levels-1,sm);
+            foreach (var item in items) TypePatterns(item,element,levels-1,sm);
         }
 
         // A concatenation is one packed or string value. Only an assignment pattern lists the members of an unpacked structure.
@@ -114,9 +136,9 @@ public sealed partial class UhdmElaborator
 
         // The value of a queue or dynamic array. Each item of a pattern or an unpacked
         // concatenation stays one element, also when there is only one.
-        private UhdmNode SequenceValue(ExpressionSyntax value,UhdmNode? record,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        private UhdmNode SequenceValue(ExpressionSyntax value,UhdmNode? element,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
-            TypePatterns(value,record,1,sm);
+            TypePatterns(value,element,1,sm);
             return StripParens(value) switch
             {
                 AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern => RowPattern(pattern,scope,parent,sm),
@@ -125,22 +147,62 @@ public sealed partial class UhdmElaborator
             };
         }
 
+        // A pattern for a whole fixed array of structures or packed rows, with one operand for each element. In the
+        // flat form the members of a packed structure would count as elements.
+        private UhdmNode? ArrayValue(ExpressionSyntax value,UhdmNode? type,ScopeContext scope,UhdmNode parent,SourceManager sm) =>
+            StripParens(value) is AssignmentPatternExpressionSyntax {Type:null} pattern && UnwrapRefTypespec(type) is {ObjectType:UhdmObjectType.ArrayTypespec} array &&
+                PatternType(array) is { } element && (element.ObjectType==UhdmObjectType.StructTypespec || HoldsRows(element)) ? MixedArrayPattern(pattern,array,0,scope,parent,sm) : null;
+
+        // `T'{...}` where T is an array of structures or packed rows. Null for other types.
+        private UhdmNode? TypedArrayValue(AssignmentPatternExpressionSyntax pattern,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (pattern.Type is not NamedTypeSyntax named || NamedType(named,scope) is not { } array || NestedPattern(in array) is not { } element) return null;
+            var untyped=new AssignmentPatternExpressionSyntax(null,pattern.Pattern);
+            if (array.AliasKind!=UhdmVpi.VpiStaticArray)
+                return array.AliasRange is null && pattern.Pattern is SimpleAssignmentPatternSyntax {Items.Count:>0} ? SequenceValue(untyped,element,scope,parent,sm) : null;
+            (long L,long R)[]? dims=array.AliasDims ?? (array.AliasRange is { } range ? [range] : null);
+            if (dims is not {Length:>0}) return null;
+            var type=db.Create(UhdmObjectType.ArrayTypespec);
+            type.Parent=parent;
+            SetLoc(type,pattern,sm);
+            type.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
+            type.SetRef("Elem_typespec",WrapRefTypespec(array.Typespec!,type));
+            foreach (var (left,right) in dims) type.AddListRef("Ranges",MakeRange(left,right,type));
+            if (MixedArrayPattern(untyped,type,0,scope,parent,sm) is { } value) return value;
+            AddError($"VFE_ARRAY_PATTERN {type.File}:{type.LineNo} expected one value for every element of {ExtractNameText(named.Name)}");
+            return null;
+        }
+
+        // The type of the elements of an array type, when they are structures or packed rows.
+        private UhdmNode? NestedPattern(in TypeInfo array) =>
+            array is {AliasKind:UhdmVpi.VpiStaticArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray,FixedRow:null,MapAlias:null,InnerAxes:null} &&
+            PatternType(array.Typespec) is { } element && (element.ObjectType==UhdmObjectType.StructTypespec || HoldsRows(element)) ? element : null;
+
         // An actual argument in the context of its formal.
         private UhdmNode LowerActual(ExpressionSyntax value,UhdmNode formal,ScopeContext scope,UhdmNode call,
             SourceManager sm,Func<ExpressionSyntax,UhdmNode>? other)
         {
             var type=UnwrapRefTypespec(formal.GetFieldRef("Typespec"));
             var inner=StripParens(value);
-            if (type?.ObjectType==UhdmObjectType.ArrayTypespec && RecordOf(type) is { } record)
+            bool fixedArray=type?.ObjectType==UhdmObjectType.ArrayTypespec && type.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray;
+            var element=type?.ObjectType==UhdmObjectType.ArrayTypespec ? PatternType(type) : null;
+            if (element is not null)
             {
                 if (sequenceFormals.Contains(formal) && inner is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax or ConditionalExpressionSyntax)
-                    return SequenceValue(inner,record,scope,call,sm);
-                TypePatterns(inner,record,Math.Max(1,type.GetFieldList("Ranges").Count),sm);
+                    return SequenceValue(inner,element,scope,call,sm);
+                TypePatterns(inner,element,Math.Max(1,type!.GetFieldList("Ranges").Count),sm);
+                if (ArrayValue(inner,type,scope,call,sm) is { } elements) return elements;
             }
-            else if (inner is AssignmentPatternExpressionSyntax {Type:null} or ConditionalExpressionSyntax && RecordOf(type) is not null)
+            if (fixedArray && (Elements(inner,call) ?? EachResult(inner,Elements,scope,call,sm)) is { } items) return items;
+            if (element is null && inner is AssignmentPatternExpressionSyntax {Type:null} or ConditionalExpressionSyntax && (RecordOf(type) is not null || ShapeOf(type) is not null))
                 return LowerTyped(value,type,scope,call,sm);
             if (other!=null && sequenceFormals.Contains(formal)) return AsSequence(value,()=>other(value));
             return other!=null ? other(value) : LowerTyped(value,formal.GetFieldRef("Typespec"),scope,call,sm);
+
+            // A repeated or keyed pattern names its elements only together with the bounds of the formal.
+            UhdmNode? Elements(ExpressionSyntax part,UhdmNode owner) =>
+                part is AssignmentPatternExpressionSyntax {Type:null} pattern && (owner!=call || pattern.Pattern is not SimpleAssignmentPatternSyntax)
+                    ? MixedArrayPattern(pattern,type!,0,scope,owner,sm) : null;
         }
 
         // A structure that holds strings, handles or sequences has no packed image. The

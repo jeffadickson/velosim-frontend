@@ -42,9 +42,14 @@ public sealed partial class UhdmElaborator
         {
             target = StripParens(target);
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
+            if (ContainerElement(target, scope) is var (held, inner))
+            {
+                if (held.ObjectType == UhdmObjectType.StructTypespec) { if (inner == 0) return held; }
+                else return ShapeOf(held) is { Record: { } record } shaped && shaped.Axes.Length == inner ? record : null;
+            }
             if (PackedElementRecord(target, scope) is { } packedElement) return packedElement;
             if (name is null) return ResolveMemberTypespec(target, scope) ?? ClassFieldRecord(target, scope) ?? MemberTarget(target, scope, 0) ??
-                RecordOf(HierarchicalType(target, scope)?.Typespec) ?? HierarchicalElement(target, scope);
+                MemberRecord(target, scope);
             if (scope.LookupDeclType(name) is not { } type) return null;
             var variable = scope.LookupDecl(name);
             bool array = variable is not null && (variable.ObjectType == UhdmObjectType.ArrayVar || HoldsFixedArray(variable));
@@ -55,6 +60,10 @@ public sealed partial class UhdmElaborator
                 select.Selectors.Count == shape.Dims.Length && select.Selectors.Items.All(s => s.Selector is BitSelectSyntax);
             return array == element && (element || type.AliasKind is null) ? UnwrapRefTypespec(type.Typespec) : null;
         }
+
+        // The structure that a variable of another instance, a property or a variable behind a virtual interface holds.
+        private UhdmNode? MemberRecord(ExpressionSyntax target, ScopeContext scope) =>
+            RecordOf(MemberTypeInfo(target, scope)?.Typespec) ?? HierarchicalElement(target, scope);
 
         // The structure that one element of an unpacked array in another scope holds, as in bus.requests[1].
         private UhdmNode? HierarchicalElement(ExpressionSyntax target, ScopeContext scope)
@@ -67,7 +76,7 @@ public sealed partial class UhdmElaborator
                 selects += member.Selectors.Count;
                 target = WithoutSelects(path);
             }
-            return selects > 0 && HierarchicalOwner(target, scope) is var (home, name) && home.LookupArrayDims(name)?.Dims.Length == selects &&
+            return selects > 0 && MemberHome(target, scope) is var (home, name) && home.LookupArrayDims(name)?.Dims.Length == selects &&
                 home.LookupDeclType(name) is { } type && PackedRecordAxes(type) == 0 ? RecordOf(type.Typespec) : null;
         }
 
@@ -96,7 +105,7 @@ public sealed partial class UhdmElaborator
             }
 
             UhdmNode? Member(ExpressionSyntax owner, string name) =>
-                (MemberTarget(owner, scope, depth + 1) ?? ClassFieldRecord(owner, scope)) is { ObjectType: UhdmObjectType.StructTypespec } record
+                (MemberTarget(owner, scope, depth + 1) ?? ClassFieldRecord(owner, scope) ?? MemberRecord(owner, scope)) is { ObjectType: UhdmObjectType.StructTypespec } record
                     ? UnwrapRefTypespec(FindStructMemberTypespec(record, name)) : null;
             static UhdmNode? Element(UhdmNode? array) => array?.ObjectType == UhdmObjectType.ArrayTypespec ? UnwrapRefTypespec(array.GetFieldRef("Elem_typespec")) : null;
         }
@@ -186,8 +195,31 @@ public sealed partial class UhdmElaborator
             return 0;
         }
 
+        // Whether a target is behind a virtual interface whose interface isn't elaborated yet, as in a class of a package.
+        private bool AwaitsInterface(ExpressionSyntax target, ScopeContext scope)
+        {
+            if (interfacesKnown || referencedVifDefs.Count == 0) return false;
+            for (var part = StripParens(target); ;)
+            {
+                if (part is ElementSelectExpressionSyntax element) { part = StripParens(element.Left); continue; }
+                if (part is MemberAccessExpressionSyntax access) part = access.Left;
+                else if (part is ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path) part = path.Left;
+                else return false;
+                if (VirtualInterface(part, scope) is { } view) return !interfaceScopes.ContainsKey(view);
+            }
+        }
+
         private UhdmNode LowerAssigned(ExpressionSyntax value, ExpressionSyntax target, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (NeedsShape(value) && AwaitsInterface(target, scope))
+            {
+                var early = LowerExpr(value, scope, parent, sm);
+                lateValues.Add((early, () => (Elements(StripParens(value), parent) ?? EachResult(value, Elements, scope, parent, sm)) ?? LowerAssigned(value, target, scope, parent, sm)));
+                return early;
+
+                UhdmNode? Elements(ExpressionSyntax pattern, UhdmNode owner) =>
+                    FixedArrayRow(target, scope) is var (row, axes) ? FixedArrayPattern(row, pattern, scope, owner, sm, axes) : null;
+            }
             var type = RecordTarget(target, scope);
             // A record that holds strings or handles keeps each of its arrays as an array.
             var owner = StripParens(target) switch
@@ -238,6 +270,46 @@ public sealed partial class UhdmElaborator
                 }
                 else if (part is AssignmentPatternExpressionSyntax { Type: null, Pattern: SimpleAssignmentPatternSyntax } && sequencePatterns.Add(part)) marked.Add(part);
             }
+        }
+
+        // `c ? '{...} : '{...}` for a whole array: each pattern is lowered as if it were assigned alone. Null when
+        // neither result is a pattern that `lower` knows.
+        private UhdmNode? EachResult(ExpressionSyntax value, Func<ExpressionSyntax, UhdmNode, UhdmNode?> lower, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (StripParens(value) is not ConditionalExpressionSyntax whole || !Patterned(whole)) return null;
+            bool known = false;
+            var result = Choose(whole, parent);
+            return known ? result : null;
+
+            UhdmNode Choose(ConditionalExpressionSyntax choice, UhdmNode owner)
+            {
+                var node = db.Create(UhdmObjectType.Operation);
+                node.Parent = owner;
+                SetLoc(node, choice, sm);
+                node.SetInt("VpiOpType", UhdmVpi.VpiConditionOp);
+                node.AddListRef("Operands", LowerPredicate(choice.Predicate, scope, node, sm, out var bound));
+                if (bound is not null) RejectBoundSelects(choice.Left, bound, sm);
+                var left = Result(choice.Left, node);
+                if (bound is not null) letArgFrames.RemoveAt(letArgFrames.Count - 1);
+                node.AddListRef("Operands", left);
+                node.AddListRef("Operands", Result(choice.Right, node));
+                return node;
+            }
+
+            UhdmNode Result(ExpressionSyntax item, UhdmNode owner)
+            {
+                if (StripParens(item) is ConditionalExpressionSyntax inner) return Choose(inner, owner);
+                var lowered = StripParens(item) is AssignmentPatternExpressionSyntax { Type: null } ? lower(StripParens(item), owner) : null;
+                known |= lowered is not null;
+                return lowered ?? LowerExpr(item, scope, owner, sm);
+            }
+
+            static bool Patterned(ExpressionSyntax item) => StripParens(item) switch
+            {
+                ConditionalExpressionSyntax choice => Patterned(choice.Left) || Patterned(choice.Right),
+                AssignmentPatternExpressionSyntax { Type: null } => true,
+                _ => false,
+            };
         }
 
         // Selected rows or a slice of an array whose elements are packed-word records. Without the element type each
@@ -362,6 +434,13 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // The default of a pattern alone, for a row or structure inside it.
+        private static AssignmentPatternExpressionSyntax DefaultOnly(StructuredAssignmentPatternSyntax whole)
+        {
+            var rest = whole.Items.Nodes.Last(i => i.Key.Kind == SyntaxKind.DefaultPatternKeyExpression);
+            return new(null, new StructuredAssignmentPatternSyntax(whole.OpenBrace, new SeparatedSyntaxList<AssignmentPatternItemSyntax>([rest]), whole.CloseBrace));
+        }
+
         // A fixed array of strings, handles or other values without a flat layout. The reader
         // gets one operand for each element of the dimension, from the left bound.
         private UhdmNode? MixedArrayPattern(AssignmentPatternExpressionSyntax pattern, UhdmNode type, int axis, ScopeContext scope, UhdmNode parent, SourceManager sm)
@@ -417,7 +496,7 @@ public sealed partial class UhdmElaborator
             {
                 var value = StripParens(given ?? fallback!);
                 // A default reaches every value inside the element.
-                if (nested && given is null && value is not AssignmentPatternExpressionSyntax) value = DefaultOnly((StructuredAssignmentPatternSyntax)pattern.Pattern);
+                if (nested && given is null && value is not AssignmentPatternExpressionSyntax && !(last && HasRecordType(value, element, scope))) value = DefaultOnly((StructuredAssignmentPatternSyntax)pattern.Pattern);
                 var inner = value as AssignmentPatternExpressionSyntax;
                 var item = inner is not null && (!last || element is { ObjectType: UhdmObjectType.ArrayTypespec })
                     ? MixedArrayPattern(inner, last ? element! : type, last ? 0 : axis + 1, scope, result, sm)
@@ -426,13 +505,11 @@ public sealed partial class UhdmElaborator
                 result.AddListRef("Operands", item);
             }
             return result;
-
-            static AssignmentPatternExpressionSyntax DefaultOnly(StructuredAssignmentPatternSyntax whole)
-            {
-                var rest = whole.Items.Nodes.Last(i => i.Key.Kind == SyntaxKind.DefaultPatternKeyExpression);
-                return new(null, new StructuredAssignmentPatternSyntax(whole.OpenBrace, new SeparatedSyntaxList<AssignmentPatternItemSyntax>([rest]), whole.CloseBrace));
-            }
         }
+
+        private bool HasRecordType(ExpressionSyntax value, UhdmNode? record, ScopeContext scope) =>
+            record is not null && TypeOfOperand(value, scope) is { Declarator: null or { Dimensions.Count: 0 } } whole &&
+                ReferenceEquals(UnwrapToStructTypespec(whole.Type.Typespec), record);
 
         private bool PlaceItems(ExpressionSyntax value, UhdmNode type, bool isDefault, ScopeContext scope, List<PatternLeaf> leaves)
         {
@@ -463,8 +540,7 @@ public sealed partial class UhdmElaborator
             if (pattern is null)
             {
                 // A default that already has the member's type is not applied to its parts.
-                if (isStruct && TypeOfOperand(value, scope) is { Declarator: null or { Dimensions.Count: 0 } } whole &&
-                    ReferenceEquals(UnwrapToStructTypespec(whole.Type.Typespec), type))
+                if (isStruct && HasRecordType(value, type, scope))
                 {
                     leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
                     return true;
