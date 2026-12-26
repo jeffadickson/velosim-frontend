@@ -676,13 +676,14 @@ public sealed partial class UhdmElaborator
             // A type parameter can make the formal an unpacked array. Elements are matched
             // in declaration order.
             if (StripParens(actual) is IdentifierNameSyntax source && caller.LookupConstArray(source.Identifier.ValueText) is { } elements &&
-                type is NamedTypeSyntax named && scope.LookupTypedef(ExtractNameText(named.Name)) is { AliasRange: { } range } alias)
+                type is NamedTypeSyntax named && scope.LookupTypedef(ExtractNameText(named.Name)) is { } alias &&
+                (alias.AliasDims ?? (alias.AliasRange is { } only ? [only] : null)) is { Length: > 0 } ranges)
             {
-                if (elements.Dims.Length == 1 && elements.Elems.Length == Int128.Abs((Int128)range.L - range.R) + 1 &&
-                    elements.ElemWidth == alias.Width && elements.IsSigned == alias.IsSigned)
+                if (elements.Dims.Length == ranges.Length && elements.ElemWidth == alias.Width && elements.IsSigned == alias.IsSigned &&
+                    elements.Dims.Zip(ranges).All(axis => axis.First.Length == Int128.Abs((Int128)axis.Second.Left - axis.Second.Right) + 1))
                 {
                     scope.ConstArrays[name] = new LocalConstArray(elements.ElemWidth, elements.IsSigned,
-                        [new ArrayDim(range.L, range.R, Math.Min(range.L, range.R), elements.Elems.Length, 1)],
+                        [.. elements.Dims.Zip(ranges, (axis, range) => axis with { Left = range.Left, Right = range.Right, Low = Math.Min(range.Left, range.Right) })],
                         (ConstBits[])elements.Elems.Clone(), elements.ElemStructTs) { IntElements = elements.IntElements, ElemDims = elements.ElemDims };
                     return true;
                 }

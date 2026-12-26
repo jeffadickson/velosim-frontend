@@ -283,6 +283,14 @@ public sealed partial class UhdmElaborator
             return result;
         }
 
+        // A pattern for a map that is part of a larger value, such as a member of a structure.
+        private UhdmNode? MapValue(AssignmentPatternExpressionSyntax pattern,UhdmNode map,ScopeContext scope,UhdmNode parent,SourceManager sm) => pattern.Pattern switch
+        {
+            StructuredAssignmentPatternSyntax entries => MapPattern(map,null,entries,scope,parent,sm),
+            SimpleAssignmentPatternSyntax { Items.Count: 0 } => EmptyMap(pattern,parent,sm),
+            _ => null,
+        };
+
         // '{} clears a map, a queue or a dynamic array. A zero-width scalar
         // would lose the replacement operation and retain stale defaults.
         private UhdmNode EmptyMap(ExpressionSyntax syntax,UhdmNode parent,SourceManager sm)
@@ -312,7 +320,7 @@ public sealed partial class UhdmElaborator
                 if (value is AssignmentPatternExpressionSyntax &&
                     !(value is AssignmentPatternExpressionSyntax {Type:NamedTypeSyntax named,Pattern:SimpleAssignmentPatternSyntax fields} &&
                       scope.LookupTypedef(ExtractNameText(named.Name)) is { } record && IsIteratorRecord(record) &&
-                      map.GetFieldList("Variables").FirstOrDefault()?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")==record.Typespec &&
+                      map.ObjectType==UhdmObjectType.ArrayVar && map.GetFieldList("Variables").FirstOrDefault()?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")==record.Typespec &&
                       fields.Items.Nodes.Count()==record.Typespec!.GetFieldList("Members").Count &&
                       fields.Items.Nodes.All(item=>DecimalArgument(item)!=null))) return false;
                 if (fixedMapRows.ContainsKey(map) ||

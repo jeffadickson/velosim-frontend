@@ -191,14 +191,32 @@ public sealed partial class UhdmElaborator
 
         private void SetAssociativeType(UhdmNode array,TypeInfo element,TypeInfo k,UhdmNode index)
         {
-            WriteMapType(array,element,k.VarKind switch
-            {
-                UhdmObjectType.StringVar => "string",
-                UhdmObjectType.ClassVar => "class",
-                _ => "int"
-            },index);
+            WriteMapType(array,element,KeyCategory(k),index);
             associativeKeys.Add(array,k);
         }
+
+        // A structure member that is an associative array, declared as one or with a type that is one. The key type, or null for other members.
+        private AssociativeAlias? MapMember(DeclaratorSyntax declaration,TypeInfo element,ScopeContext scope,UhdmNode member,SourceManager sm)
+        {
+            if (element.Typespec==null) return null;
+            var map=declaration.Dimensions.Count switch
+            {
+                0 when element.AliasKind==UhdmVpi.VpiAssocArray && element.InnerAxes==null => element.MapAlias,
+                1 when element.AliasKind==null && AssociativeDomain(declaration.Dimensions[0],scope,member,sm) is { } key => new AssociativeAlias(key),
+                _ => null
+            };
+            if (map==null) return null;
+            WriteMapType(member,element,KeyCategory(map.Key),map.Key.Typespec!);
+            associativeKeys[UnwrapRefTypespec(member.GetFieldRef("Typespec"))!]=map.Key;
+            return map;
+        }
+
+        private static string KeyCategory(TypeInfo key)=>key.VarKind switch
+        {
+            UhdmObjectType.StringVar => "string",
+            UhdmObjectType.ClassVar => "class",
+            _ => "int"
+        };
 
         private void WriteMapType(UhdmNode array,TypeInfo element,string category,UhdmNode? index)
         {
@@ -227,9 +245,15 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_UNSUPPORTED_FOREACH {node.File}:{node.LineNo} wildcard map has no declared cursor type");
                 return true;
             }
-            if (map==null || !associativeKeys.TryGetValue(map,out var keyType)) return false;
+            TypeInfo keyType;
+            if (map==null || !associativeKeys.TryGetValue(map,out keyType))
+            {
+                if (TypeOfOperand(fe.LoopList.ArrayName,outer)?.Map is not { } field) return false;
+                keyType=field.Key;
+                map=null;
+            }
             var variables=fe.LoopList.LoopVariables.Nodes.ToArray();
-            int rank=stringAxes.GetValueOrDefault(map,1);
+            int rank=map==null ? 1 : stringAxes.GetValueOrDefault(map,1);
             if (variables.Length!=rank || !variables.All(v=>v is IdentifierNameSyntax) ||
                 variables.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()!=rank)
             {
@@ -254,7 +278,7 @@ public sealed partial class UhdmElaborator
                 call.Parent=assign;
                 SetLoc(call,fe,sm);
                 call.SetString("VpiName",method);
-                var prefix=columns.ContainsKey(map) && fieldAxes[map].Outer==1 ?
+                var prefix=map!=null && columns.ContainsKey(map) && fieldAxes[map].Outer==1 ?
                     MakeRefObj(map.Name,map,call) : LowerExpr(fe.LoopList.ArrayName,outer,call,sm);
                 call.SetRef("Prefix",prefix);
                 if (rank>1) completePairAccess.Add(prefix);

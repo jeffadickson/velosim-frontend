@@ -17,7 +17,7 @@ public sealed partial class UhdmElaborator
         private const string TagMember = "__vfe_tag", AllMember = "__vfe_all", HitFlag = "__vfe_hit";
 
         private sealed record TaggedLayout(Dictionary<string, int> Tags, HashSet<string> Voids, bool Packed, long Payload, int TagBits);
-        private readonly record struct MemberType(TypeInfo Type, DeclaratorSyntax? Declarator);
+        private readonly record struct MemberType(TypeInfo Type, DeclaratorSyntax? Declarator, AssociativeAlias? Map = null);
         private readonly record struct PatternBinding(Token Name, ExpressionSyntax Value, MemberType Type);
 
         private readonly Dictionary<UhdmNode, TaggedLayout> taggedLayouts = new(ReferenceEqualityComparer.Instance);

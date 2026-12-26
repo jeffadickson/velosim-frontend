@@ -855,7 +855,7 @@ public sealed class Lexer
                             }
                         }
                         if (code > 255) AddDiag(DiagCode.OctalEscapeCodeTooBig, offset);
-                        else val.Append((char)code);
+                        else val.Append(TextBytes.Of(code));
                         break;
                     case 'x':
                         if (AtEnd || !CharInfo.IsHexDigit(Peek(0)))
@@ -872,7 +872,7 @@ public sealed class Lexer
                                 h = h * 16 + CharInfo.GetHexDigitValue(Peek(0));
                                 Advance(1);
                             }
-                            val.Append((char)h);
+                            val.Append(TextBytes.Of(h));
                         }
                         break;
                     default:

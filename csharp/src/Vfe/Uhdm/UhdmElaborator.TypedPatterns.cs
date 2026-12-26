@@ -87,6 +87,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode? ElementType(UhdmNode? array)
         {
+            if (array?.ObjectType==UhdmObjectType.ArrayTypespec) return PatternType(array.GetFieldRef("Elem_typespec")); // a map in a structure
             while (array?.ObjectType==UhdmObjectType.ArrayVar) array=array.GetFieldList("Variables").FirstOrDefault();
             return PatternType(array?.GetFieldRef("Typespec"));
         }
@@ -253,7 +254,7 @@ public sealed partial class UhdmElaborator
                 result.AddListRef("Operands",nested && StripParens(values[i]!) is AssignmentPatternExpressionSyntax {Type:null} inner &&
                     MixedRecordPattern(inner,type!,scope,result,sm) is { } item ? item :
                     type?.ObjectType==UhdmObjectType.ArrayTypespec && StripParens(values[i]!) is AssignmentPatternExpressionSyntax row &&
-                    MixedArrayPattern(row,type,0,scope,result,sm) is { } elements ? elements :
+                    (associativeKeys.ContainsKey(type) ? MapValue(row,type,scope,result,sm) : MixedArrayPattern(row,type,0,scope,result,sm)) is { } elements ? elements :
                     type?.ObjectType==UhdmObjectType.StructTypespec ? LowerTyped(values[i]!,type,scope,result,sm) : LowerExpr(values[i]!,scope,result,sm));
             }
             return result;

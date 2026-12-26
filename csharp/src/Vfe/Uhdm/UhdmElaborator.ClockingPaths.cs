@@ -70,7 +70,8 @@ public sealed partial class UhdmElaborator
         {
             if (referencedVifDefs.Count == 0) return null;
             var type = UnwrapRefTypespec(owner is IdentifierNameSyntax id ? scope.LookupDecl(id.Identifier.ValueText)?.GetFieldRef("Typespec")
-                : TryInferExprType(owner, scope, null, new SourceManager())?.Typespec);
+                : TryInferExprType(owner, scope, null, new SourceManager())?.Typespec ??
+                    (PropertyHome(owner, scope) is var (home, member) ? home.LookupDecl(member)?.GetFieldRef("Typespec") : null));
             if (type is not { ObjectType: UhdmObjectType.InterfaceTypespec }) return null;
             string name = type.GetFieldString("VpiDefName");
             if (name.Length == 0) name = type.Name;

@@ -74,9 +74,28 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
-        // The axes of a structure member declared with fixed unpacked dimensions.
+        // The axes of a fixed array or a packed variable that an object, a virtual interface or another instance holds,
+        // or of a structure member declared with fixed unpacked dimensions.
         private (ArrayDim[] Unpacked,(long Left,long Right)[] Packed)? MemberAxes(ExpressionSyntax array,ScopeContext scope)
         {
+            // The dimensions left after the selected ones, as in item.rows[i].
+            int selected=0;
+            if (array is ScopedNameSyntax { Separator.Kind:TokenKind.Dot, Right:IdentifierSelectNameSyntax row } path &&
+                row.Selectors.Items.All(s=>s.Selector is BitSelectSyntax))
+            {
+                selected=row.Selectors.Count;
+                array=new ScopedNameSyntax(path.Left,path.Separator,new IdentifierNameSyntax(row.Identifier));
+            }
+            if (MemberHome(array,scope) is var (home,name))
+            {
+                if (home.LookupDecl(name) is not { } variable || sequenceAxes.ContainsKey(variable) || columns.ContainsKey(variable) ||
+                    variable.GetFieldInt("VpiArrayType") is not (0 or UhdmVpi.VpiStaticArray) || home.LookupDeclType(name) is not { AliasKind:null } own) return null;
+                var bits=own.PackedDims ?? (own.HasExplicitRange ? [(own.Left,own.Right)] :
+                    UnwrapRefTypespec(own.Typespec) is { } type && IsIntegralTypespec(type) && own.Width>1 ? [(own.Width-1,0)] : []);
+                var outer=home.LookupArrayDims(name)?.Dims ?? [];
+                return selected<=outer.Length ? (outer[selected..],bits) : selected<=outer.Length+bits.Length ? ([],bits[(selected-outer.Length)..]) : null;
+            }
+            if (selected>0) return null;
             if (TypeOfOperand(array,scope) is not { Type.AliasKind:null, Declarator:{ Dimensions.Count:>0 } member } field) return null;
             var axes=new ArrayDim[member.Dimensions.Count];
             long stride=1;
@@ -845,6 +864,15 @@ public sealed partial class UhdmElaborator
                         return invalid;
                     }
                     if (NestedLoop(fe,scope,parent,sm) is { } nestedLoop) return nestedLoop;
+                    if (NamesLaterVariable(fe.LoopList.ArrayName,scope))
+                    {
+                        // Its dimensions are known once the interface or the instance has been elaborated.
+                        var early=db.Create(UhdmObjectType.UnsupportedStmt);
+                        early.Parent=parent;
+                        SetLoc(early,fe,sm);
+                        lateValues.Add((early,()=>LowerStmt(fe,scope,parent,sm)!));
+                        return early;
+                    }
                     bool isThisField = false;
                     string arrName = string.Empty;
                     if (fe.LoopList.ArrayName is IdentifierNameSyntax aid)
@@ -917,7 +945,8 @@ public sealed partial class UhdmElaborator
                     }
                     bool allAxes=axes.Length>1 && (ranges!=null || arrName.Length>0) &&
                         (ranges!=null || nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
-                         scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
+                         scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length ||
+                         scope.LookupConstArray(arrName) is { } constant && axes.Length>=constant.Dims.Length && axes.Length<=constant.Dims.Length+(constant.ElemDims?.Length ?? 0)) &&
                         axes.All(v=>v is IdentifierNameSyntax && ExtractNameText(v)!=arrName) &&
                         axes.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()==axes.Length;
                     if (!invalidSlots && ranges!=null && axes.Length==0)
@@ -995,6 +1024,10 @@ public sealed partial class UhdmElaborator
                         else if (!runtimeBound && context.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
                         {
                             leftB = ad.Dims[level].Left; rightB = ad.Dims[level].Right;
+                        }
+                        else if (!runtimeBound && storage is null && context.LookupConstArray(arrName) is { } constant)
+                        {
+                            (leftB, rightB) = level < constant.Dims.Length ? (constant.Dims[level].Left, constant.Dims[level].Right) : constant.ElemDims![level - constant.Dims.Length];
                         }
                         else if (!runtimeBound && context.LookupDeclType(arrName) is TypeInfo dti)
                         {
@@ -1424,7 +1457,11 @@ public sealed partial class UhdmElaborator
 
         // Use the same class declaration walk for container assignments
         // and foreach. The receiver is evaluated once in the emitted access.
-        private UhdmNode? LookupContainer(ExpressionSyntax expression,ScopeContext outer)
+        // The declaration of a whole array that a name, an object, a virtual interface or another instance leads to.
+        private UhdmNode? LookupContainer(ExpressionSyntax expression,ScopeContext outer) =>
+            FieldContainer(expression,outer) ?? (MemberHome(expression,outer) is var (home,name) ? home.LookupDecl(name) : null);
+
+        private UhdmNode? FieldContainer(ExpressionSyntax expression,ScopeContext outer)
         {
             if (RecordPath(expression,outer) is { } record) return record;
             List<string> parts=[];

@@ -34,7 +34,7 @@ public sealed partial class UhdmElaborator
             }
             if (ReceiverElement(method.Left,scope,sm) is not ({ } element,var key,int kind) || element.Typespec==null) return null;
             // Fixed dimensions are kept as one flat block, so an element of several is not a value yet.
-            if (kind==UhdmVpi.VpiStaticArray && !(ReceiverStep(method.Left,scope) is ({ObjectType:UhdmObjectType.ArrayVar} whole,0) && whole.GetFieldList("Ranges").Count==1) || kind==UhdmVpi.VpiAssocArray && key==null && name.EndsWith("_index",StringComparison.Ordinal)) return null;
+            if (kind==UhdmVpi.VpiStaticArray && !(ReceiverRow(method.Left,scope) is { } row && row.GetFieldList("Ranges").Count==1) || kind==UhdmVpi.VpiAssocArray && key==null && name.EndsWith("_index",StringComparison.Ordinal)) return null;
 
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
@@ -160,6 +160,26 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        // The declaration of the array that a receiver names, if the indexes after the name leave one dimension.
+        private UhdmNode? ReceiverRow(ExpressionSyntax receiver,ScopeContext scope)
+        {
+            var array=ReceiverStep(receiver,scope).Declaration;
+            int left=SelectCount(receiver);
+            if (left==0 || array?.ObjectType!=UhdmObjectType.ArrayVar) return array;
+            // The declaration holds its fixed dimensions as one, and the scope has the shape.
+            var members=array.Parent is { } owner ? classEnvironments.GetValueOrDefault(owner) : null;
+            return array.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
+                (members ?? scope).LookupArrayDims(array.Name) is { } shape && shape.Dims.Length==left+1 ? array : null;
+
+            static int SelectCount(ExpressionSyntax name)=>StripParens(name) switch
+            {
+                IdentifierSelectNameSyntax select=>select.Selectors.Count,
+                ScopedNameSyntax {Right:IdentifierSelectNameSyntax select}=>select.Selectors.Count,
+                ElementSelectExpressionSyntax select=>SelectCount(select.Left)+1,
+                _=>0
+            };
+        }
+
         // Element type, key type and kind of the array that an expression denotes.
         private (TypeInfo Element,TypeInfo? Key,int Kind)? ReceiverElement(ExpressionSyntax receiver,ScopeContext scope,SourceManager sm)
         {
@@ -167,8 +187,8 @@ public sealed partial class UhdmElaborator
             if (type is not { AliasKind: not null })
             {
                 // A member path carries no array shape, so read it from the class declaration.
-                var (declaration,selects)=ReceiverStep(receiver,scope);
-                if (declaration?.ObjectType!=UhdmObjectType.ArrayVar || selects!=0 || nestedAxes.ContainsKey(declaration) ||
+                var declaration=ReceiverRow(receiver,scope);
+                if (declaration?.ObjectType!=UhdmObjectType.ArrayVar || nestedAxes.ContainsKey(declaration) ||
                     declaration.GetFieldList("Variables").FirstOrDefault() is not { } value || value.ObjectType==UhdmObjectType.ArrayVar) return null;
                 var element=TypeInfoFromTypespec(value.GetFieldRef("Typespec"),null);
                 return (element,associativeKeys.TryGetValue(declaration,out var key) ? key : null,(int)declaration.GetFieldInt("VpiArrayType"));
