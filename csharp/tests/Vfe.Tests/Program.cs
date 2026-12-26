@@ -18618,6 +18618,15 @@ RunTest("unknown_digits_reach_every_constant", () =>
     Holds("localparam logic [3:0] B = 4'b1010; localparam A = B[1'bx];", "A", "x");
     Holds("localparam logic [3:0] B = 4'b1010; localparam A = B[5:2];", "A", "xx10");
     Holds("localparam logic [3:0] S [2] = '{4'b0001, 4'b1100}; localparam logic [1:0] A = {4'b1x00 inside {S}, 4'b0001 inside {S}};", "A", "x1");
+    // A function's variables start as X, or as 0 if their type has no X.
+    Holds("function automatic logic [3:0] f(input int n); for (int i = 0; i < n; i++) f[i] = 1; endfunction localparam logic [3:0] A = f(2);", "A", "xx11");
+    Holds("function automatic integer f(input int n); integer k; k++; return k; endfunction localparam logic [3:0] A = f(0);", "A", "xxxx");
+    Holds("function automatic int f(input int n); int k; k += n; return k; endfunction localparam logic [3:0] A = f(5);", "A", "0101");
+    Holds("function automatic logic [3:0] f(input int n); logic [3:0] m [2]; m[0][1] = 0; return m[n]; endfunction localparam logic [3:0] A = f(0);", "A", "xx0x");
+    Holds("typedef struct packed {logic [1:0] a; bit [1:0] b;} s; function automatic logic [5:0] f(input int n); s v; v.a[0] = 1; return {v.b, v}; endfunction " +
+        "localparam logic [5:0] A = f(0);", "A", "00x1xx");
+    Holds("function automatic logic [3:0] f(input int n); f[0] = 1; for (int i = 1; i < 4; i++) f[i] = ~f[i-1]; endfunction localparam logic [3:0] A = f(0);", "A", "0101");
+    Holds("localparam A = 1'b0 ? {3'b0, 4'b1x01}[5:1] : '1;", "A", "11111");
     // An index of more than 64 bits stays outside: this one isn't -1.
     Holds("function automatic bit [3:0] g(input bit signed [65:0] i); g = 4'b1111; g[i +: 3] = 0; endfunction localparam bit [3:0] A = g(66'h0ffffffffffffffff);", "A", "1111");
 

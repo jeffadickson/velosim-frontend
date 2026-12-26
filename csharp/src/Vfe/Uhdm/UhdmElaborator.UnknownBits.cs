@@ -232,11 +232,68 @@ public sealed partial class UhdmElaborator
         private ConstBits ReadLocal(ConstEvalFrame frame, string name, ScopeContext scope, in ConstBits value) =>
             unknownFill != UnknownFill.None && IsTwoStateLocal(frame, name, scope) ? DropUnknown(in value) : value;
 
+        // What a function's variable holds before the first store: X, or 0 if its type has no X.
+        // Without a fill there is no X, so the variable counts as unset until each bit is stored.
+        private ConstBits StartValue(ConstEvalFrame frame, string name, ScopeContext scope, uint width, bool signed)
+        {
+            frame.Unset?.Remove(name);
+            if (width == 0 || IsTwoStateLocal(frame, name, scope)) return ConstBits.Zero(width, signed);
+            if (unknownFill != UnknownFill.None) return FillUnknown(new string('x', (int)width), signed);
+            (frame.Unset ??= new(StringComparer.Ordinal))[name] = ConstBits.Ones(width);
+            return ConstBits.Zero(width, signed);
+        }
+
+        // Whether each bit of a variable has been stored. If not, only an evaluation with X gives its value.
+        private bool IsSet(ConstEvalFrame frame, string name)
+        {
+            if (frame.Unset is not { Count: > 0 } unset || !unset.ContainsKey(name)) return true;
+            unknownSeen = true;
+            return false;
+        }
+
+        private bool IsSet(LocalConstArray array, int index)
+        {
+            if (array.Unset is not { } unset || !unset[index].IsNonZero) return true;
+            unknownSeen = true;
+            return false;
+        }
+
+        private bool IsSet(LocalConstArray array)
+        {
+            if (array.Unset is null) return true;
+            for (int i = 0; i < array.Unset.Length; i++)
+                if (!IsSet(array, i)) return false;
+            array.Unset = null;
+            return true;
+        }
+
+        private static void MarkSet(ConstEvalFrame frame, string name, uint low, uint high)
+        {
+            if (frame.Unset is not { Count: > 0 } unset || !unset.TryGetValue(name, out var bits)) return;
+            bits.SetSlice(high, low, ConstBits.Zero(high - low + 1));
+            if (bits.IsNonZero) unset[name] = bits;
+            else unset.Remove(name);
+        }
+
+        private static bool IsTwoStateTypespec(UhdmNode? type)
+        {
+            type = UnwrapRefTypespec(type);
+            if (type?.ObjectType == UhdmObjectType.EnumTypespec) return IsTwoStateTypespec(type.GetFieldRef("Base_typespec")) || type.GetFieldRef("Base_typespec") is null;
+            return type?.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.IntTypespec or UhdmObjectType.ByteTypespec or
+                UhdmObjectType.ShortIntTypespec or UhdmObjectType.LongIntTypespec;
+        }
+
         private bool IsTwoStateLocal(ConstEvalFrame? frame, string name, ScopeContext scope)
         {
             if (frame?.DeclaredTypes is not { } declared || !declared.TryGetValue(name, out var type)) return scope.LookupDeclType(name)?.IsTwoState == true;
             if (!(frame.TwoState ??= []).TryGetValue(type, out bool twoState))
-                frame.TwoState[type] = twoState = ResolveDataType(type, scope, null, scope.ParameterSource ?? new SourceManager()).IsTwoState;
+                frame.TwoState[type] = twoState = type switch
+                {
+                    IntegerTypeSyntax => type.Kind is SyntaxKind.BitType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.IntType or SyntaxKind.LongIntType,
+                    ImplicitTypeSyntax => false,
+                    NamedTypeSyntax named when NamedType(named, scope) is { } known => known.IsTwoState,
+                    _ => ResolveDataType(type, scope, null, scope.ParameterSource ?? new SourceManager()).IsTwoState
+                };
             return twoState;
         }
 
