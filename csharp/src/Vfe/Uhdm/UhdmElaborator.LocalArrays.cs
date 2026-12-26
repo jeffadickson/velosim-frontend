@@ -249,7 +249,10 @@ public sealed partial class UhdmElaborator
                 if (!frame.Arrays.TryGetValue(id.Identifier.ValueText,out var source) ||
                     source.ElemWidth!=target.ElemWidth || source.IsSigned!=target.IsSigned || !ReferenceEquals(source.ElemStructTs,target.ElemStructTs) ||
                     !source.Dims.Select(axis=>axis.Length).SequenceEqual(target.Dims.Select(axis=>axis.Length))) return false;
-                source.Elems.CopyTo(target.Elems,0);
+                if (unknownFill!=UnknownFill.None)
+                    for (int i=0;i<source.Elems.Length;i++) target.Elems[i]=ReadLocal(frame,id.Identifier.ValueText,scope,in source.Elems[i]);
+                else source.Elems.CopyTo(target.Elems,0);
+                target.Unset=(ConstBits[]?)source.Unset?.Clone();
                 return true;
             }
             var next=new ConstBits[target.Elems.Length];
@@ -309,6 +312,7 @@ public sealed partial class UhdmElaborator
             }
             if (!Fill(value,0,0,false)) return false;
             next.CopyTo(target.Elems,0);
+            target.Unset=null;
             return true;
         }
     }

@@ -263,6 +263,16 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly long ToI64() => unchecked((long)ToExtendedU64());
 
+        // As an index. One that doesn't fit stays far outside of everything on its own side,
+        // and leaves room to calculate with it.
+        public readonly long ToIndex()
+        {
+            const long far = 1L << 40;
+            for (uint i = 63; (Width > 64 || !IsSigned) && i < Width; i++)
+                if (GetBit(i) != SignBit) return SignBit ? -far : far;
+            return Math.Clamp(ToI64(), -far, far);
+        }
+
         public readonly double ToDouble()
         {
             uint w = Width;

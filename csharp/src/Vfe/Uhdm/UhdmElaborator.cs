@@ -170,6 +170,8 @@ public sealed partial class UhdmElaborator
         public (long Left, long Right)[]? ElemDims { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
+        // The bits of each element that a constant function hasn't stored yet. Null: none.
+        public ConstBits[]? Unset;
         public readonly long Dim0Left;
         public readonly long Dim0Right;
         public readonly long Dim0Lo;
