@@ -848,6 +848,8 @@ public sealed partial class UhdmElaborator
                 (frame?.Arrays.GetValueOrDefault(name) ?? (frame?.Vars.ContainsKey(name) == true ? null : scope.LookupConstArray(name))) is { } array)
             {
                 if (!IsSet(array) || !TryEvalConstBits(selector, scope, frame, depth + 1, out var value)) return false;
+                if (array.ElemWidth > value.Width && TakesContext(selector) &&
+                    (value.IsSigned && !array.IsSigned || !TryEvalConstBits(selector, scope, frame, depth + 1, out value, array.ElemWidth))) return false;
                 uint width = Math.Max(value.Width, array.ElemWidth);
                 bool signed = value.IsSigned && array.IsSigned;
                 value = value.ResizeWithExt(width, signed, signed);
@@ -863,7 +865,7 @@ public sealed partial class UhdmElaborator
                 if (!TryEvalOperandPair(selector, item, scope, frame, depth, out var value, out var match))
                 {
                     if (unknownFill != UnknownFill.None || !TryEvalConstBits(selector, scope, frame, depth + 1, out value) ||
-                        !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches)) return false;
+                        !TryMatchUnknown(in value, item, scope, frame, depth, WildcardRule.All, out bool matches, selector)) return false;
                     hit = Either(in hit, OneBit(matches));
                     return true;
                 }
