@@ -3158,6 +3158,8 @@ public sealed partial class UhdmElaborator
             while (e is ParenthesizedExpressionSyntax pe) e = pe.Expression;
             if (e is null || e is LiteralExpressionSyntax { Kind: SyntaxKind.StringLiteralExpression })
                 return false;
+            if (e is not (ConcatenationExpressionSyntax or StreamingConcatenationExpressionSyntax) &&
+                TryInferExprType(e, scope, null, sm ?? new SourceManager()) is { AliasKind: null, Typespec.ObjectType: UhdmObjectType.StringTypespec }) return true;
             if (e is IdentifierNameSyntax id)
             {
                 var d = scope.LookupDecl(id.Identifier.ValueText);
