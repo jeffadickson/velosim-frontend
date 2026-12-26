@@ -1192,6 +1192,15 @@ public sealed partial class UhdmElaborator
             return ps;
         }
 
+        // The enumeration of one element of a packed array, which COUNT indices select.
+        private UhdmNode? PackedElementEnum(UhdmNode? variable, int count)
+        {
+            var type = UnwrapRefTypespec(variable?.GetFieldRef("Typespec"));
+            if (type is null && variable?.GetFieldList("Variables") is { Count: > 0 } elements) type = UnwrapRefTypespec(elements[0].GetFieldRef("Typespec"));
+            while (type is { ObjectType: UhdmObjectType.ArrayTypespec }) type = UnwrapRefTypespec(type.GetFieldRef("Elem_typespec"));
+            return type is not null && PackedEnum(type) is { } labels && labels.Indices == count ? labels.Enum : null;
+        }
+
         // The enumeration that a called function returns. A folded call keeps it, so that %p still finds the label.
         private UhdmNode? CalledEnum(InvocationExpressionSyntax call, ScopeContext scope)
         {
@@ -4399,6 +4408,10 @@ public sealed partial class UhdmElaborator
                         res.SetRef("Typespec", WrapRefTypespec(
                             MakeVecType(levelW, isSigned: true, isTwoState, res).Typespec!, res));
                     }
+                    if (idx == sels.Count && pdimIdx > 0 && idx > 0 && sels[idx - 1].Selector is BitSelectSyntax &&
+                        res is { ObjectType: UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect } &&
+                        PackedElementEnum(baseActual, pdimIdx) is { } labels)
+                        res.SetRef("Typespec", WrapRefTypespec(labels, res)); // %p prints the label of the element
                 }
             for (; idx < sels.Count; idx++)
                 res = LowerSelectorOn(idx == 0 ? baseName : string.Empty, res, sels[idx], locSyn, scope, parent, sm);

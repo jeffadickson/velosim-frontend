@@ -17699,6 +17699,22 @@ RunTest("folded_calls_keep_the_enumeration_of_their_function", () =>
     AssertEq("1 3", string.Join(' ', labels.Select(v => v![(v.IndexOf(':') + 1)..]).Order()));
 });
 
+RunTest("elements_of_packed_enumeration_arrays_keep_the_enumeration", () =>
+{
+    int Labelled(string select)
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($$"""
+            module t; typedef enum logic [1:0] {A = 2'h3, B = 2'h1} e_t; typedef e_t [1:0] pair_t; pair_t p, u [2]; pair_t [2:0] q; int i;
+              initial $display("%p", {{select}}); endmodule
+            """), new ElaborationOptions { TopModule = "t" }).Database;
+        AssertEq(0, graph.Errors.Count());
+        return graph.GetFactory(UhdmObjectType.PartSelect).Concat(graph.GetFactory(UhdmObjectType.IndexedPartSelect))
+            .Count(n => n.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.EnumTypespec);
+    }
+    foreach (var element in new[] { "p[0]", "p[i]", "u[1][0]", "u[i][i]", "q[2][1]", "q[i][0]" }) AssertEq(1, Labelled(element));
+    foreach (var other in new[] { "p[1:0]", "q[1]", "q[i]", "u[1]" }) AssertEq(0, Labelled(other));
+});
+
 RunTest("streamed_parts_may_start_anywhere", () =>
     ElabOk("module t; logic [3:0][2:0][4:0] p; int i; wire [7:0] a = {<<{p[i][1][i +: 3]}}, b = {<<{p[1][i +: 2]}}; endmodule", "parts.sv"));
 
