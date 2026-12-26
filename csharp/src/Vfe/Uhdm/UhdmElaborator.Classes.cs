@@ -3264,7 +3264,9 @@ public sealed partial class UhdmElaborator
                             // An element that is an array itself keeps even a pattern of one item apart.
                             bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
                                 NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
-                            call.AddListRef("Tf_call_args",row ? AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
+                            call.AddListRef("Tf_call_args",row ? StripParens(value) is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
+                                ? NestedValue(value,NestedTarget(method!.Left,scope) is { } rows ? nestedAxes[rows.Array].Length-rows.Selected-1 : 1,scope,call,sm)
+                                : AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
                         }
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");

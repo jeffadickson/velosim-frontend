@@ -1938,6 +1938,9 @@ public sealed partial class UhdmElaborator
                         if (baseId!=null && scope.LookupDecl(baseId) is { } rows && sequenceAxes.ContainsKey(rows))
                             return MethodCall(mae,null,scope,parent,sm,false)!;
                     }
+                    // A row of a nested array has only methods.
+                    if (NestedTarget(mae.Left,scope) is {Selected:>0})
+                        return MethodCall(mae,null,scope,parent,sm,false)!;
                     // Resolve the field before the optional parentheses.
                     // The record itself has no array methods.
                     if (mae.Name.ValueText=="size" && ColumnPath(mae.Left,scope) is {Inner.Length:0,Outer.Length:0} member &&

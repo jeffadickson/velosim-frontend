@@ -665,7 +665,7 @@ public sealed partial class UhdmElaborator
 
         private long? EvalBitsOfExpr(ExpressionSyntax? expr, ScopeContext scope)
         {
-            if (expr is null) return null;
+            if (expr is null || NestedTarget(expr, scope) is not null) return null; // Such an array changes its size.
             if (expr is InvocationExpressionSyntax { Left: SystemNameSyntax sysBits } &&
                 sysBits.SystemIdentifier.ValueText is "$isunbounded" or "$onehot" or "$onehot0")
                 return 1L;

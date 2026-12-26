@@ -57,7 +57,12 @@ public sealed partial class UhdmElaborator
         {
             UhdmNode initial;
             value=OrderedPattern(value,scope,sm);
-            if (sequenceAxes.ContainsKey(variable))
+            if (nestedAxes.TryGetValue(variable,out var levels))
+            {
+                TypePatterns(value,ElementRecord(variable),levels.Length,sm);
+                initial=NestedValue(value,levels.Length,scope,variable,sm);
+            }
+            else if (sequenceAxes.ContainsKey(variable))
             {
                 if (StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows)
                 {

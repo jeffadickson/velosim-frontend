@@ -1692,7 +1692,14 @@ public sealed partial class UhdmElaborator
                 bool sequential=IsSequence(destination) && !IsFixedArray(destination!) && !sequenceAxes.ContainsKey(destination!);
                 if (sequential) TypePatterns(rhsSyn,ElementRecord(destination),1,sm);
                 else if (CompoundAssignOp(bin.Kind)==0 && StripParens(rhsSyn) is ConcatenationExpressionSyntax) RejectConcatenation(rhsSyn,RecordTarget(bin.Left,scope),sm);
-                var rhs = (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
+                var nested=CompoundAssignOp(bin.Kind)==0 && StripParens(rhsSyn) is ConcatenationExpressionSyntax or
+                    AssignmentPatternExpressionSyntax {Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax} &&
+                    lhs.ObjectType is not (UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect)
+                    ? NestedTarget(bin.Left,scope) : null;
+                if (nested is { } place)
+                    TypePatterns(rhsSyn,ElementRecord(place.Array),nestedAxes[place.Array].Length-place.Selected,sm);
+                var rhs = (nested is { } outer ? NestedValue(rhsSyn,nestedAxes[outer.Array].Length-outer.Selected,scope,asgn,sm) : null) ??
+                    (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
                     ? ByteLiteral(lhs.GetFieldRef("Actual_group"),rhsSyn,scope,asgn,sm) : null) ??
                     (intraTiming == null ? RecordFieldPattern(bin,scope,asgn,sm) : null) ??
                     (intraTiming == null ? PackedRecord(bin,scope,asgn,sm) : null) ??
