@@ -1,0 +1,42 @@
+<Project>
+  <!-- Sets EnableAot to whether this computer can link a native program, so that "dotnet publish" also works where it can't.
+       NativeAOT itself finds the compiler only after this choice. A compiler in another place needs EnableAot=true. -->
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <_X86Programs>$([System.Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))</_X86Programs>
+    <EnableAot Condition="'$(VCINSTALLDIR)' != '' or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\18\Preview\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\Insiders\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(ProgramFiles)\Microsoft Visual Studio\2022\Preview\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\18\Preview\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\Insiders\VC\Auxiliary\Build\vcvarsall.bat') or
+        Exists('$(_X86Programs)\Microsoft Visual Studio\2022\Preview\VC\Auxiliary\Build\vcvarsall.bat')">true</EnableAot>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <EnableAot Condition="Exists('/Library/Developer/CommandLineTools/usr/bin/clang') or Exists('/Applications/Xcode.app')">true</EnableAot>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <EnableAot Condition="'$(CppCompilerAndLinker)' != '' or Exists('/usr/bin/clang') or Exists('/usr/bin/gcc') or
+        Exists('/usr/local/bin/clang') or Exists('/usr/local/bin/gcc')">true</EnableAot>
+  </PropertyGroup>
+  <PropertyGroup>
+    <_NoNativeCompiler Condition="'$(EnableAot)' != 'true'">true</_NoNativeCompiler>
+  </PropertyGroup>
+</Project>
