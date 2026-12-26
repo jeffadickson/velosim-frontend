@@ -54,7 +54,9 @@ public sealed partial class UhdmElaborator
         private static bool DependsOnWidth(ExpressionSyntax expr) => expr switch
         {
             BinaryExpressionSyntax or ConditionalExpressionSyntax or PrefixUnaryExpressionSyntax or SignedCastExpressionSyntax => true,
-            InvocationExpressionSyntax { Left: SystemNameSyntax name } => name.SystemIdentifier.ValueText is "$signed" or "$unsigned",
+            InsideExpressionSyntax => true,
+            InvocationExpressionSyntax { Left: SystemNameSyntax name } => name.SystemIdentifier.ValueText is "$signed" or "$unsigned" or
+                "$countones" or "$countbits" or "$onehot" or "$onehot0" or "$clog2",
             IntegerVectorExpressionSyntax vector => vector.Base.RawText.AsSpan().IndexOfAny('s', 'S') >= 0,
             _ => false,
         };
@@ -63,9 +65,12 @@ public sealed partial class UhdmElaborator
         private long? EvalConstIndex(ExpressionSyntax expr, ScopeContext scope)
         {
             if (EvalConst(expr, scope) is not long value) return null;
-            if (TryEvalConstBits(expr, scope, null, 0, out var bits) && bits.Width > 64)
-                for (uint i = 63; i < bits.Width; i++)
+            if (TryEvalConstBits(expr, scope, null, 0, out var bits))
+            {
+                if (bits.Width == 32) return (int)value;   // as in a model: 32'd2 - 32'd3 is one place before 0
+                for (uint i = 63; bits.Width > 64 && i < bits.Width; i++)
                     if (bits.GetBit(i) != bits.SignBit) return bits.SignBit ? int.MinValue : int.MaxValue;
+            }
             return Math.Clamp(value, int.MinValue, int.MaxValue);
         }
 

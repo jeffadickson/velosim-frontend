@@ -18355,6 +18355,9 @@ RunTest("constant_conditions_and_indices_keep_their_widths", () =>
     Check("(4'shF >>> 1) == -1", true);
     Check("~4'd0 == 4'd15", true);
     Check("-1 < 0", true);
+    Check("$onehot0(4'sh8)", true);
+    Check("$countones(4'shF) == 4", true);
+    Check("4'd15 + 4'd1 inside {4'd0}", true);
 });
 
 RunTest("large_design_constants_have_values", () =>
