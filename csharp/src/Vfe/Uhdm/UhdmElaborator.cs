@@ -231,13 +231,63 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, UhdmNode>? ExternMethods;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
-        public ScopeContext? Parent;
+        private ScopeContext? parent;
+        public ScopeContext? Parent { get => parent ?? imports?.Invoke(); set => parent = value; }
+        // Set on a view of the compilation unit: the unit, and what gives the scope of its imports.
+        private readonly ScopeContext? unit;
+        private readonly Func<ScopeContext?>? imports;
+
+        public ScopeContext() { }
+
+        /// <summary>
+        /// The compilation unit as its declarations after some imports see it. The tables are those of the unit itself,
+        /// so it can be filled through every view. A name that isn't in them is looked up in the imports.
+        /// </summary>
+        public ScopeContext(ScopeContext unit, Func<ScopeContext?> imports)
+        {
+            this.unit = unit;
+            this.imports = imports;
+            ScopeNode = unit.ScopeNode;
+            HierPath = unit.HierPath;
+            RealParams = unit.RealParams;
+            _params = unit.Params;
+            _wideParams = unit.WideParams;
+            _unboundedParams = unit.UnboundedParams;
+            _stringParams = unit.StringParams;
+            _dynamicTextParameters = unit.DynamicTextParameters;
+            _constArrays = unit.ConstArrays;
+            _formatParams = unit.FormatParams;
+            _textArrays = unit.TextArrays;
+            _paramPackedDims = unit.ParamPackedDims;
+            _decls = unit.Decls;
+            _declTypes = unit.DeclTypes;
+            _typedefs = unit.Typedefs;
+            _enums = unit.Enums;
+            _functions = unit.Functions;
+            _funcDecls = unit.FuncDecls;
+            _propDecls = unit.PropDecls;
+            _seqDecls = unit.SeqDecls;
+            _letDecls = unit.LetDecls;
+            _arrayDims = unit.ArrayDims;
+            _childScopes = unit.ChildScopes;
+            _moduleArrays = unit.ModuleArrays;
+            _checkers = unit.Checkers;
+            _ifaceArrays = unit.IfaceArrays;
+            _ifacePortMpMembers = unit.IfacePortMpMembers;
+            _ifaceBindings = unit.IfaceBindings;
+            _ifaceInstParams = unit.IfaceInstParams;
+            _namedBlockScopes = unit.NamedBlockScopes;
+            _namedBlocks = unit.NamedBlocks;
+        }
+
+        /// <summary>Whether this is the given compilation unit or a view of it.</summary>
+        public bool Is(ScopeContext unit) => this == unit || this.unit == unit;
         public string HierPath = string.Empty;
         public int? TimeUnitExp;
         public int? TimePrecExp;
 
-        public int? DeclaredTimeUnitExp() => TimeUnitExp ?? Parent?.DeclaredTimeUnitExp();
-        public int? DeclaredTimePrecExp() => TimePrecExp ?? Parent?.DeclaredTimePrecExp();
+        public int? DeclaredTimeUnitExp() => TimeUnitExp ?? unit?.TimeUnitExp ?? Parent?.DeclaredTimeUnitExp();
+        public int? DeclaredTimePrecExp() => TimePrecExp ?? unit?.TimePrecExp ?? Parent?.DeclaredTimePrecExp();
         public void SetTimescale(int? unitExp, int? precExp)
         {
             if (unitExp is int ue) TimeUnitExp = ue;
@@ -664,6 +714,10 @@ public sealed partial class UhdmElaborator
         // Which levels of an array of a named type are signed (7.4.1), by the list of its packed dimensions.
         private readonly Dictionary<(long Left, long Right)[], bool[]> signedElements = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
+        // The imports in front of a declaration of the compilation unit, and the unit as such declarations see it.
+        private readonly Dictionary<SyntaxNode, PackageImportDeclarationSyntax[]> importsBefore = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PackageImportDeclarationSyntax[], ScopeContext> unitViews = new(ReferenceEqualityComparer.Instance);
+        private bool unitImportsReady; // Packages can be elaborated
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
         private readonly Queue<Action> classInitializers=new();
@@ -1138,6 +1192,8 @@ public sealed partial class UhdmElaborator
             TokenKind dirUnconnectedDrive = TokenKind.Unknown;
             foreach (var member in UnitMembers(cu, sm))
             {
+                if (imports.Count > 0 && member is not (PackageImportDeclarationSyntax or ModuleDeclarationSyntax))
+                    importsBefore[member] = prefix ??= imports.ToArray();
                 if (member is TimeUnitsDeclarationSyntax tud)
                 {
                     ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
@@ -1214,7 +1270,7 @@ public sealed partial class UhdmElaborator
                     else if (member is LetDeclarationSyntax ld)
                     {
                         string name = ld.Identifier.ValueText;
-                        if (name.Length > 0) rootScope.LetDecls[name] = new LetInfo(ld, rootScope);
+                        if (name.Length > 0) rootScope.LetDecls[name] = new LetInfo(ld, UnitView(ld));
                     }
                     else if (member is BindDirectiveSyntax bd)
                     {
@@ -1342,6 +1398,7 @@ public sealed partial class UhdmElaborator
             List<(NetAliasSyntax Na, SourceManager Sm)> cuAliases = [];
             int? unitPkgTu = null;
             int? unitPkgTp = null;
+            unitImportsReady = true;
             foreach (var tree in trees)
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
@@ -1386,6 +1443,7 @@ public sealed partial class UhdmElaborator
                         var (effTu, effTp) = ResolveEffectiveTimeScale(cuUnitExp, cuPrecExp, null, null, dirUnitExp, dirPrecExp);
                         rootScope.TimeUnitExp = effTu;
                         rootScope.TimePrecExp = effTp;
+                        var unit = UnitView(m);
                         NameSyntax? memberName=m switch {
                             FunctionDeclarationSyntax method=>method.Prototype.Name,
                             ConstraintDeclarationSyntax constraint=>constraint.Name,
@@ -1403,7 +1461,7 @@ public sealed partial class UhdmElaborator
                         }
                         if (m is DPIImportSyntax cuDpiImp)
                         {
-                            ElaborateDpiImport(cuDpiImp, rootScope, design, "", sm);
+                            ElaborateDpiImport(cuDpiImp, unit, design, "", sm);
                             if (effTu.HasValue) unitPkgTu ??= effTu;
                             if (effTp.HasValue) unitPkgTp ??= effTp;
                         }
@@ -1423,8 +1481,8 @@ public sealed partial class UhdmElaborator
                                 tf.SetString("VpiName", fname);
                                 tf.SetString("VpiFullName", fname);
                                 design.AddListRef("Task_funcs", tf);
-                                rootScope.Functions[fname] = tf;
-                                rootScope.FuncDecls[fname] = fd;
+                                unit.Functions[fname] = tf;
+                                unit.FuncDecls[fname] = fd;
                                 cuFuncs.Add((fd, tf, sm, effTu, effTp));
                                 if (effTu.HasValue) unitPkgTu ??= effTu;
                                 if (effTp.HasValue) unitPkgTp ??= effTp;
@@ -1436,78 +1494,78 @@ public sealed partial class UhdmElaborator
                             // Use the same declaration-site shape and key binding
                             // as module aliases. Dropping unpacked dimensions here
                             // can make an array look like a scalar class formal.
-                            var ti = ResolveAlias(td,rootScope,design,sm);
+                            var ti = ResolveAlias(td,unit,design,sm);
                             if (ti.VarKind!=UhdmObjectType.ClassVar && ti.Typespec is not null)
                             {
                                 if (ti.Typespec.Name.Length==0) ti.Typespec.SetString("VpiName",tname);
                                 design.AddListRef("Typespecs", ti.Typespec);
                             }
-                            rootScope.Typedefs[tname] = ti;
+                            unit.Typedefs[tname] = ti;
                         }
                         else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                         {
-                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, rootScope);
+                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, unit);
                             (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                             foreach (var decl in pd.Declarators.Nodes)
                             {
                                 string pname = decl.Name.ValueText;
                                 if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
-                                    rootScope.ParamPackedDims[pname] = eti2.PackedDims;
-                                if (EvalConstArrayParam(pd, decl, rootScope,sm) is { } carr)
+                                    unit.ParamPackedDims[pname] = eti2.PackedDims;
+                                if (EvalConstArrayParam(pd, decl, unit,sm) is { } carr)
                                 {
-                                    rootScope.ConstArrays[pname] = carr;
+                                    unit.ConstArrays[pname] = carr;
                                     continue;
                                 }
-                                if (TryEvalConstFormatParam(pd, decl, rootScope) is string fmtVal)
+                                if (TryEvalConstFormatParam(pd, decl, unit) is string fmtVal)
                                 {
-                                    rootScope.FormatParams[pname] = fmtVal;
-                                    if (!HasPackedParamValue(decl, pd.Type, rootScope)) continue;
+                                    unit.FormatParams[pname] = fmtVal;
+                                    if (!HasPackedParamValue(decl, pd.Type, unit)) continue;
                                 }
                                 if (decl.Initializer?.Expr is { } ie)
                                 {
-                                    if (IsUnboundedExpr(ie, rootScope))
+                                    if (IsUnboundedExpr(ie, unit))
                                     {
-                                        rootScope.UnboundedParams.Add(pname);
-                                        rootScope.Params[pname] = 0;
+                                        unit.UnboundedParams.Add(pname);
+                                        unit.Params[pname] = 0;
                                         if (explicitWs is (uint ewU, bool esU))
-                                            rootScope.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
+                                            unit.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
                                         else if (explicitWs is (null, bool esU2))
-                                            rootScope.WideParams[pname] = ConstBits.FromI64(0, 32, esU2);
+                                            unit.WideParams[pname] = ConstBits.FromI64(0, 32, esU2);
                                         continue;
                                     }
-                                    if (EvalParamText(ie, rootScope, design, sm) is string sv)
+                                    if (EvalParamText(ie, unit, design, sm) is string sv)
                                     {
-                                        if (pd.Type.Kind == SyntaxKind.StringType) rootScope.DynamicTextParameters.Add(pname);
-                                        rootScope.StringParams[pname] = sv;
+                                        if (pd.Type.Kind == SyntaxKind.StringType) unit.DynamicTextParameters.Add(pname);
+                                        unit.StringParams[pname] = sv;
                                         continue;
                                     }
-                                    if (EvalConstStructParam(pd.Type, ie, rootScope) is { } stVal)
+                                    if (EvalConstStructParam(pd.Type, ie, unit) is { } stVal)
                                     {
-                                        rootScope.Params[pname] = stVal.Full.ToI64();
-                                        rootScope.WideParams[pname] = stVal.Full;
+                                        unit.Params[pname] = stVal.Full.ToI64();
+                                        unit.WideParams[pname] = stVal.Full;
                                         foreach (var (fname, fb) in stVal.Fields)
                                         {
                                             string fk = $"{pname}.{fname}";
-                                            rootScope.Params[fk] = fb.ToI64();
-                                            rootScope.WideParams[fk] = fb;
+                                            unit.Params[fk] = fb.ToI64();
+                                            unit.WideParams[fk] = fb;
                                         }
                                         continue;
                                     }
-                                    if (EvalParamBits(ie, rootScope, explicitTypeInfo, pd.Type) is ConstBits bv)
+                                    if (EvalParamBits(ie, unit, explicitTypeInfo, pd.Type) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
-                                        rootScope.Params[pname] = cb.ToI64();
-                                        rootScope.WideParams[pname] = cb;
+                                        unit.Params[pname] = cb.ToI64();
+                                        unit.WideParams[pname] = cb;
                                         cuParams.Add((pd, decl, cb, sm));
                                         continue;
                                     }
                                 }
-                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? ReportUnresolvedParameter(decl, pname, sm) : 0;
-                                rootScope.Params[pname] = val;
+                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, unit) ?? ReportUnresolvedParameter(decl, pname, sm) : 0;
+                                unit.Params[pname] = val;
                                 if (explicitWs is (uint ew, bool es))
-                                    rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
+                                    unit.WideParams[pname] = ConstBits.FromI64(val, ew, es);
                                 else if (explicitWs is (null, bool es2))
-                                    rootScope.WideParams[pname] = ConstBits.FromI64(val, 32, es2);
+                                    unit.WideParams[pname] = ConstBits.FromI64(val, 32, es2);
                             }
                         }
                         else if (m is NetDeclarationSyntax cuNd)
@@ -1543,7 +1601,7 @@ public sealed partial class UhdmElaborator
             {
                 rootScope.TimeUnitExp = fnTu;
                 rootScope.TimePrecExp = fnTp;
-                try { PreElaborateFunctionSignature(cuFd, rootScope, cuSm); }
+                try { PreElaborateFunctionSignature(cuFd, UnitView(cuFd), cuSm); }
                 finally { rootScope.TimeUnitExp = null; rootScope.TimePrecExp = null; }
             }
             foreach (var (cuExp, cuExpSm) in cuDpiExports)
@@ -1581,14 +1639,15 @@ public sealed partial class UhdmElaborator
                 {
                     foreach (var (nd, sm) in cuNets)
                     {
-                        var ti = ResolveDataType(nd.Type, rootScope, design, sm);
+                        var unit = UnitView(nd);
+                        var ti = ResolveDataType(nd.Type, unit, design, sm);
                         int netType = NetTypeFromToken(nd.NetType.Kind);
                         foreach (var decl in nd.Declarators.Nodes)
                         {
                             string name = decl.Name.ValueText;
-                            var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
-                            AttachAttributes(net, nd.Attributes, rootScope, sm);
-                            AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
+                            var net = EmitSignalDecl(unit, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
+                            AttachAttributes(net, nd.Attributes, unit, sm);
+                            AttachDriverDelay(net, nd.Delay, unit, sm, true);
                             AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(unitPkg, net, name, ie, sm));
@@ -1598,12 +1657,13 @@ public sealed partial class UhdmElaborator
                     }
                     foreach (var (dd, sm) in cuVars)
                     {
-                        var ti = ResolveDataType(dd.Type, rootScope, design, sm);
+                        var unit = UnitView(dd);
+                        var ti = ResolveDataType(dd.Type, unit, design, sm);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
-                            var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            var v = EmitSignalDecl(unit, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
                             MarkConstant(v, dd);
-                            AttachAttributes(v, dd.Attributes, rootScope, sm);
+                            AttachAttributes(v, dd.Attributes, unit, sm);
                         }
                     }
                     foreach (var (na, sm) in cuAliases)
@@ -1635,7 +1695,7 @@ public sealed partial class UhdmElaborator
             {
                 rootScope.TimeUnitExp = fnTu;
                 rootScope.TimePrecExp = fnTp;
-                try { ElaborateFunctionBody(cuFd, rootScope, cuSm); }
+                try { ElaborateFunctionBody(cuFd, UnitView(cuFd), cuSm); }
                 finally { rootScope.TimeUnitExp = null; rootScope.TimePrecExp = null; }
             }
 

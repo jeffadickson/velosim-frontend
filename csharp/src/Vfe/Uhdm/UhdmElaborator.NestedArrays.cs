@@ -15,11 +15,12 @@ public sealed partial class UhdmElaborator
         // Arrays that no narrower representation describes. Each dimension is an
         // ArrayVar whose only variable is the element: the next ArrayVar or the leaf.
         private readonly Dictionary<UhdmNode, NestedAxis[]> nestedAxes = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, TypeInfo> nestedLeaves = new(ReferenceEqualityComparer.Instance);
 
         // Declarator dimensions come first, then the dimensions of the type's own alias (7.4.5).
         private NestedAxis[]? NestedShape(DeclaratorSyntax decl, in TypeInfo type, ScopeContext scope, UhdmNode owner, SourceManager sm)
         {
-            if (decl.Initializer != null || type.Width < 1 || type.VarKind == UhdmObjectType.NamedEvent ||
+            if (decl.Initializer != null && owner.ObjectType == UhdmObjectType.ClassDefn || type.Width < 1 || type.VarKind == UhdmObjectType.NamedEvent ||
                 owner.ObjectType is not (UhdmObjectType.ClassDefn or UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or
                     UhdmObjectType.Package or UhdmObjectType.Begin or UhdmObjectType.NamedBegin or
                     UhdmObjectType.Function or UhdmObjectType.Task)) return null;
@@ -75,7 +76,6 @@ public sealed partial class UhdmElaborator
                     var row = db.Create(UhdmObjectType.ArrayVar);
                     row.Parent = level;
                     SetLoc(row, decl, sm);
-                    row.SetString("VpiName", name);
                     level.AddListRef("Variables", row);
                     level = row;
                 }
@@ -88,11 +88,62 @@ public sealed partial class UhdmElaborator
             SetLoc(element, decl, sm);
             level.AddListRef("Variables", element);
             nestedAxes[array] = axes;
+            nestedLeaves[array] = leaf;
             owner.AddListRef("Variables", array);
             scope.Decls[name] = array;
             NoteEscapedName(decl, array);
             scope.DeclTypes[name] = leaf;
+            // Procedural scopes decide themselves when a variable takes its start value.
+            if (decl.Initializer?.Expr is { } value && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package)
+                BindArrayValue(array, value, scope, sm);
             return array;
+        }
+
+        // The value of an array with this many dimensions left. Every pattern keeps its items apart, also a single one,
+        // because '{1} is an array with one element and 1 is not.
+        private UhdmNode NestedValue(ExpressionSyntax value, int dimensions, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            var written = StripParens(value);
+            if (dimensions > 0 && written is ConcatenationExpressionSyntax list) // The items are elements or arrays of them.
+            {
+                var parts = Values(UhdmVpi.VpiConcatOp);
+                foreach (var item in list.Expressions.Nodes) parts.AddListRef("Operands", NestedValue(item, dimensions - 1, scope, parts, sm));
+                return parts;
+            }
+            if (dimensions > 0 && written is AssignmentPatternExpressionSyntax { Pattern: SimpleAssignmentPatternSyntax simple })
+            {
+                var items = Values(UhdmVpi.VpiAssignmentPatternOp);
+                foreach (var item in simple.Items.Nodes) items.AddListRef("Operands", NestedValue(item, dimensions - 1, scope, items, sm));
+                return items;
+            }
+            if (dimensions > 0 && written is AssignmentPatternExpressionSyntax { Pattern: ReplicatedAssignmentPatternSyntax repeat })
+            {
+                var repeated = Values(UhdmVpi.VpiMultiConcatOp);
+                if (repeat.Items.Count != 1 || EvalConst(repeat.CountExpr, scope) is not (>= 1 and <= int.MaxValue and var count))
+                {
+                    AddError($"VFE_UNSUPPORTED_ROW_REPEAT {repeated.File}:{repeated.LineNo} expected one row and a positive constant count");
+                    return repeated;
+                }
+                var tag = db.Create(UhdmObjectType.Attribute);
+                tag.Parent = repeated;
+                tag.SetString("VpiName", "vfe.pattern.repeat_one");
+                repeated.AddListRef("Attributes", tag);
+                var size = MakeUIntConst(count);
+                size.Parent = repeated;
+                repeated.AddListRef("Operands", size);
+                repeated.AddListRef("Operands", NestedValue(repeat.Items.FirstNode!, dimensions - 1, scope, repeated, sm));
+                return repeated;
+            }
+            return dimensions > 0 ? AsSequence(value, () => LowerExpr(value, scope, owner, sm)) : LowerExpr(value, scope, owner, sm);
+
+            UhdmNode Values(int kind)
+            {
+                var values = db.Create(UhdmObjectType.Operation);
+                values.Parent = owner;
+                SetLoc(values, written, sm);
+                values.SetInt("VpiOpType", kind);
+                return values;
+            }
         }
 
         private static TypeInfo WithAxes(TypeInfo leaf, ReadOnlySpan<NestedAxis> axes)
@@ -134,6 +185,28 @@ public sealed partial class UhdmElaborator
             return found.Item1 is { } array && nestedAxes.TryGetValue(array, out var axes) && found.Item2 < axes.Length ? (array, found.Item2) : null;
         }
 
+        // A row with a type of its own has to have the element type of the array it goes to (7.6).
+        private void CheckRowTypes(ExpressionSyntax target, ExpressionSyntax value, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            if (NestedTarget(target, scope) is not { } place || !nestedLeaves.TryGetValue(place.Array, out var leaf)) return;
+            Visit(value);
+            void Visit(ExpressionSyntax part)
+            {
+                switch (StripParens(part))
+                {
+                    case AssignmentPatternExpressionSyntax pattern:
+                        if (pattern.Type is { } type && ResolveDataType(type, scope, owner, sm) is { AliasKind: not null } row &&
+                            (row.VarKind != leaf.VarKind || row.Width != leaf.Width || row.IsSigned != leaf.IsSigned))
+                            AddError($"VFE_UNSUPPORTED_ROW_TYPE {owner.File}:{owner.LineNo} incompatible typed pattern for {place.Array.Name}");
+                        if (pattern.Pattern is SimpleAssignmentPatternSyntax simple) foreach (var item in simple.Items.Nodes) Visit(item);
+                        break;
+                    case ConcatenationExpressionSyntax list:
+                        foreach (var item in list.Expressions.Nodes) Visit(item);
+                        break;
+                }
+            }
+        }
+
         // The answer of an array query function (20.7) that does not depend on the contents of the array.
         private long? NestedBound(string name, (UhdmNode Array, int Selected) target, long dimension)
         {
@@ -141,7 +214,9 @@ public sealed partial class UhdmElaborator
             if (name == "$unpacked_dimensions") return axes.Length;
             var leaf = target.Array;
             while (leaf.ObjectType == UhdmObjectType.ArrayVar && leaf.GetFieldList("Variables").FirstOrDefault() is { } inner) leaf = inner;
-            var element = TypeInfoFromTypespec(leaf.GetFieldRef("Typespec"), null);
+            // The type node alone can lack the separate packed dimensions.
+            var element = nestedLeaves.TryGetValue(target.Array, out var known) && known.PackedDims is { Length: > 0 }
+                ? known : TypeInfoFromTypespec(leaf.GetFieldRef("Typespec"), null);
             (long Left, long Right)[] packed = element.PackedDims is { Length: > 0 } ranges ? ranges
                 : element.HasExplicitRange ? [(element.Left, element.Right)]
                 : element.Width > 1 ? [(element.Width - 1, 0)] : [];

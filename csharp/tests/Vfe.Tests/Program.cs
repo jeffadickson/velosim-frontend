@@ -5816,11 +5816,12 @@ RunTest("runtime_alias_rows_and_activation_lifetime", () =>
     AssertEq(q.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
     var a=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
     AssertTrue(a.GetFieldBool("VpiAutomatic"),"activation");
-    AssertEq(a.GetFieldRef("Expr")!.GetFieldList("Operands").Count,2);
+    // An automatic array takes its start value by a statement each time the task runs.
+    var start=graph.GetFactory(UhdmObjectType.Assignment).Single(s=>s.GetFieldRef("Lhs")!.GetFieldRef("Actual_group")==a);
+    AssertEq(start.GetFieldRef("Rhs")!.GetFieldList("Operands").Count,2);
     var push=graph.GetFactory(UhdmObjectType.MethodTaskCall).Single(v=>v.Name=="push_back");
     AssertEq(push.GetFieldList("Tf_call_args").Single().GetFieldList("Operands").Count,1);
-    foreach (var bad in new[]{source.Replace("numbers'{","bytes'{"),source.Replace("numbers q[$]","numbers q[$:2]"),
-                              source.Replace("int a[][]","static int a[][]")})
+    foreach (var bad in new[]{source.Replace("numbers'{","bytes'{"),source.Replace("numbers q[$]","numbers q[$:2]")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"alias.sv")],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED"),
@@ -18189,11 +18190,11 @@ RunTest("unsolvable_constraints_are_refused_where_the_design_draws", () =>
 RunTest("nested_array_queries_describe_the_selected_dimension", () =>
 {
     var rt = ElabOk("""
-        module t; int f[0:65536][$], m[string][$], d[$][$]; logic [7:0] r[$][3:1][]; int x;
-          initial begin x = $size(f); x = $left(r, 2); x = $right(r[0]); x = $dimensions(r); x = $size(r, 4); x = $size(d); x = $size(m["a"]); end endmodule
+        module t; int f[0:65536][$], m[string][$], d[$][$]; logic [7:0] r[$][3:1][]; logic [7:0][3:0] p[][]; int x;
+          initial begin x = $size(f); x = $left(r, 2); x = $right(r[0]); x = $dimensions(r); x = $size(r, 4); x = $size(d); x = $size(m["a"]); x = $dimensions(p); end endmodule
         """, "queries.sv");
     var rights = rt.GetFactory(UhdmObjectType.Assignment).Where(a => a.LineNo == 2).Select(a => a.GetFieldRef("Rhs")!).ToArray();
-    AssertEq(string.Join(' ', rights.Select(n => n.ObjectType == UhdmObjectType.Constant ? n.GetFieldString("VpiValue").Split(':')[^1] : n.GetFieldList("Tf_call_args").Single().Name)), "65537 3 1 4 8 size size");
+    AssertEq(string.Join(' ', rights.Select(n => n.ObjectType == UhdmObjectType.Constant ? n.GetFieldString("VpiValue").Split(':')[^1] : n.GetFieldList("Tf_call_args").Single().Name)), "65537 3 1 4 8 size size 4");
     AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int d[$][$]; int x; initial x = $size(d, 2); endmodule", "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any(), "a row length needs a row");
 });
 
@@ -18780,6 +18781,105 @@ RunTest("formats_in_messages_of_the_elaboration", () =>
         "$info(\"%b|%o|%h|%4d|%-4d|%0b|%x\", K, K, C, C, C, C, K); endmodule", "info.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
     AssertTrue(result.TryGetValue(out var graph, out var error), $"{error?.Message}");
     AssertTrue(graph!.ElaborationMessages.Any(m => m.Contains("1010|12|00000005|   5|5   |101|a")), string.Join(" / ", graph.ElaborationMessages));
+});
+
+RunTest("queues_inside_other_arrays", () =>
+{
+    foreach (var use in new[] { "x = m[k][$];", "x = m[k][$-1];", "x = a[1][$];", "x = e[$][$];", "m[k].push_back(4);", "a[1].insert(0, x);", "d[1].push_front(x);", "m[k] = '{};", "m = '{};", "a[2] = '{1, 2};",
+        "e.push_back('{1, 2});", "s[$][1].a = 1;", "x = s[$][i].b;", "m[k].sort; x = m[k].size();", "foreach (m[i, j]) x += m[i][j];" })
+        ElabOk("module t; typedef struct packed { logic [5:0] a; logic [4:0] b; } r_t; int m[byte][$], a[3][$], d[][$], e[$][$], x, i; r_t [3:0] s[$]; byte k = -3; initial begin " + use + " end endmodule", use);
+});
+
+RunTest("methods_of_rows_without_parentheses", () =>
+{
+    foreach (var array in new[] { "m[int][]", "m[int][$]", "m[3][$]", "m[$][]" })
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; int {array}, n; function automatic int f(int a); int x = m[a].size; logic y = m[a].size != 0; return x; endfunction " +
+            "initial begin automatic int z = m[n].size; n = f(0); end endmodule", "rows.sv"), new ElaborationOptions { TopModule = "t" }).Database;
+        AssertEq(graph.Errors.Count(), 0, array);
+        var calls = graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c => c.Name == "size").ToList();
+        AssertEq(calls.Count, 3, array);
+        AssertTrue(calls.All(c => c.GetFieldRef("Prefix")!.ObjectType == UhdmObjectType.BitSelect), $"{array} keeps the index");
+    }
+});
+
+RunTest("start_values_and_patterns_of_nested_arrays", () =>
+{
+    foreach (var (array, count) in new[] { ("m[3][$] = '{'{1}, '{}, '{2, 3}}", 3), ("m[$][] = '{'{7}}", 1), ("m[][$] = '{2{'{4, 5}}}", 2), ("m[1:0][$] = '{{1}, {2}}", 2) })
+        foreach (var place in new[] { "int " + array + "; initial $display(\"%p\", m);", "initial begin static int " + array + "; $display(\"%p\", m); end", "initial begin int " + array + "; $display(\"%p\", m); end" })
+        {
+            var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {place} endmodule", "starts.sv"), new ElaborationOptions { TopModule = "t" }).Database;
+            AssertEq(graph.Errors.Count(), 0, place);
+            // A pattern with one item stays an array, so every value is an operation, not a number.
+            var value = graph.GetFactory(UhdmObjectType.ArrayVar).Select(a => a.GetFieldRef("Expr")).FirstOrDefault(e => e != null) ??
+                graph.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Rhs")).First(e => e != null)!;
+            AssertEq(value.ObjectType, UhdmObjectType.Operation, place);
+            var items = value.GetFieldList("Operands");
+            AssertTrue(items[^1].ObjectType == UhdmObjectType.Operation, place + " keeps its rows");
+            AssertEq((int)value.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp ? 2 : items.Count, count, place);
+        }
+    ElabOk("module t; int m[2][$] = '{'{1, 2}, '{}}; initial if ($bits(m[0]) == 32) $error(\"size\"); endmodule", "sizes");
+});
+
+RunTest("local_maps_start_as_copies", () =>
+{
+    foreach (var (type, rest) in new[] { ("int", "[int]"), ("string", "[int]"), ("int", "[string]"), ("logic [15:0]", "[int][]") })
+        foreach (var place in new[] { $"initial begin automatic {type} u{rest} = m; end", $"function automatic void f(); {type} u{rest} = m; endfunction initial f();" })
+        {
+            var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {type} m{rest}; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" }).Database;
+            AssertEq(graph.Errors.Count(), 0, place);
+            AssertTrue(graph.GetFactory(UhdmObjectType.Assignment).Any(a => a.GetFieldRef("Lhs")?.Name == "u" && a.GetFieldRef("Rhs")?.Name == "m"), place);
+        }
+    foreach (var place in new[] { "int u[int] = m;", "initial begin static int u[int] = m; end" })
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; int m[int]; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" }).Database
+            .Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), place + " is refused");
+});
+
+RunTest("packed_dimensions_behind_a_queue_in_a_fixed_array", () =>
+{
+    // The first two indexes select an array element. Only the third one selects bits.
+    var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int k; logic [4:0][3:0] q[0:1][$]; initial q[k][0] = q[k][1]; endmodule", "rows.sv"),
+        new ElaborationOptions { TopModule = "t" }).Database;
+    AssertEq(graph.Errors.Count(), 0, "errors");
+    AssertTrue(graph.GetFactory(UhdmObjectType.IndexedPartSelect).Count() == 0 && graph.GetFactory(UhdmObjectType.PartSelect).Count() == 0, "no part of an element");
+});
+
+RunTest("streams_of_packed_structures_in_objects", () =>
+    ElabOk("module t; typedef struct packed {logic [7:0] a, b;} s_t; class C; s_t f; endclass C c; initial begin c = new; $display(\"%h\", 16'({<<4{c.f}})); end endmodule", "stream.sv"));
+
+RunTest("packages_imported_by_the_compilation_unit", () =>
+    ElabOk("package p; typedef logic [7:0] byte_t; localparam int N = 3; endpackage import p::*; typedef byte_t [N-1:0] row_t; function automatic row_t f(byte_t b); return {N{b}}; endfunction " +
+        "module t; row_t r = f(5); if ($bits(r) != 24) $error(\"size\"); endmodule", "unit.sv"));
+
+RunTest("concatenations_as_items_of_patterns", () =>
+{
+    foreach (var target in new[] { "h.f", "f" })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; class c; logic [31:0] f[3]; endclass c h; logic [31:0] f[3]; logic [15:0] a, b; " +
+            $"initial {target} = '{{{{a, b}}, 5, {{2{{a}}}}}}; endmodule", "items.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        AssertTrue(result.TryGetValue(out _, out var error), $"{target}: {error?.Message}");
+    }
+});
+
+RunTest("defaults_of_constructor_arguments", () =>
+{
+    static string? Refused(string body, string call)
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; class b #(int N = 3); int x, y; {body} endclass class d extends b#(4); int z = 2; endclass b h; d e; int v; " +
+            $"function automatic int g(); return v++; endfunction initial begin {call} e = new; end endmodule", "new.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+        return result.TryGetValue(out _, out var error) ? null : error!.Message;
+    }
+    const string later = "function new(int n = N * 2, m = n + 1); x = n * 100 + m; endfunction";
+    foreach (var call in new[] { "h = new;", "h = new();", "h = new(1);", "h = new(.m(3));", "h = new(v > 2 ? v : 3);", "h = new((v != 0) ? {v[3:0], 2'd1} : v);" }) AssertEq(Refused(later, call), null, call);
+    AssertTrue(Refused(later, "h = new(g());")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a call would run twice");
+    AssertTrue(Refused("function new(int n = y); x = n; endfunction", "h = new;")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a default that reads the new object");
+});
+
+RunTest("clocking_skews_with_an_edge_are_refused", () =>
+{
+    foreach (var skew in new[] { "output negedge a", "output posedge #1 a", "default output negedge; output a" })
+        AssertTrue(!UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t(input logic clk); logic a; clocking cb @(posedge clk); {skew}; endclocking initial cb.a <= 1; endmodule", "skew.sv"),
+            new ElaborationOptions { TopModule = "t" }).ToResult().TryGetValue(out _, out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLOCKING_SKEW"), skew);
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

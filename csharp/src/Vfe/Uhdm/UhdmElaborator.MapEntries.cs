@@ -283,7 +283,7 @@ public sealed partial class UhdmElaborator
             return result;
         }
 
-        // Verilator accepts '{} for clearing a map. A zero-width scalar
+        // '{} clears a map, a queue or a dynamic array. A zero-width scalar
         // would lose the replacement operation and retain stale defaults.
         private UhdmNode EmptyMap(ExpressionSyntax syntax,UhdmNode parent,SourceManager sm)
         {

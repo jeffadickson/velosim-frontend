@@ -1988,6 +1988,34 @@ public sealed partial class UhdmElaborator
                 return pkgTypedefs.TryGetValue(entry.Package,out var types) && types.TryGetValue(name,out var result) ? result : null;
             }
             var unitScope = new ScopeContext { ScopeNode = rootScope.ScopeNode, Parent = rootScope, UnitType = Resolve };
+            ImportUnit(imports, unitScope);
+            return unitScope;
+        }
+
+        /// <summary>
+        /// The compilation unit as the declaration sees it, with the packages imported before it. They are read when a name
+        /// isn't one of the unit's own, because a package can need earlier declarations of the unit.
+        /// </summary>
+        private ScopeContext UnitView(SyntaxNode declaration)
+        {
+            if (!importsBefore.TryGetValue(declaration, out var imports)) return rootScope;
+            if (unitViews.TryGetValue(imports, out var view)) return view;
+            ScopeContext? imported = null;
+            return unitViews[imports] = new ScopeContext(rootScope, () =>
+            {
+                if (imported != null || !unitImportsReady) return imported;
+                imported = new ScopeContext();
+                ImportUnit(imports, imported);
+                foreach (var (name, entry) in UnitImportCandidates(imports))
+                    if (!entry.Ambiguous && pkgTypedefs.TryGetValue(entry.Package, out var types) && types.TryGetValue(name, out var type))
+                        imported.Typedefs[name] = type;
+                return imported;
+            });
+        }
+
+        /// <summary>Copies what the imports name into the scope, except what the compilation unit declares itself.</summary>
+        private void ImportUnit(PackageImportDeclarationSyntax[] imports, ScopeContext unitScope)
+        {
             foreach (var import in imports)
             foreach (var item in import.Items.Nodes)
             {
@@ -2034,7 +2062,6 @@ public sealed partial class UhdmElaborator
                         if (single ? c == requested : !rootScope.Checkers.Contains(c))
                             unitScope.Checkers.Add(c);
             }
-            return unitScope;
         }
 
         /// <summary>The package that each imported type name comes from. The imports array is shared by every instance of a module.</summary>
