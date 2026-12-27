@@ -3341,14 +3341,15 @@ public sealed partial class UhdmElaborator
                                 call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
                             else
                             {
-                                if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
-                                    TypePatterns(value,ElementType(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is { } own &&
-                                        (own.ObjectType==UhdmObjectType.ArrayVar || sequenceFormals.Contains(own)) ? own : LookupContainer(method.Left,scope)),0,sm);
                                 // An element that is an array itself keeps even a pattern of one item apart.
-                                bool row=call.Name is "push_back" or "push_front" or "insert" && method!=null &&
-                                    NestedTarget(method.Left,scope) is { } outer && outer.Selected+1<nestedAxes[outer.Array].Length;
+                                var rows=call.Name is "push_back" or "push_front" or "insert" && method!=null ? NestedTarget(method.Left,scope) : null;
+                                int levels=rows is { } outer ? nestedAxes[outer.Array].Length-outer.Selected-1 : 0;
+                                bool row=levels>0;
+                                if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
+                                    TypePatterns(value,ElementType(row ? rows!.Value.Array : call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is { } own &&
+                                        (own.ObjectType==UhdmObjectType.ArrayVar || sequenceFormals.Contains(own)) ? own : LookupContainer(method.Left,scope)),levels,sm);
                                 call.AddListRef("Tf_call_args",row ? StripParens(value) is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
-                                    ? NestedValue(value,NestedTarget(method!.Left,scope)!.Value.Array,NestedTarget(method.Left,scope)!.Value.Selected+1,scope,call,sm)
+                                    ? NestedValue(value,rows!.Value.Array,rows.Value.Selected+1,scope,call,sm)
                                     : AsSequence(value,()=>LowerMethodActual(value)) : LowerMethodActual(value));
                             }
                         }

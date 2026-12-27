@@ -47,4 +47,9 @@ The list of legal code that is still refused, in the order to do it, is in VeloS
 (`ElaborateSignature`, `VFE_UNSUPPORTED_ARRAY_SHAPE` for the typedef), bounded queues as arguments (`BindFormalType`), a module variable of an unnamed
 structure type with a queue inside (`VFE_UNSUPPORTED_RECORD`), `localparam m = e.size()`.
 
-Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. The next step is the first item of that list.
+Fixed after that, all found by Hunter: a pattern that goes into a queue of arrays of structures is typed by the innermost element (`TypePatterns` with the number
+of levels), expressions in properties, sequences and lets that name later instances are lowered again with their arguments (`AddLateSelect` keeps
+`letArgFrames`), and patterns for packed arrays in unpacked structures know their dimensions (`packedFieldAxes`, `MixedRecordPattern`).
+
+Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
+of that list.
