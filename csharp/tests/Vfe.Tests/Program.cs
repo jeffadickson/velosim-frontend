@@ -5042,7 +5042,7 @@ RunTest("sequence_input_keeps_default_cardinality", () =>
     AssertTrue(q.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray,"queue");
     AssertTrue(x.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray,"dynamic");
     AssertTrue(q.GetFieldRef("Expr")!.GetFieldList("Operands").Count==1 && x.GetFieldRef("Expr")!.Name=="__empty_queue__","cardinality");
-    foreach(var bad in new[]{"[$:4]","[$][]","[][$]"})
+    foreach(var bad in new[]{"[$:4]"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("[$]",bad),"formal.sv")],new ElaborationOptions{TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_SEQUENCE_FORMAL"),bad);
@@ -5181,7 +5181,7 @@ RunTest("default_template_only_executable_when_reached", () =>
 {
     const string src="class Entry; int value; endclass class C #(type T=int); T item; static function int f(); return 7; endfunction endclass "+
         "module t; C#(Entry) a; int n; initial n=8; endmodule";
-    foreach (var (use,live) in new[]{("int n; initial n=8;",false),("C#() b;",true),("int n; initial n=C::f();",true),("C#(int) c;",true)})
+    foreach (var (use,live) in new[]{("int n; initial n=8;",false),("C#() b;",true),("int n; initial n=C#()::f();",true),("C#(int) c;",true)})
     {
         var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("int n; initial n=8;",use))],new ElaborationOptions{TopModule="t"});
         AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "default");
@@ -18923,6 +18923,80 @@ RunTest("keyed_patterns_for_maps_of_arrays", () =>
         }
     AssertTrue(Graph("int m[int][2] = '{1: '{1, 2}, 1: '{3, 4}};").Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), "a key twice");
     AssertEq(Graph("int m[int][2] = '{1: '{1, 2}, default: '{default: 7}};").Errors.Count(), 0, "a default row");
+});
+
+RunTest("formals_that_are_arrays_of_arrays", () =>
+{
+    static ElaborationResult Graph(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {text} endmodule", "formals.sv"), new ElaborationOptions { TopModule = "t" });
+    foreach (var formal in new[] { "int q[$][2]", "int q[$][$]", "int q[][]", "int q[2][$]", "int q[string][2]", "int q[string][$]", "pair q[$]", "pairs q", "int q[$][2][3]" })
+        foreach (var direction in new[] { "input", "output", "inout", "ref" })
+        {
+            var graph = Graph($"typedef int pair[2]; typedef pair pairs[$]; function automatic void f({direction} {formal}); endfunction");
+            AssertEq(graph.Errors.Count(), 0, direction + " " + formal);
+            var function = graph.Database.GetFactory(UhdmObjectType.Function).Single(f => f.Name == "f");
+            AssertEq(function.GetFieldList("Io_decls").Count, 1, formal);
+            // The type of the argument is declared beside it.
+            AssertTrue(function.GetFieldList("Variables").Any(v => v.Name == "q" && v.ObjectType == UhdmObjectType.ArrayVar &&
+                v.GetFieldList("Attributes").Any(a => a.Name == "vfe.nested_formal.1")), formal);
+        }
+    AssertEq(Graph("function automatic int f; input int q[$][2]; f = q[0][1]; endfunction").Errors.Count(), 0, "the older style");
+    var calls = Graph("function automatic int f(int q[$][2] = '{'{1, 2}, '{3, 4}}); return q[1][1]; endfunction initial $display(f(), f('{'{5, 6}}));");
+    AssertEq(calls.Errors.Count(), 0, "defaults");
+    AssertTrue(calls.Database.GetFactory(UhdmObjectType.FuncCall).Where(c => c.Name == "f").All(c =>
+        c.GetFieldList("Tf_call_args") is [{ ObjectType: UhdmObjectType.Operation } rows] && rows.GetFieldList("Operands")[0].GetFieldList("Operands").Count == 2), "rows of a call");
+});
+
+RunTest("class_parameters_that_are_arrays_or_reals", () =>
+{
+    static ElaborationResult Graph(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {text} endmodule", "classes.sv"), new ElaborationOptions { TopModule = "t" });
+    static int Classes(ElaborationResult graph) => graph.Database.GetFactory(UhdmObjectType.ClassDefn).Count(c => c.GetFieldList("Variables").Any(v => v.Name == "x"));
+    foreach (var (parameter, first, second) in new[] {
+        ("int K[2] = '{4, 5}", "'{7, 8}", "'{8, 7}"), ("string K[2] = '{\"a\", \"b\"}", "'{\"c\", \"d\"}", "'{\"c\", \"e\"}"), ("real K = 1.5", "2.5", "2.25"),
+        ("bit [99:0] K = 5", "100'hf0000000000000000", "100'hf0000000000000001"), ("int K[$] = '{1, 2}", "'{3}", "'{3, 3}"), ("int K[2][2] = '{'{1, 2}, '{3, 4}}", "'{'{1, 2}, '{3, 5}}", "'{'{1, 2}, '{5, 3}}") })
+    {
+        var graph = Graph($"class c #({parameter}); int x; endclass c #({first}) a, b; c #({second}) d; c #({first}) e;");
+        AssertEq(graph.Errors.Count(), 0, parameter);
+        AssertTrue(Classes(graph) is 2 or 3, parameter + ": equal values name one class, " + Classes(graph));
+    }
+    AssertTrue(Graph("class c #(int K[2] = '{4, 5}); endclass c #('{1, 2, 3}) a;").Errors.Any(), "too many elements");
+    AssertTrue(Graph("class c #(int K[2] = '{4, 5}); endclass int v = 1; c #('{v, 2}) a;").Errors.Any(), "a variable in the value");
+});
+
+RunTest("bare_names_of_classes_with_parameters", () =>
+{
+    const string source = "module t; class C #(int P = 1); static int x; static function int f(); return x + C::x; endfunction endclass typedef C D; initial begin LEFT::x = 1; $display(LEFT::f()); end endmodule";
+    foreach (var (left, legal) in new[] { ("C", false), ("C#()", true), ("C#(2)", true), ("D", true) })
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText(source.Replace("LEFT", left), "names.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertEq(graph.Errors.Any(e => e.Contains("VFE_CLASS_TYPE names.sv:1")), !legal, left);
+        if (legal) AssertEq(graph.Errors.Count(), 0, left);
+    }
+});
+
+RunTest("real_constants_of_other_scopes", () =>
+{
+    static UhdmDatabase Graph(string text)
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "reals.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertEq(graph.Errors.Count(), 0, text);
+        return graph.Database;
+    }
+    static double Value(UhdmDatabase graph, string name) => double.Parse(graph.GetFactory(UhdmObjectType.ParamAssign).First(p => p.GetFieldRef("Lhs")?.Name == name)
+        .GetFieldRef("Rhs")!.GetFieldString("VpiValue").Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
+    const string package = "package p; typedef real number; localparam number A = 1.25; class c; localparam real B = 2.5; endclass endpackage localparam real U = 0.75; ";
+    foreach (var (text, value) in new[] { ("localparam real C = p::A * 2;", 2.5), ("import p::*; localparam real C = A * 2;", 2.5), ("localparam real C = U + 1;", 1.75),
+        ("localparam real C = p::c::B * 2;", 5.0), ("localparam p::number C = 1.5;", 1.5), ("localparam shortreal C = 0.1;", (double)0.1f) })
+        AssertEq(Value(Graph(package + "module t; " + text + " endmodule"), "C"), value, text);
+    AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; localparam real B = missing; endmodule", "reals.sv"), new ElaborationOptions { TopModule = "t" })
+        .Errors.Any(e => e.Contains("VFE_UNRESOLVED_PARAMETER")), "an unknown name isn't 0");
+});
+
+RunTest("slices_of_rows_keep_their_array", () =>
+{
+    var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int M[2][4]; int r[2]; int i; initial begin r = M[0][1:2]; r = M[i][i+:2]; end endmodule", "slices.sv"), new ElaborationOptions { TopModule = "t" });
+    AssertEq(graph.Errors.Count(), 0, "slices");
+    foreach (var kind in new[] { UhdmObjectType.PartSelect, UhdmObjectType.IndexedPartSelect })
+        AssertEq(graph.Database.GetFactory(kind).Single().GetFieldRef("Actual_group")?.GetFieldString("VpiDecompile"), "vfe.subarray:1", kind.ToString());
 });
 
 RunTest("local_maps_start_as_copies", () =>

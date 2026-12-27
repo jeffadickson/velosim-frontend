@@ -2051,6 +2051,7 @@ public sealed partial class UhdmElaborator
                         if (single ? u == requested : !rootScope.UnboundedParams.Contains(u))
                             unitScope.UnboundedParams.Add(u);
                 CopyMap(pkgStringParams, unitScope.StringParams, rootScope.StringParams);
+                CopyMap(pkgRealParams, unitScope.RealParams, rootScope.RealParams);
                 CopyMap(pkgParamPackedDims, unitScope.ParamPackedDims, rootScope.ParamPackedDims);
                 CopyMap(pkgConstArrays, unitScope.ConstArrays, rootScope.ConstArrays);
                 CopyMap(pkgStoredConstants, unitScope.StoredConstants, rootScope.StoredConstants);
@@ -2131,6 +2132,7 @@ public sealed partial class UhdmElaborator
             pkgParams[pkgName] = pscope.Params;
             pkgWideParams[pkgName] = pscope.WideParams;
             pkgStringParams[pkgName] = pscope.StringParams;
+            pkgRealParams[pkgName] = pscope.RealParams;
             pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
             pkgConstArrays[pkgName] = pscope.ConstArrays;
             pkgStoredConstants[pkgName] = pscope.StoredConstants;
@@ -2183,6 +2185,7 @@ public sealed partial class UhdmElaborator
                     }
                     case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
                     {
+                        pd = WithBasicType(pd, pscope);
                         bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
                         var explicitTypeInfo = ResolveExplicitParamType(pd.Type, pscope);
                         (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
@@ -2200,9 +2203,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                             {
-                                double rval = decl.Initializer?.Expr is { } rie
-                                    ? (EvalConstReal(rie, pscope) ?? (EvalConst(rie, pscope) is long rli ? (double)rli : 0.0))
-                                    : 0.0;
+                                double rval = RealParameterValue(decl, pname, pscope, def.Sm);
                                 EmitRealParameter(pscope, pnode, pd.Type, decl, pname, rval, isLocal, false, def.Sm);
                                 continue;
                             }
@@ -2460,6 +2461,7 @@ public sealed partial class UhdmElaborator
             Import(pkgWideParams, static scope => scope.WideParams);
             ImportNames(pkgUnboundedParams, static scope => scope.UnboundedParams);
             Import(pkgStringParams, static scope => scope.StringParams);
+            Import(pkgRealParams, static scope => scope.RealParams);
             Import(pkgParamPackedDims, static scope => scope.ParamPackedDims);
             Import(pkgConstArrays, static scope => scope.ConstArrays);
             Import(pkgStoredConstants, static scope => scope.StoredConstants);

@@ -78,7 +78,8 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record ClassFormal(string Name,TypeAssignmentSyntax? Type,DeclaratorSyntax? Value,
-            DataTypeSyntax? DataType,IntegralLayout Layout,bool IsExtent,bool IsString=false)
+            DataTypeSyntax? DataType,IntegralLayout Layout,bool IsExtent,bool IsString=false,
+            bool IsGeneral=false,bool IsLocal=false)
         {
             public ExpressionSyntax? Default=>Type?.Assignment?.Type ?? Value?.Initializer?.Expr;
         }
@@ -111,21 +112,23 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
+        private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm,bool general=false)
         {
             if (cls.Parameters?.Declarations is not { } list) return false;
             var ports=new List<ClassFormal>();
             DataTypeSyntax? lastValType = null;
             bool lastIsString = false;
+            bool local = false;
             foreach (var group in list.Nodes)
             {
-                if (group.Keyword.Kind==TokenKind.LocalParamKeyword) return false;
+                if (!group.Keyword.IsEmpty) local = group.Keyword.Kind==TokenKind.LocalParamKeyword;
+                if (local && !general) return false;
                 if (group is TypeParameterDeclarationSyntax {TypeRestriction:null} types)
                 {
                     lastValType = null;
                     lastIsString = false;
                     foreach (var t in types.Declarators.Nodes)
-                        ports.Add(new(t.Name.ValueText,t,null,null,default,false));
+                        ports.Add(new(t.Name.ValueText,t,null,null,default,false,IsLocal:local));
                 }
                 else if (group is ParameterDeclarationSyntax values)
                 {
@@ -146,30 +149,38 @@ public sealed partial class UhdmElaborator
                     {
                         foreach (var v in values.Declarators.Nodes)
                         {
-                            if (v.Dimensions.Count != 0) return false;
-                            ports.Add(new(v.Name.ValueText, null, v, effType, default, false, IsString: true));
+                            if (v.Dimensions.Count != 0 && !general) return false;
+                            ports.Add(new(v.Name.ValueText, null, v, effType, default, false, IsString: v.Dimensions.Count == 0,
+                                IsGeneral: v.Dimensions.Count != 0, IsLocal: local));
                         }
                     }
                     else if (ValueLayout(effType) is { } layout)
                     {
                         foreach (var v in values.Declarators.Nodes)
                         {
-                            if (v.Dimensions.Count!=0) return false;
+                            if (v.Dimensions.Count!=0 && !general) return false;
                             var name=v.Name.ValueText;
-                            ports.Add(new(name,null,v,effType,layout,IsClassExtent(cls,name)));
+                            // The type of a parameter without one is that of its value.
+                            bool whole=v.Dimensions.Count!=0 || general && layout.Inferred;
+                            ports.Add(new(name,null,v,effType,layout,!whole && IsClassExtent(cls,name),IsGeneral:whole,IsLocal:local));
                         }
+                    }
+                    else if (general)
+                    {
+                        foreach (var v in values.Declarators.Nodes)
+                            ports.Add(new(v.Name.ValueText,null,v,effType,default,false,IsGeneral:true,IsLocal:local));
                     }
                     else return false;
                 }
                 else return false;
             }
-            if (ports.Count>1 || ports.Count==1 && (ports[0].IsString || ports[0].Type?.Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax}))
+            if (ports.Count>1 || ports.Count==1 && (general || ports[0].IsString || ports[0].Type?.Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax}))
             {
                 if (ports.Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()!=ports.Count) return false;
                 var owner=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
                 typeTemplates.Add(owner,new(cls,parent,sm,null,null,ports.ToArray()));
                 defaultTemplates.Add(owner);
-                if (ports.Any(x=>x.Default==null)) requiredTemplates.Add(owner);
+                if (ports.Any(x=>x.Default==null && !x.IsLocal)) requiredTemplates.Add(owner);
                 return true;
             }
             if (ports.Count!=1 || ports[0].Type is not { } formal) return false;
@@ -416,8 +427,9 @@ public sealed partial class UhdmElaborator
         // Mixed ports and applied defaults share the single-port
         // type resolver. Supplied arguments use caller scope. Each omitted
         // argument sees only the declaration and earlier resolved formals.
-        private readonly record struct BoundPort(TypeInfo? Type,ConstBits? Value,bool Supplied,string? StrValue=null);
-        private sealed record TypeVector(BoundPort[] Values,string Key);
+        private readonly record struct BoundPort(TypeInfo? Type,ConstBits? Value,bool Supplied,string? StrValue=null,
+            ParameterDeclarationSyntax? General=null);
+        private sealed record TypeVector(BoundPort[] Values,string Key,ScopeContext Names);
         private readonly Dictionary<UhdmNode,TypeVector> boundVectors=new(ReferenceEqualityComparer.Instance);
 
         private TypeVector? TypeArguments(TypeTemplate template,ClassNameSyntax? use,ScopeContext caller,SourceManager sm)
@@ -431,12 +443,13 @@ public sealed partial class UhdmElaborator
                 int next=0;
                 foreach (var item in assignments.Nodes)
                 {
+                    while (ordered && next<args.Length && ports[next].IsLocal) next++;
                     if (ordered && item is OrderedParamAssignmentSyntax pos && next<args.Length && pos.Expr!=null)
                         args[next++]=pos.Expr;
                     else if (!ordered && item is NamedParamAssignmentSyntax named && named.Expr!=null)
                     {
                         int index=Array.FindIndex(ports,p=>p.Name==named.Name.ValueText);
-                        if (index<0 || args[index]!=null) return null;
+                        if (index<0 || ports[index].IsLocal || args[index]!=null) return null;
                         args[index]=named.Expr;
                     }
                     else return null;
@@ -461,6 +474,12 @@ public sealed partial class UhdmElaborator
                     keys[i]=identity.Name;
                     local.Typedefs.Add(port.Name,type.Value);
                 }
+                else if (port.IsGeneral)
+                {
+                    if (GeneralArgument(port,arg,site,source,template,local) is not { } bound) return null;
+                    values[i]=new(null,null,supplied!=null,General:bound.Declared);
+                    keys[i]=bound.Key;
+                }
                 else if (port.IsString)
                 {
                     if (EvalParamText(arg, site, rootScope.ScopeNode!, source) is not string strVal) return null;
@@ -479,7 +498,7 @@ public sealed partial class UhdmElaborator
                     local.WideParams.Add(port.Name,bits);
                 }
             }
-            return new(values,string.Join(",",keys));
+            return new(values,string.Join(",",keys),local);
         }
 
         private TypeInfo? BindTypeVector(ClassNameSyntax use,ScopeContext scope,SourceManager sm,
@@ -633,6 +652,7 @@ public sealed partial class UhdmElaborator
                 }
                 return;
             }
+            if (RegisterTypeTemplate(syntax,parent,sm,general:true)) return;
             AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} unsupported class parameter declaration or default");
         }
 
@@ -685,6 +705,8 @@ public sealed partial class UhdmElaborator
             }
             return null;
         }
+
+        private readonly HashSet<(string,int,string)> bareClassUses=[];
 
         private UhdmNode? ClassReceiver(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
         {
@@ -752,6 +774,16 @@ public sealed partial class UhdmElaborator
                     "mailbox" => MailboxType(null),
                     _ => null
                 };
+                // Outside a class, the bare name of a class with parameters names no class (8.25.1). An alias of it does.
+                if (owner?.Typespec?.GetFieldRef("Class_defn") is { } bare && bare.Name.Split("::")[^1]==alias.Identifier.ValueText &&
+                    (valueTemplates.ContainsKey(bare) || typeTemplates.ContainsKey(bare)) && !InClass(scope))
+                {
+                    var place=(sm.GetFileName(alias.Identifier.Location),sm.GetLineNumber(alias.Identifier.Location),bare.Name);
+                    // Constants are evaluated without the source first.
+                    if (place.Item2>0 && bareClassUses.Add(place))
+                        AddError($"VFE_CLASS_TYPE {place.Item1}:{place.Item2} class {alias.Identifier.ValueText} has parameters, write {alias.Identifier.ValueText}#()");
+                    return null;
+                }
             }
             else if (path.Left is ClassNameSyntax { Identifier.ValueText: "mailbox" } bareMb && scope.LookupTypedef("mailbox") == null)
             {
@@ -805,6 +837,7 @@ public sealed partial class UhdmElaborator
                     var bits=label.Bits;
                     return MakeWideOrIntConst(in bits,path,parent,sm);
                 }
+                if (env.RealParams.TryGetValue(name,out double real)) return RealConstant(real,path,parent,sm);
                 if (env.StringParams.ContainsKey(name))
                     return LowerExpr(new IdentifierNameSyntax(path is ScopedNameSyntax {Right:IdentifierNameSyntax text} ? text.Identifier :
                         ((MemberAccessExpressionSyntax)path).Name),env,parent,sm);
@@ -1496,6 +1529,7 @@ public sealed partial class UhdmElaborator
                     EmitTypeParameter(scope,cls,derived,derived.Name.ValueText,
                         ResolveDataType(derived.Assignment!.Type,scope,cls,sm),true,sm);
             }
+            List<MemberSyntax> generalParameters=[];
             if (typeTemplates.TryGetValue(cls,out var typeTemplate) && typeTemplate.Vector is { } formals)
             {
                 if (!boundVectors.TryGetValue(cls,out var bound))
@@ -1508,10 +1542,24 @@ public sealed partial class UhdmElaborator
                     }
                     boundVectors.Add(cls,bound);
                 }
+                // The base class and the members have to find the values and their parts.
+                var general=formals.Where(f=>f.IsGeneral).Select(f=>f.Name).ToHashSet(StringComparer.Ordinal);
+                bool Needed(string part)=>part.Contains('#') || general.Contains(part);
+                foreach (var (part,number) in bound.Names.Params) if (Needed(part)) scope.Params[part]=number;
+                foreach (var (part,bits) in bound.Names.WideParams) if (Needed(part)) scope.WideParams[part]=bits;
+                foreach (var (part,characters) in bound.Names.StringParams) if (Needed(part)) scope.StringParams[part]=characters;
+                foreach (var (part,number) in bound.Names.RealParams) if (Needed(part)) scope.RealParams[part]=number;
+                foreach (var (part,elements) in bound.Names.ConstArrays) if (Needed(part)) scope.ConstArrays[part]=elements;
+                foreach (var (part,constant) in bound.Names.StoredConstants) if (Needed(part)) scope.StoredConstants[part]=constant with {Scope=scope};
                 for (int i=0;i<formals.Length;i++)
                 {
                     var port=formals[i];
                     var actual=bound.Values[i];
+                    if (actual.General is { } member)
+                    {
+                        generalParameters.Add(new ParameterDeclarationStatementSyntax(default,member,default));
+                        continue;
+                    }
                     if (actual.Type is { } type)
                         EmitTypeParameter(scope,cls,port.Type!,port.Name,type,false,sm);
                     else if (actual.StrValue is { } sv)
@@ -1717,6 +1765,7 @@ public sealed partial class UhdmElaborator
                 ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>3,
                 _=>2
             }).ToList();
+            members.InsertRange(0,generalParameters);
             for (int position=0;position<members.Count;position++)
             {
                 var member=members[position];

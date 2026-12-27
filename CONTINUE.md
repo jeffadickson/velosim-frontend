@@ -26,7 +26,7 @@ turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for fin
 
 ## Tests before a merge
 
-In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (659 pass, about 2 to 5 minutes), and
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (664 pass, about 2 to 5 minutes), and
 `dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
 A change that VeloSim needs merges here first, and VeloSim's right after it.
 
@@ -36,5 +36,15 @@ Constant arrays of text, reals and records, constant queues and maps, packed row
 constant text are in. New in the evening: `localparam` arrays of classes become `const static` fields (`SplitConstantArrays`), static class arrays take start
 values, fields of a class may be arrays of queues or maps of arrays with a start value (`NestedShape`; a `rand` field keeps the shapes that constraints know),
 keyed patterns for maps of arrays (`NestedValue`), maps that start as a copy of another map, and array queries on fields of objects, records and virtual
-interfaces (`TryResolveStaticQueryAxes`, `SequenceQuery`). The list of legal code that is still refused, in the order to do it, is in VeloSim's CONTINUE.md. Front
-end parts of it: array parameters of a class (`RegisterValueTemplate`), queue arguments with fixed-array elements (`BindFormalType`), `localparam m = e.size()`.
+interfaces (`TryResolveStaticQueryAxes`, `SequenceQuery`).
+New at night: class parameters of every type (`UhdmElaborator.ClassParameters.cs`: arrays, reals, records and wide values become a `localparam` of the
+specialized class, and equal values name one class), formals that are arrays of arrays (`NestedFormal` declares the type as a hidden variable of the function
+with the attribute `vfe.nested_formal.1`, which VeloSim uses as the argument), slices of a row (`vfe.subarray:N` on the row under the range select), and
+real constants of packages, classes and the compilation unit (`EvalConstReal`, `RealConstant`, `BasicType` for names of real types). A real constant that can't be
+calculated is an error (`VFE_UNRESOLVED_PARAMETER`), it was 0 before. `C::x` outside a class is refused if `C` has parameters (8.25.1), `C#()::x` is right.
+
+The list of legal code that is still refused, in the order to do it, is in VeloSim's CONTINUE.md. Front end parts of it: functions that return arrays of arrays
+(`ElaborateSignature`, `VFE_UNSUPPORTED_ARRAY_SHAPE` for the typedef), bounded queues as arguments (`BindFormalType`), a module variable of an unnamed
+structure type with a queue inside (`VFE_UNSUPPORTED_RECORD`), `localparam m = e.size()`.
+
+Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. The next step is the first item of that list.

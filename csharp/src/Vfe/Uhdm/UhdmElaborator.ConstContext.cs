@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -539,6 +540,31 @@ public sealed partial class UhdmElaborator
             type is NamedTypeSyntax named && scope.LookupTypedef(ExtractNameText(named.Name)) is
                 { AliasKind: null, VarKind: UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar };
 
+        /// <summary>The keyword for a name that stands for a real or a string, so that its constants are what the name means.</summary>
+        private DataTypeSyntax BasicType(DataTypeSyntax type, ScopeContext scope)
+        {
+            if (type is not NamedTypeSyntax named || NamedType(named, scope) is not { AliasKind: null, AliasRange: null, AliasDims: null, InnerAxes: null, FixedRow: null } known) return type;
+            var (kind, word, text) = known.VarKind switch
+            {
+                UhdmObjectType.RealVar => (SyntaxKind.RealType, TokenKind.RealKeyword, "real"),
+                UhdmObjectType.ShortRealVar => (SyntaxKind.ShortRealType, TokenKind.ShortRealKeyword, "shortreal"),
+                UhdmObjectType.StringVar => (SyntaxKind.StringType, TokenKind.StringKeyword, "string"),
+                _ => default
+            };
+            return text is null ? type : new KeywordTypeSyntax(kind, MakeToken(word, text, type.FirstToken()?.Location ?? default));
+        }
+
+        private DataTypeSyntax? CastType(ExpressionSyntax target, ScopeContext scope) => target switch
+        {
+            DataTypeSyntax type => BasicType(type, scope),
+            NameSyntax name when BasicType(new NamedTypeSyntax(name), scope) is KeywordTypeSyntax type => type,
+            _ => null
+        };
+
+        private ParameterDeclarationSyntax WithBasicType(ParameterDeclarationSyntax declaration, ScopeContext scope) =>
+            BasicType(declaration.Type, scope) is var type && ReferenceEquals(type, declaration.Type) ? declaration
+                : new ParameterDeclarationSyntax(declaration.Keyword, type, declaration.Declarators);
+
         // An assignment pattern has no type of its own, so a parameter initializer
         // needs the declared packed dimensions and not only the total width.
         private ConstBits? EvalParamBits(ExpressionSyntax expr, ScopeContext scope,
@@ -726,6 +752,33 @@ public sealed partial class UhdmElaborator
 
         // A parameter without a value has no safe substitute. Report it and return a
         // placeholder that only lets elaboration continue to later errors.
+        private UhdmNode RealConstant(double value, SyntaxNode at, UhdmNode parent, SourceManager sm)
+        {
+            var constant = db.Create(UhdmObjectType.Constant);
+            constant.Parent = parent;
+            SetLoc(constant, at, sm);
+            constant.SetInt("VpiConstType", UhdmVpi.VpiRealConst);
+            constant.SetString("VpiValue", "REAL:" + value.ToString("R", CultureInfo.InvariantCulture));
+            constant.SetString("VpiDecompile", value.ToString("G", CultureInfo.InvariantCulture));
+            constant.SetInt("VpiSize", 64);
+            var type = db.Create(UhdmObjectType.RealTypespec);
+            type.Parent = constant;
+            constant.SetRef("Typespec", WrapRefTypespec(type, constant));
+            return constant;
+        }
+
+        private double RealParameterValue(DeclaratorSyntax decl, string name, ScopeContext scope, SourceManager sm)
+        {
+            if (decl.Initializer?.Expr is not { } value) return 0;
+            var saved = scope.ParameterSource;
+            scope.ParameterSource = sm;
+            try
+            {
+                return EvalConstReal(value, scope) ?? EvalConstBits(value, scope, null)?.ToDouble() ?? EvalConst(value, scope) ?? ReportUnresolvedParameter(decl, name, sm);
+            }
+            finally { scope.ParameterSource = saved; }
+        }
+
         private long ReportUnresolvedParameter(DeclaratorSyntax decl, string name, SourceManager sm)
         {
             if (ReportConstantFatal(decl, sm)) return 0;

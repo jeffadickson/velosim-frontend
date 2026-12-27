@@ -99,6 +99,40 @@ public sealed partial class UhdmElaborator
             return array;
         }
 
+        // A formal argument that is an array of arrays. Its type is declared like a variable of the function,
+        // which every reference in the body names. The formal itself keeps the type of the leaf.
+        private readonly Dictionary<UhdmNode, UhdmNode> nestedFormals = new(ReferenceEqualityComparer.Instance);
+
+        private TypeInfo? NestedFormal(UhdmNode io, DeclaratorSyntax decl, TypeInfo type, ScopeContext scope, SourceManager sm)
+        {
+            if (io.Parent is not { } function || NestedShape(decl, type, scope, function, sm) is not { } axes) return null;
+            io.SetRef("Typespec", WrapRefTypespec(type.Typespec, io));
+            var array = db.Create(UhdmObjectType.ArrayVar);
+            array.Parent = function;
+            SetLoc(array, decl, sm);
+            array.SetString("VpiName", io.Name);
+            array.SetString("VpiFullName", scope.HierPath + "." + io.Name);
+            var tag = db.Create(UhdmObjectType.Attribute);
+            tag.Parent = array;
+            tag.SetString("VpiName", "vfe.nested_formal.1");
+            array.AddListRef("Attributes", tag);
+            EmitNested(array, axes, type, io.Name, scope, function, WithoutInitializer(decl), sm);
+            nestedFormals[io] = array;
+            if (decl.Initializer?.Expr is { } value)
+            {
+                formalDefaultAst[io] = (value, scope, sm);
+                io.SetRef("Expr", NestedActual(value, array, scope, io, sm));
+            }
+            return nestedLeaves[array];
+        }
+
+        private UhdmNode NestedActual(ExpressionSyntax value, UhdmNode array, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            value = OrderedPattern(value, scope, sm);
+            TypePatterns(value, ElementType(array), nestedAxes[array].Length, sm);
+            return NestedValue(value, array, 0, scope, owner, sm);
+        }
+
         // The value of an array whose first dimensions are selected already. Every pattern keeps its items apart, also a single one,
         // because '{1} is an array with one element and 1 is not.
         private UhdmNode NestedValue(ExpressionSyntax value, UhdmNode array, int selected, ScopeContext scope, UhdmNode owner, SourceManager sm)

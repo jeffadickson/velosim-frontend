@@ -183,8 +183,11 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerActual(ExpressionSyntax value,UhdmNode formal,ScopeContext scope,UhdmNode call,
             SourceManager sm,Func<ExpressionSyntax,UhdmNode>? other)
         {
-            var type=UnwrapRefTypespec(formal.GetFieldRef("Typespec"));
             var inner=StripParens(value);
+            if (nestedFormals.TryGetValue(formal,out var rows))
+                return other==null || inner is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax
+                    ? NestedActual(value,rows,scope,call,sm) : other(value);
+            var type=UnwrapRefTypespec(formal.GetFieldRef("Typespec"));
             bool fixedArray=type?.ObjectType==UhdmObjectType.ArrayTypespec && type.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray;
             var element=type?.ObjectType==UhdmObjectType.ArrayTypespec ? PatternType(type) : null;
             if (element is not null)
