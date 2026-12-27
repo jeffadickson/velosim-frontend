@@ -788,6 +788,11 @@ public sealed partial class UhdmElaborator
                         }
                         if (w > 0) elemW = w;
                     }
+                    else if (scope.LookupDecl(idName)?.ObjectType == UhdmObjectType.StringVar ||
+                             scope.LookupDecl(idName) is null && scope.LookupStringParam(idName) is not null && !scope.IsPackedTextParameter(idName))
+                    {
+                        elemW = 8;
+                    }
                     else if (scope.LookupDecl(idName)?.ObjectType == UhdmObjectType.ArrayVar)
                     {
                         elemW = null;
@@ -2135,7 +2140,7 @@ public sealed partial class UhdmElaborator
 
         private static ConstBits StringToConstBits(string s)
         {
-            var bytes = Encoding.UTF8.GetBytes(s);
+            var bytes = TextBytes.Get(s);
             uint width = (uint)Math.Max(bytes.Length * 8, 8);
             var acc = ConstBits.Zero(width, false);
             foreach (byte b in bytes)
@@ -2536,6 +2541,10 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // The packed dimensions of the elements of a named array type, if an index has to be translated.
+        private static (long Left, long Right)[]? RowAxes(in TypeInfo array) =>
+            array.PackedDims is { Length: > 1 } rows ? rows : array.HasExplicitRange && array.Right != 0 ? [(array.Left, array.Right)] : null;
+
         private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope,
             SourceManager? source=null, DataTypeSyntax? overrideType=null)
         {
@@ -2546,6 +2555,7 @@ public sealed partial class UhdmElaborator
             bool es;
             UhdmNode? elemStructTs;
             List<(long L, long R)> rngs;
+            (long Left, long Right)[]? rowAxes = null;
             bool unpacked = decl.Dimensions.Count > 0;
             if (unpacked)
             {
@@ -2568,15 +2578,18 @@ public sealed partial class UhdmElaborator
                 es=arrayType.IsSigned;
                 elemStructTs=null;
                 rngs=[axis];
+                rowAxes=RowAxes(arrayType);
             }
             else if (effType is NamedTypeSyntax named && NamedType(named, scope) is { AliasKind: null or UhdmVpi.VpiStaticArray, InnerAxes: null, MapAlias: null } records &&
                 (records.AliasDims ?? (records.AliasRange is { } only ? [only] : null)) is { Length: > 0 } extents &&
-                UnwrapRefTypespec(records.Typespec) is { ObjectType: UhdmObjectType.StructTypespec } record && TypespecWidth(record) is > 0 and <= 65536 and var recordWidth)
+                UnwrapRefTypespec(records.Typespec) is { } record && (record.ObjectType == UhdmObjectType.StructTypespec || IsIntegralTypespec(record)) &&
+                TypespecWidth(record) is > 0 and <= 65536 and var recordWidth)
             {
-                elemStructTs = record;
+                elemStructTs = record.ObjectType == UhdmObjectType.StructTypespec ? record : null;
                 ew = (uint)recordWidth;
                 es = records.IsSigned;
                 rngs = [.. extents];
+                rowAxes = elemStructTs is null ? RowAxes(records) : null;
                 if (rngs.Any(range => Math.Abs((decimal)range.L - range.R) >= 131072)) return null;
                 unpacked = true;
                 initExpr = SelectedArm(initExpr, scope);
@@ -2607,7 +2620,7 @@ public sealed partial class UhdmElaborator
             var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs)
             {
                 IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType},
-                ElemDims=elemStructTs==null ? SelectAxes(effType,scope) : null
+                ElemDims=elemStructTs==null ? rowAxes ?? SelectAxes(effType,scope) : null
             };
             var input = PatternSource(initExpr, scope, out var slice);
             if (input is not null && slice is null && unpacked)
@@ -3209,7 +3222,8 @@ public sealed partial class UhdmElaborator
                             !TryEvalConstBits(character.Expr, scope, frame, depth + 1, out var place)) return false;
                         TraceUnknown(in place);
                         long at = place.ToI64();
-                        val = ConstBits.FromU64(at >= 0 && at < text.Length ? (byte)text[(int)at] : 0UL, 8, false);
+                        var bytes = TextBytes.Get(text);
+                        val = ConstBits.FromU64(at >= 0 && at < bytes.Length ? bytes[at] : 0UL, 8, false);
                         selIdx = 1;
                     }
                 }
@@ -5515,7 +5529,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (frame.Strings!=null && frame.Strings.TryGetValue(name,out var content))
                 {
-                    int bytes=Encoding.UTF8.GetByteCount(content);
+                    int bytes=TextBytes.Count(content);
                     if (loop.LoopList.LoopVariables.Nodes.Count()!=1) return ConstFlow.Abort;
                     if (bytes==0) return ConstFlow.Normal;
                     bounds.Add((0,bytes-1));

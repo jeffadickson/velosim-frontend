@@ -6,6 +6,7 @@ using System.Runtime.Intrinsics;
 using System.Text;
 using RailwayForge;
 using Vfe.Diagnostics;
+using Vfe.Text;
 
 namespace Vfe.Uhdm;
 
@@ -638,7 +639,7 @@ public readonly struct CapnpList
         if (elementSize != 2) throw new InvalidDataException($"Expected byte list for Cap'n Proto Text, got {elementSize}.");
         var bytes = reader.SliceBytes(segment, firstWord, Count);
         int len = bytes.Length > 0 && bytes[^1] == 0 ? bytes.Length - 1 : bytes.Length;
-        return Encoding.UTF8.GetString(bytes.Slice(0, len));
+        return TextBytes.Read(bytes.Slice(0, len));
     }
 
     public ulong ReadUInt64(int index)
@@ -737,13 +738,13 @@ public sealed class CapnpMessageWriter
 
     public void WriteText(int pointerWordIndex, ReadOnlySpan<char> text)
     {
-        int utf8Len = Encoding.UTF8.GetByteCount(text);
+        int utf8Len = TextBytes.Count(text);
         int byteCount = checked(utf8Len + 1);
         int wordCount = (byteCount + 7) >> 3;
         int startWord = AllocZeroWords(wordCount);
         byte[]? rented = utf8Len <= 256 ? null : new byte[utf8Len];
         Span<byte> utf8 = rented ?? stackalloc byte[utf8Len];
-        Encoding.UTF8.GetBytes(text, utf8);
+        TextBytes.Write(text, utf8);
         Span<byte> last = stackalloc byte[8];
         for (int w = 0; w < wordCount; w++)
         {

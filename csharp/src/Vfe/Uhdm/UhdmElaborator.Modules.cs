@@ -5186,16 +5186,15 @@ public sealed partial class UhdmElaborator
             pattern.Parent=parent;
             SetLoc(pattern,literal,sm);
             pattern.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
-            string text=literal.Literal.ValueText;
-            if (scope.LookupArrayDims(array.Name) is not {Dims.Length:1,TotalDepth:>0 and <=65536} shape ||
-                text.Any(ch=>ch>byte.MaxValue))
+            var text=TextBytes.Get(literal.Literal.ValueText);
+            if (scope.LookupArrayDims(array.Name) is not {Dims.Length:1,TotalDepth:>0 and <=65536} shape)
             {
-                AddError($"VFE_UNSUPPORTED_BYTE_LITERAL {pattern.File}:{pattern.LineNo} expected 8-bit characters and one fixed byte dimension through 65536 elements for {array.Name}");
+                AddError($"VFE_UNSUPPORTED_BYTE_LITERAL {pattern.File}:{pattern.LineNo} expected one fixed byte dimension through 65536 elements for {array.Name}");
                 return pattern;
             }
             for (int i=0;i<shape.TotalDepth;i++)
             {
-                var item=MakeUIntConst(i<text.Length ? (byte)text[i] : 0U,8,false);
+                var item=MakeUIntConst(i<text.Length ? text[i] : 0U,8,false);
                 item.Parent=pattern;
                 pattern.AddListRef("Operands",item);
             }

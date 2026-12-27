@@ -242,7 +242,11 @@ public sealed partial class UhdmElaborator
                                 mem.Type is not IntegerTypeSyntax ||
                                 !AddRecordArray(ts,tm,mti,decl,scope,ref totalWidth))
                             {
-                                if (!isUnion && su.Packed.IsEmpty && mti.Typespec is not null &&
+                                if (!isUnion && su.Packed.IsEmpty && MapMember(decl, mti, scope, tm, sm) is { } map)
+                                {
+                                    memberTypes[tm] = new MemberType(mti with { AliasKind = null, MapAlias = null }, decl, map);
+                                }
+                                else if (!isUnion && su.Packed.IsEmpty && mti.Typespec is not null &&
                                     decl.Dimensions.Count == 1 && decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax &&
                                     mti.AliasKind is null)
                                 {
@@ -1567,7 +1571,8 @@ public sealed partial class UhdmElaborator
                 {
                     var bts = db.Create(UhdmObjectType.ByteTypespec);
                     bts.Parent = owner;
-                    return new TypeInfo { Typespec = bts, Width = 8, IsSigned = false, IsTwoState = true, VarKind = UhdmObjectType.ByteVar };
+                    bts.SetBool("VpiSigned", true);
+                    return new TypeInfo { Typespec = bts, Width = 8, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ByteVar };
                 }
                 long width = PackedElementWidth(baseTi);
                 if (baseTi.PackedDims is not { Length: > 0 } dims || width == 1) return MakeVecType(width, false, baseTi.IsTwoState, owner);
@@ -1839,7 +1844,7 @@ public sealed partial class UhdmElaborator
                         string sn = sys.SystemIdentifier.ValueText;
                         if (sn is "$bits" or "$clog2" or "$size" or "$left" or "$right" or "$low" or "$high" or
                             "$increment" or "$dimensions" or "$unpacked_dimensions" or "$rtoi" or "$urandom" or "$random")
-                            return MakeVecType(32, true, true, owner);
+                            return MakeVecType(32, sn != "$urandom", true, owner);
                         if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
                             or "$asin" or "$asinh" or "$atan" or "$atan2" or "$atanh" or "$cosh" or "$hypot" or "$pow" or "$sinh" or "$tanh")
                         {

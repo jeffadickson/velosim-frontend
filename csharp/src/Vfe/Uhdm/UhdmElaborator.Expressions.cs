@@ -1173,6 +1173,24 @@ public sealed partial class UhdmElaborator
             return prefix;
         }
 
+        // `rows[1].items`, which a foreach loop parses as a name, as the member of an element of an array. Null for other names.
+        private static ExpressionSyntax? MemberOfElement(ExpressionSyntax name, ScopeContext scope)
+        {
+            if (name is not ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path) return null;
+            var owner = path.Left is IdentifierSelectNameSyntax { Selectors.Count: > 0 } element &&
+                scope.LookupDecl(element.Identifier.ValueText)?.ObjectType == UhdmObjectType.ArrayVar ? element : MemberOfElement(path.Left, scope);
+            if (owner is null) return null;
+            switch (path.Right)
+            {
+                case IdentifierNameSyntax member: return new MemberAccessExpressionSyntax(owner, path.Separator, member.Identifier);
+                case IdentifierSelectNameSyntax member:
+                    ExpressionSyntax part = new MemberAccessExpressionSyntax(owner, path.Separator, member.Identifier);
+                    foreach (var select in member.Selectors.Items) part = new ElementSelectExpressionSyntax(part, select);
+                    return part;
+                default: return null;
+            }
+        }
+
         // The class property that a path through an indexed or returned object ends at.
         private readonly Dictionary<UhdmNode, UhdmNode> pathStorage = new(ReferenceEqualityComparer.Instance);
 
@@ -1567,7 +1585,7 @@ public sealed partial class UhdmElaborator
                         cs.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
                         cs.SetString("VpiValue", "STRING:" + sv);
                         cs.SetString("VpiDecompile", sv);
-                        cs.SetInt("VpiSize", sv.Length * 8);
+                        cs.SetInt("VpiSize", TextBytes.Count(sv) * 8);
                         // A parameter declared as string remains a dynamic string
                         // even when its value is empty. Packed literals instead
                         // occupy at least one byte in a %s field.
@@ -1634,6 +1652,18 @@ public sealed partial class UhdmElaborator
                             lo>=0 && hi>=lo && hi<bits.Width)
                             return MakeWideOrIntConst(bits.Slice((uint)hi,(uint)lo),isn,parent,sm);
                     }
+                    // A character of a string parameter.
+                    if (declNode==null && isn.Selectors.Items is [{Selector:BitSelectSyntax place}] &&
+                        scope.LookupStringParam(baseName) is not null && !scope.IsPackedTextParameter(baseName))
+                    {
+                        var character=db.Create(UhdmObjectType.BitSelect);
+                        character.Parent=parent;
+                        SetLoc(character,isn,sm);
+                        character.SetString("VpiName",baseName);
+                        character.SetRef("Actual_group",LowerExpr(new IdentifierNameSyntax(isn.Identifier),scope,character,sm));
+                        character.SetRef("VpiIndex",LowerExpr(place.Expr,scope,character,sm));
+                        return character;
+                    }
                     if (declNode!=null && columns.ContainsKey(declNode))
                         AddError($"VFE_UNSUPPORTED_RECORD_ACCESS {declNode.File}:{declNode.LineNo} expected member of {baseName}");
                     return LowerSelectorsOnDecl(baseName, declNode, isn.Selectors.Items, isn, scope, parent, sm);
@@ -1661,6 +1691,7 @@ public sealed partial class UhdmElaborator
                             return LowerSelectorsOnDecl(recordArray.Name,recordArray,select.Selectors.Items,sc,scope,parent,sm);
                         return MakeRefObj(recordArray.Name,recordArray,parent);
                     }
+                    if (MemberOfElement(sc, scope) is { } elementMember) return LowerExpr(elementMember, scope, parent, sm);
                     if (sc.Separator.Kind == TokenKind.Dot)
                     {
                         if (sc.Right is IdentifierNameSyntax dotMember)
@@ -1996,7 +2027,7 @@ public sealed partial class UhdmElaborator
                                 scNode.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
                                 scNode.SetString("VpiValue", "STRING:" + hsv);
                                 scNode.SetString("VpiDecompile", hsv);
-                                scNode.SetInt("VpiSize", hsv.Length * 8);
+                                scNode.SetInt("VpiSize", TextBytes.Count(hsv) * 8);
                                 return scNode;
                             }
                             return MakeWideOrIntConst(in hBits, mae, parent, sm);
@@ -3403,10 +3434,16 @@ public sealed partial class UhdmElaborator
             _ => false,
         };
 
-        private bool IsSignedIntegral(ExpressionSyntax expr, ScopeContext scope, SourceManager sm) =>
-            LookupContainer(StripParens(expr), scope)?.ObjectType is not (UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet) &&
-            (StripParens(expr) is not IdentifierNameSyntax id || scope.LookupArrayDims(id.Identifier.ValueText) is null) &&
-            TryInferExprType(expr, scope, null, sm) is { IsSigned: true, AliasKind: null, Typespec: { } type } && IsIntegralTypespec(type);
+        // An operand of unknown type counts as signed: dropping its concatenation could change the value.
+        private bool MayBeSigned(ExpressionSyntax expr, ScopeContext scope, SourceManager sm)
+        {
+            var bare = StripParens(expr);
+            if (LookupContainer(bare, scope)?.ObjectType is UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet ||
+                bare is IdentifierNameSyntax id && scope.LookupArrayDims(id.Identifier.ValueText) is not null)
+                return false;
+            return TryInferExprType(expr, scope, null, sm) is not { } known ||
+                known is { IsSigned: true, AliasKind: null, Typespec: { } type } && IsIntegralTypespec(type);
+        }
 
         private UhdmNode LowerConcatList(SeparatedSyntaxList<ExpressionSyntax> exprs, SyntaxNode locSyn,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
@@ -3424,7 +3461,7 @@ public sealed partial class UhdmElaborator
             // IEEE 1800-2023 11.8.1: a concatenation is unsigned even when its only operand is
             // signed, and that operand keeps its own width. So it can't always stand in for it.
             if (active.Count == 1 && (locSyn is not ConcatenationExpressionSyntax ||
-                !TakesContextWidth(active[0]) && !IsSignedIntegral(active[0], scope, sm) ||
+                !TakesContextWidth(active[0]) && !MayBeSigned(active[0], scope, sm) ||
                 parent.ObjectType == UhdmObjectType.Operation && parent.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp))
                 return LowerExpr(active[0], scope, parent, sm);
             var op = db.Create(UhdmObjectType.Operation);
@@ -3608,7 +3645,7 @@ public sealed partial class UhdmElaborator
                     UhdmObjectType.RealTypespec or UhdmObjectType.ShortRealTypespec => true,
                 UhdmObjectType.ArrayTypespec => ts.GetFieldInt("VpiArrayType") switch
                 {
-                    UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray => true,
+                    UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray => true,
                     0 or UhdmVpi.VpiStaticArray => HasNoBitLayout(ts.GetFieldRef("Elem_typespec"), depth + 1),
                     _ => false,
                 },

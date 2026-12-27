@@ -379,6 +379,7 @@ public sealed partial class UhdmElaborator
         {
             type = UnwrapRefTypespec(type);
             if (type is not { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.ArrayTypespec }) return null;
+            if (associativeKeys.ContainsKey(type)) return MapValue(pattern, type, scope, parent, sm);
             if (!IsFlatRecord(type))
                 return type.ObjectType == UhdmObjectType.StructTypespec ? MixedRecordPattern(pattern, type, scope, parent, sm)
                     : MixedArrayPattern(pattern, type, 0, scope, parent, sm);

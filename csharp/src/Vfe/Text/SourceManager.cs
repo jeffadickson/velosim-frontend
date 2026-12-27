@@ -94,8 +94,16 @@ public sealed class SourceManager
     private static string ReadAllTextShared(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var sr = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
-        return sr.ReadToEnd();
+        using var sr = new StreamReader(fs, new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true), detectEncodingFromByteOrderMarks: true);
+        try { return sr.ReadToEnd(); }
+        catch (System.Text.DecoderFallbackException)
+        {
+            // Not UTF-8, such as Latin-1. The bytes of its strings are kept.
+            fs.Position = 0;
+            var bytes = new byte[fs.Length];
+            fs.ReadExactly(bytes);
+            return TextBytes.Read(bytes);
+        }
     }
 
     public SourceBuffer ReadSource(string path) =>

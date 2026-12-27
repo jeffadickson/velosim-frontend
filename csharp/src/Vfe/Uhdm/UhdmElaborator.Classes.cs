@@ -3037,7 +3037,7 @@ public sealed partial class UhdmElaborator
             parameter.SetString("VpiFullName",cls.Name+"."+name);
             parameter.SetInt("VpiConstType",UhdmVpi.VpiStringConst);
             parameter.SetString("VpiValue","STRING:"+value);
-            parameter.SetInt("VpiSize",value.Length*8);
+            parameter.SetInt("VpiSize",TextBytes.Count(value)*8);
             parameter.SetRef("Typespec",WrapRefTypespec(type,parameter));
             cls.AddListRef("Parameters",parameter);
             scope.DynamicTextParameters.Add(name);

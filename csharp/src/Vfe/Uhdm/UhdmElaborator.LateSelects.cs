@@ -36,7 +36,13 @@ public sealed partial class UhdmElaborator
         // Whether an expression selects from a name that no elaborated scope declares yet.
         private bool AwaitsInstance(ExpressionSyntax expr, ScopeContext scope)
         {
-            if (allInstancesKnown || letDepth > 0 || registering == expr || SelectedName(expr) is not { } receiver || receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })) return false;
+            return registering != expr && SelectedName(expr) is { } receiver && NamesLaterVariable(receiver, scope);
+        }
+
+        // Whether a dotted name is a variable of an interface or an instance that hasn't been elaborated yet.
+        private bool NamesLaterVariable(ExpressionSyntax receiver, ScopeContext scope)
+        {
+            if (allInstancesKnown || letDepth > 0 || receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })) return false;
             if (AwaitsClockedSignal(receiver, scope)) return true;
             List<string> path = [];
             if (!CollectDottedPartsEval(receiver, scope, path) || path.Count < 2 ||
