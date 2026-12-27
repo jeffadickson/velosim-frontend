@@ -50,6 +50,18 @@ public sealed partial class UhdmElaborator
             }
             if (map && !nestedAxes.ContainsKey(variable))
             {
+                if (HasMapDomain(variable) && StripParens(value) is AssignmentPatternExpressionSyntax {Type:null} pattern &&
+                    MapValue(pattern,variable,scope,variable,sm) is { } entries)
+                {
+                    variable.SetRef("Expr",entries);
+                    return false;
+                }
+                if (StripParens(value) is NameSyntax && LowerExpr(value,scope,variable,sm) is { } source &&
+                    LookupContainer(value,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray)
+                {
+                    variable.SetRef("Expr",source);
+                    return false;
+                }
                 AddError($"VFE_UNSUPPORTED_MAP_PATTERN {variable.File}:{variable.LineNo} expected keyed initializer for {variable.Name}");
                 return false;
             }

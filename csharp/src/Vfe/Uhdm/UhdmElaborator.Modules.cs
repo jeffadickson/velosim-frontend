@@ -4704,9 +4704,10 @@ public sealed partial class UhdmElaborator
                     return fresh;
                 }
                 // Fields of classes may be random, and the constraints know only the shapes below. So do maps of maps.
-                if (owner.ObjectType!=UhdmObjectType.ClassDefn && !isPort && !isNet && !recordColumn &&
+                if ((owner.ObjectType!=UhdmObjectType.ClassDefn || decl.Initializer!=null) && !isPort && !isNet && !recordColumn &&
                     NestedShape(decl,declared,evalScope,owner,sm) is { } levels &&
-                    levels.Any(level => level.Kind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray))
+                    (levels.Any(level => level.Kind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray) ||
+                        levels.Any(level => level.Kind == UhdmVpi.VpiStaticArray)))
                     return EmitNested(NewArray(),levels,declared,name,scope,owner,decl,sm);
                 var arr = db.Create(UhdmObjectType.ArrayVar);
                 arr.Parent = owner;
@@ -4976,6 +4977,10 @@ public sealed partial class UhdmElaborator
                         if (MatchesMapResult(arr,ti,call)) arr.SetRef("Expr",call);
                         else AddError($"VFE_MAP_RESULT_TYPE {arr.File}:{arr.LineNo} expected matching associative index and element for {name}");
                     }
+                    // A copy of another map.
+                    else if (owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope && StripParens(mapInit) is NameSyntax &&
+                        LowerExpr(mapInit,scope,arr,sm) is { } source && LookupContainer(mapInit,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray)
+                        arr.SetRef("Expr",source);
                     // The other values of a variable in a block become a statement, see InitializeArray.
                     else if (owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope)
                         AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");

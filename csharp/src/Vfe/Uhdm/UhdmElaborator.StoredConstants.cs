@@ -42,6 +42,32 @@ public sealed partial class UhdmElaborator
                 decl.Dimensions.Items.Any(d => d.Specifier is null or QueueDimensionSpecifierSyntax || AssociativeDomain(d, scope, owner, sm) is not null) ? resolved : null;
         }
 
+        /// <summary>
+        /// A constant array of a class is a static field that nothing can write. The other constants of the same declaration stay as they
+        /// are. Empty when there is no such array.
+        /// </summary>
+        private List<MemberSyntax> SplitConstantArrays(ParameterDeclarationSyntax constants, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            List<MemberSyntax> parts = [];
+            if (constants.Type is ImplicitTypeSyntax) return parts;
+            var groups = constants.Declarators.Nodes.ToLookup(decl => decl.Initializer is not null &&
+                (decl.Dimensions.Count > 0 || constants.Type is NamedTypeSyntax && StoredType(constants.Type, decl, scope, owner, sm) is not null));
+            if (!groups[true].Any()) return parts;
+            foreach (var decl in groups[false])
+                parts.Add(new ParameterDeclarationStatementSyntax(default, new ParameterDeclarationSyntax(constants.Keyword, constants.Type, List(decl)), default));
+            foreach (var decl in groups[true])
+            {
+                // Other constants can be calculated from its elements.
+                if (StoredType(constants.Type, decl, scope, owner, sm) is null && EvalConstArrayParam(constants, decl, scope, sm) is { } numbers) scope.ConstArrays[decl.Name.ValueText] = numbers;
+                var location = decl.Name.Location;
+                parts.Add(new ClassPropertyDeclarationSyntax(default, new TokenList([MakeToken(TokenKind.ConstKeyword, "const", location), MakeToken(TokenKind.StaticKeyword, "static", location)]),
+                    new DataDeclarationSyntax(default, default, constants.Type, List(decl), default)));
+            }
+            return parts;
+
+            static SeparatedSyntaxList<DeclaratorSyntax> List(DeclaratorSyntax decl) => new([decl]);
+        }
+
         /// <summary>Declares such a constant. The value given by an instance has the names of the caller, so they are replaced first.</summary>
         private bool StoreConstant(DataTypeSyntax type, DeclaratorSyntax decl, ExpressionSyntax? actual, ScopeContext? caller, ScopeContext scope,
             UhdmNode owner, SourceManager sm)
