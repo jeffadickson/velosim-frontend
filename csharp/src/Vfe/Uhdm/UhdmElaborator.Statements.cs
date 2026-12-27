@@ -893,6 +893,7 @@ public sealed partial class UhdmElaborator
                     // dimension in declaration order. Each inner loop sees
                     // the enclosing indices through its lexical parent.
                     var axes=fe.LoopList.LoopVariables.Nodes.ToArray();
+                    if (axes.Any(v=>v is EmptyIdentifierNameSyntax) && IsWholeConstant(fe.LoopList.ArrayName,scope)) DeclareWholeConstant(fe.LoopList.ArrayName,scope);
                     if (RecordPath(fe.LoopList.ArrayName,scope) is { } view) arrName=view.Name;
                     var storage=scope.LookupDecl(arrName);
                     if (storage!=null && columns.ContainsKey(storage) && arrName!=storage.Name &&

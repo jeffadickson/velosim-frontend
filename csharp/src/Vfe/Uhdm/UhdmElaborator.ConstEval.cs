@@ -1262,6 +1262,7 @@ public sealed partial class UhdmElaborator
         private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
         {
             if (expr==null || depth>32) return null;
+            if (StoredText(expr, scope, frame, depth) is { } stored) return stored;
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax p:
@@ -1305,6 +1306,7 @@ public sealed partial class UhdmElaborator
         private double? EvalConstReal(ExpressionSyntax? expr, ScopeContext scope, int depth = 0, Dictionary<string, double>? realLocals = null, ConstEvalFrame? frame = null)
         {
             if (expr is null || depth > 32) return null;
+            if (StoredReal(expr, scope, frame, depth) is { } stored) return stored;
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax p:
@@ -1778,6 +1780,41 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        /// <summary>The label that an enumeration gives to a value. Null for other types, and for a value without a label.</summary>
+        private static string? LabelOf(UhdmNode? type, in ConstBits value)
+        {
+            type = UnwrapRefTypespec(type);
+            if (type?.ObjectType != UhdmObjectType.EnumTypespec || value.Width is < 1 or > 64) return null;
+            ulong mask = ulong.MaxValue >> (int)(64 - value.Width), wanted = value.ToU64() & mask;
+            foreach (var label in type.GetFieldList("Enum_consts"))
+                if (label.GetFieldString("VpiValue") is { } text && text.StartsWith("UINT:", StringComparison.Ordinal) &&
+                    long.TryParse(text.AsSpan(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out long number) && ((ulong)number & mask) == wanted)
+                    return label.Name;
+            return null;
+        }
+
+        /// <summary>The enumeration that a constant expression has: a label, a parameter, a local variable, a cast or a call.</summary>
+        private UhdmNode? ConstantEnum(ExpressionSyntax value, ScopeContext scope, ConstEvalFrame? frame)
+        {
+            switch (StripParens(value))
+            {
+                case IdentifierNameSyntax { Identifier.ValueText: var name }:
+                    if (frame is not null && frame.Vars.ContainsKey(name)) return frame.EnumTypes is { } known && known.TryGetValue(name, out var local) ? local.Typespec : null;
+                    return scope.LookupDecl(name) is { ObjectType: UhdmObjectType.Parameter } parameter ? parameter.GetFieldRef("Typespec")
+                        : scope.LookupEnum(name)?.Node.Parent;
+                case ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax member }:
+                    EnsurePackageElaborated(package.Identifier.ValueText);
+                    if (pkgEnums.TryGetValue(package.Identifier.ValueText, out var labels) && labels.TryGetValue(member.Identifier.ValueText, out var label))
+                        return label.Node.Parent;
+                    return pkgDeclTypes.TryGetValue(package.Identifier.ValueText, out var types) && types.TryGetValue(member.Identifier.ValueText, out var type)
+                        ? type.Typespec : null;
+                case CastExpressionSyntax { Left: NamedTypeSyntax target }: return NamedType(target, scope)?.Typespec;
+                case CastExpressionSyntax { Left: IdentifierNameSyntax target }: return scope.LookupTypedef(target.Identifier.ValueText)?.Typespec;
+                case InvocationExpressionSyntax call: return CalledEnum(call, scope);
+                default: return null;
+            }
+        }
+
         // Constant subset of $sformatf. Require exact argument consumption
         // and preserve the operand width when computing decimal padding.
         private string? FormatConstText(InvocationExpressionSyntax call,ScopeContext scope,ConstEvalFrame? frame,int depth)
@@ -1913,7 +1950,8 @@ public sealed partial class UhdmElaborator
                     }
                     else if (EvalConstBits(arg, scope, frame, depth) is { Width: > 0 } pbits)
                     {
-                        if (pbits.Width <= 64)
+                        if (LabelOf(ConstantEnum(arg, scope, frame), pbits) is { } label) output.Append(label);
+                        else if (pbits.Width <= 64)
                             output.Append(pbits.IsSigned ? pbits.ToI64().ToString(culture) : pbits.ToU64().ToString(culture));
                         else
                         {
@@ -2466,8 +2504,8 @@ public sealed partial class UhdmElaborator
             decl.Dimensions.Items.Length == 0 && decl.Initializer?.Expr is { } init &&
             EvalConstStructParam(type, init, scope) is not null;
 
-        private string? TryEvalConstFormatParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl,
-            ScopeContext scope, DataTypeSyntax? overrideType = null)
+        private string? TryEvalConstFormatParam(DataTypeSyntax declared, DeclaratorSyntax decl,
+            ScopeContext scope)
         {
             if (decl.Initializer?.Expr is not { } initExpr) return null;
             var culture = CultureInfo.InvariantCulture;
@@ -2516,7 +2554,7 @@ public sealed partial class UhdmElaborator
                 return null;
             }
             if (decl.Dimensions.Items.Length == 0 &&
-                (overrideType ?? pd.Type) is NamedTypeSyntax { Name: IdentifierNameSyntax stName } &&
+                declared is NamedTypeSyntax { Name: IdentifierNameSyntax stName } &&
                 scope.LookupTypedef(stName.Identifier.ValueText) is { Typespec: { } stTs } &&
                 UnwrapToStructTypespec(stTs) is { } layout &&
                 initExpr is AssignmentPatternExpressionSyntax { Pattern: StructuredAssignmentPatternSyntax sKeyed })
@@ -2619,6 +2657,7 @@ public sealed partial class UhdmElaborator
             Array.Fill(elems, ConstBits.Zero(ew, es));
             var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs)
             {
+                Unpacked=unpacked || rowAxes != null || effType is NamedTypeSyntax && NamedType((NamedTypeSyntax)effType, scope)?.AliasRange != null,
                 IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType},
                 ElemDims=elemStructTs==null ? rowAxes ?? SelectAxes(effType,scope) : null
             };
@@ -3460,6 +3499,11 @@ public sealed partial class UhdmElaborator
                     break;
             }
             if (expr is null || depth > 256) { result = default; return false; }
+            if (StoredBits(expr, scope, frame, depth) is { } stored)
+            {
+                result = stored;
+                return true;
+            }
             if (frame==null && scope.ParameterSource is { } sm &&
                 expr is ScopedNameSyntax or InvocationExpressionSyntax &&
                 ClassConstant(expr,scope,sm) is ConstBits classBits)

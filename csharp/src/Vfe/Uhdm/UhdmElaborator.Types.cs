@@ -2053,6 +2053,7 @@ public sealed partial class UhdmElaborator
                 CopyMap(pkgStringParams, unitScope.StringParams, rootScope.StringParams);
                 CopyMap(pkgParamPackedDims, unitScope.ParamPackedDims, rootScope.ParamPackedDims);
                 CopyMap(pkgConstArrays, unitScope.ConstArrays, rootScope.ConstArrays);
+                CopyMap(pkgStoredConstants, unitScope.StoredConstants, rootScope.StoredConstants);
                 CopyMap(pkgDecls, unitScope.Decls, rootScope.Decls);
                 CopyMap(pkgDeclTypes, unitScope.DeclTypes, rootScope.DeclTypes);
                 CopyMap(pkgArrayDims, unitScope.ArrayDims, rootScope.ArrayDims);
@@ -2132,6 +2133,7 @@ public sealed partial class UhdmElaborator
             pkgStringParams[pkgName] = pscope.StringParams;
             pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
             pkgConstArrays[pkgName] = pscope.ConstArrays;
+            pkgStoredConstants[pkgName] = pscope.StoredConstants;
             pkgTypedefs[pkgName] = pscope.Typedefs;
             pkgDecls[pkgName] = pscope.Decls;
             pkgDeclTypes[pkgName] = pscope.DeclTypes;
@@ -2189,9 +2191,11 @@ public sealed partial class UhdmElaborator
                             string pname = decl.Name.ValueText;
                             if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                 pscope.ParamPackedDims[pname] = eti2.PackedDims;
+                            if (StoreConstant(pd.Type, decl, null, null, pscope, pnode, def.Sm)) continue;
                             if (EvalConstArrayParam(pd, decl, pscope) is { } carr)
                             {
                                 pscope.ConstArrays[pname] = carr;
+                                carr.Declared = (pd.Type, decl, pscope, pnode, def.Sm);
                                 continue;
                             }
                             if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
@@ -2458,6 +2462,7 @@ public sealed partial class UhdmElaborator
             Import(pkgStringParams, static scope => scope.StringParams);
             Import(pkgParamPackedDims, static scope => scope.ParamPackedDims);
             Import(pkgConstArrays, static scope => scope.ConstArrays);
+            Import(pkgStoredConstants, static scope => scope.StoredConstants);
             Import(pkgTypedefs, static scope => scope.Typedefs);
             Import(pkgDecls, static scope => scope.Decls);
             Import(pkgDeclTypes, static scope => scope.DeclTypes);

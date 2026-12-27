@@ -19,7 +19,7 @@ public sealed partial class UhdmElaborator
         }
 
         private bool BindArrayActual(ParameterDeclarationSyntax pd,DeclaratorSyntax decl,
-            ParameterActuals? values,int position,ScopeContext? caller,ScopeContext target,SourceManager sm)
+            ParameterActuals? values,int position,ScopeContext? caller,ScopeContext target,UhdmNode owner,DataTypeSyntax type,SourceManager sm)
         {
             string name=decl.Name.ValueText;
             if (decl.Dimensions.Count==0 || caller==null || values?.Find(name,position) is not { } expr)
@@ -85,7 +85,9 @@ public sealed partial class UhdmElaborator
             target.ConstArrays[name]=new LocalConstArray(width,signed,dims,elements,record)
             {
                 IntElements=pd.Type.Kind==SyntaxKind.IntType,
-                ElemDims=record==null ? SelectAxes(pd.Type,target) : null
+                ElemDims=record==null ? SelectAxes(pd.Type,target) : null,
+                Unpacked=true,
+                Declared=(type,decl,target,owner,sm)
             };
             return true;
         }

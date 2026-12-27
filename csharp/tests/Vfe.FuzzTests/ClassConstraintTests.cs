@@ -2421,8 +2421,16 @@ public sealed class ClassConstraintTests
             Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             string wanted=prefix+(x==y ? "B" : "A")+"12345678";
-            var value=Assert.Single(graph.GetFactory(UhdmObjectType.Constant),c=>c.GetFieldString("VpiValue")=="STRING:"+wanted);
-            Assert.Equal(UhdmObjectType.StringTypespec,value.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
+            // The instance reads its own array, which holds the caller's texts from the left bound to the right one.
+            var child=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="x");
+            var array=Assert.Single(child.GetFieldList("Variables"),v=>v.Name=="s");
+            Assert.True(array.GetFieldBool("VpiConstantVariable"));
+            var bounds=Assert.Single(array.GetFieldList("Ranges"));
+            string left=bounds.GetFieldRef("Left_expr")!.GetFieldString("VpiValue")!;
+            var held=array.GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(2,held.Count);
+            Assert.Equal("STRING:"+wanted,held[left.EndsWith(y ? ":2" : ":3") ? 0 : 1].GetFieldString("VpiValue"));
+            Assert.Equal(UhdmObjectType.StringVar,Assert.Single(array.GetFieldList("Variables")).ObjectType);
         },iter:FuzzConfig.IterCount,seed:FuzzConfig.Seed(456001),threads:1);
     }
 

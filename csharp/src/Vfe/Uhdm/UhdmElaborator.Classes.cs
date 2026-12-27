@@ -3154,6 +3154,10 @@ public sealed partial class UhdmElaborator
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax member } path: return (Member(path.Left, member.Identifier.ValueText), 0);
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax member } path:
                     return (Member(path.Left, member.Identifier.ValueText), AxesOf(member.Selectors.Count));
+                case ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax shared }:
+                    return (PackageDeclaration(package.Identifier.ValueText, shared.Identifier.ValueText), 0);
+                case ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax package, Right: IdentifierSelectNameSyntax shared }:
+                    return (PackageDeclaration(package.Identifier.ValueText, shared.Identifier.ValueText), AxesOf(shared.Selectors.Count));
                 case ElementSelectExpressionSyntax element:
                 {
                     var (declaration, selects) = ReceiverStep(element.Left, scope);

@@ -1,0 +1,37 @@
+# How to carry on
+
+For whoever goes on with this work without having seen it. Each commit brings its part up to date. Keep the parts of others that still hold.
+
+## What this repository is
+
+The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on; `cpp/` and `rust/` are paused, and what they miss is collected in issue #58
+(see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
+turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
+
+## Where things are in `csharp/src/Vfe/Uhdm`
+
+- `UhdmElaborator.*.cs` is one class in parts. `Modules.cs` declares instances, variables and parameters. `Expressions.cs` lowers expressions (`LowerExpr`),
+  `Statements.cs` statements, `Classes.cs` classes, `Types.cs` types (`ResolveDataType`, `TryInferExprType`).
+- `ConstEval.cs` calculates constants: `EvalConstBits`, `EvalConstString`, `FormatConstText` for `$sformatf` with constant arguments. Its text must be the same as
+  what the model prints at run time.
+- `StoredConstants.cs`: constant arrays of text, reals and records, queues and maps are variables that nothing can write (`VpiConstantVariable`).
+  Constant arrays of numbers are folded into their uses, and get such a variable only when they are used as a whole (`DeclareWholeConstant`).
+- A folded value has lost its type. Where the label or the fields matter (system tasks, `name()`), the constant gets a `Typespec`: `KeepReturnedEnum`, `FieldType`.
+
+## Rules
+
+- Anything not supported must give a clear `VFE_...` error, never a wrong value and never a crash.
+- Legal code should run, also where Verilator refuses it. Illegal code should be refused.
+- The native build (`dotnet publish` without `-p:EnableAot=false`) must write the same graphs as the .NET one.
+
+## Tests before a merge
+
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (658 pass, about 2 to 5 minutes), and
+`dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
+A change that VeloSim needs merges here first, and VeloSim's right after it.
+
+## State on 2026-12-26
+
+Constant arrays of text, reals and records, constant queues and maps, packed rows with `type'{...}`, `foreach (a[, k])` over constant arrays, and labels in
+constant text are in. The list of legal code that is still refused, in the order to do it, is in VeloSim's CONTINUE.md. Front end parts of it: `localparam`
+arrays in classes (`StoreConstant` leaves out `ClassDefn`), static class arrays with a start value, keyed patterns for maps of arrays, `localparam m = e.size()`.

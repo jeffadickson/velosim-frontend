@@ -216,13 +216,14 @@ public sealed partial class UhdmElaborator
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
                             if (!isLocal) paramPos++;
+                            if (StoreConstant(effType, decl, isLocal ? null : actuals?.Find(pname, curPos), callerScope, scope, inst, sm)) continue;
                             if (BindTextArray(pd,decl,isLocal ? null : actuals?.Find(pname,curPos),callerScope,scope,sm)) continue;
 
                             bool isRealType = effType.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType;
                             bool overridden = false;
                             if (!isLocal)
                             {
-                                if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) continue;
+                                if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,inst,effType,sm)) continue;
                                 if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { BindTextParameter(scope,inst,effType,decl,sov,isLocal,true,sm,explicitWs); continue; }
                                 if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { BindTextParameter(scope,inst,effType,decl,osov,isLocal,true,sm,explicitWs); continue; }
                                 if (namedRealOverrides is not null && namedRealOverrides.TryGetValue(pname, out double rov))
@@ -290,9 +291,10 @@ public sealed partial class UhdmElaborator
                             if (EvalConstArrayParam(pd, decl, scope, sm, effType) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
+                                carr.Declared = (effType, decl, scope, inst, sm);
                                 continue;
                             }
-                            if (TryEvalConstFormatParam(pd, decl, scope, effType) is string fmtVal)
+                            if (TryEvalConstFormatParam(effType, decl, scope) is string fmtVal)
                             {
                                 scope.FormatParams[pname] = fmtVal;
                                 if (!HasPackedParamValue(decl, effType, scope)) continue;
@@ -696,12 +698,13 @@ public sealed partial class UhdmElaborator
                     RequireInterface(operand,flatMembers,scope,inst,sm,depth);
                 if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                     scope.ParamPackedDims[pname] = eti2.PackedDims;
+                if (StoreConstant(pd.Type, decl, isLocal ? null : actuals?.Find(pname, curPos), callerScope, scope, inst, sm)) return;
                 if (BindTextArray(pd,decl,isLocal ? null : actuals?.Find(pname,curPos),callerScope,scope,sm)) return;
 
                 bool isRealType = pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType;
                 if (!isLocal)
                 {
-                    if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) return;
+                    if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,inst,pd.Type,sm)) return;
                     if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { BindTextParameter(scope,inst,pd.Type,decl,sov,isLocal,true,sm,explicitWs); return; }
                     if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { BindTextParameter(scope,inst,pd.Type,decl,osov,isLocal,true,sm,explicitWs); return; }
                     if (namedRealOverrides is not null && namedRealOverrides.TryGetValue(pname, out double rov))
@@ -769,9 +772,10 @@ public sealed partial class UhdmElaborator
                 if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                 {
                     scope.ConstArrays[pname] = carr;
+                    carr.Declared = (pd.Type, decl, scope, inst, sm);
                     return;
                 }
-                if (TryEvalConstFormatParam(pd, decl, scope) is string fmtVal)
+                if (TryEvalConstFormatParam(pd.Type, decl, scope) is string fmtVal)
                 {
                     scope.FormatParams[pname] = fmtVal;
                     if (!HasPackedParamValue(decl, pd.Type, scope)) return;
@@ -2577,7 +2581,7 @@ public sealed partial class UhdmElaborator
                     scope.ConstArrays[name] = array;
                     continue;
                 }
-                if (TryEvalConstFormatParam(pd, decl, scope) is string format)
+                if (TryEvalConstFormatParam(pd.Type, decl, scope) is string format)
                 {
                     scope.FormatParams[name] = format;
                     if (!HasPackedParamValue(decl, pd.Type, scope)) continue;
@@ -2640,12 +2644,14 @@ public sealed partial class UhdmElaborator
                 string pname = d.Name.ValueText;
                 if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                     scope.ParamPackedDims[pname] = eti2.PackedDims;
+                if (StoreConstant(pd.Type, d, null, null, scope, owner, sm)) continue;
                 if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
                 {
                     scope.ConstArrays[pname] = carr;
+                    carr.Declared = (pd.Type, d, scope, owner, sm);
                     continue;
                 }
-                if (TryEvalConstFormatParam(pd, d, scope) is string gfmt)
+                if (TryEvalConstFormatParam(pd.Type, d, scope) is string gfmt)
                 {
                     scope.FormatParams[pname] = gfmt;
                     if (!HasPackedParamValue(d, pd.Type, scope)) continue;
