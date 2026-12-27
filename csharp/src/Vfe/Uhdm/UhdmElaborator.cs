@@ -166,10 +166,14 @@ public sealed partial class UhdmElaborator
         // Only compare known two-state int leaves. Width alone cannot
         // distinguish a four-state vector from an int parameter.
         public bool IntElements { get; init; }
+        // Without this the dimensions are packed, and the whole is one vector.
+        public bool Unpacked { get; init; }
         // Packed dimensions of one element, only when a select on its bits needs them.
         public (long Left, long Right)[]? ElemDims { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
+        // Its declaration, unless it belongs to a constant function. A use of the whole array needs it.
+        public (DataTypeSyntax Type, DeclaratorSyntax Name, ScopeContext Scope, UhdmNode Owner, SourceManager Sm)? Declared { get; set; }
         // The bits of each element that a constant function hasn't stored yet. Null: none.
         public ConstBits[]? Unset;
         public readonly long Dim0Left;
@@ -260,6 +264,7 @@ public sealed partial class UhdmElaborator
             _constArrays = unit.ConstArrays;
             _formatParams = unit.FormatParams;
             _textArrays = unit.TextArrays;
+            _storedConstants = unit.StoredConstants;
             _paramPackedDims = unit.ParamPackedDims;
             _decls = unit.Decls;
             _declTypes = unit.DeclTypes;
@@ -324,6 +329,11 @@ public sealed partial class UhdmElaborator
             _formatParams.Find(name, out var s) ? s :
             _decls.Has(name) || _constArrays.Has(name) || _params.Has(name) ? null :
             Parent?.LookupFormatParam(name);
+        private ScopeMap<StoredConstant>? _storedConstants;
+        public ScopeMap<StoredConstant> StoredConstants => _storedConstants ??= new();
+        public StoredConstant? LookupStoredConstant(string name) =>
+            _storedConstants.Find(name, out var value) ? value :
+            _decls.Has(name) || _constArrays.Has(name) || _params.Has(name) || _stringParams.Has(name) ? null : Parent?.LookupStoredConstant(name);
         private ScopeMap<TextArray>? _textArrays;
         public ScopeMap<TextArray> TextArrays => _textArrays ??= new();
         public TextArray? LookupTextArray(string name) =>
@@ -1513,12 +1523,18 @@ public sealed partial class UhdmElaborator
                                 string pname = decl.Name.ValueText;
                                 if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                     unit.ParamPackedDims[pname] = eti2.PackedDims;
+                                if (StoredType(pd.Type, decl, unit, design, sm) is { } stored)
+                                {
+                                    RememberConstant(stored, decl, unit);
+                                    cuVars.Add((ConstantVariable(pd.Type, decl), sm));
+                                    continue;
+                                }
                                 if (EvalConstArrayParam(pd, decl, unit,sm) is { } carr)
                                 {
                                     unit.ConstArrays[pname] = carr;
                                     continue;
                                 }
-                                if (TryEvalConstFormatParam(pd, decl, unit) is string fmtVal)
+                                if (TryEvalConstFormatParam(pd.Type, decl, unit) is string fmtVal)
                                 {
                                     unit.FormatParams[pname] = fmtVal;
                                     if (!HasPackedParamValue(decl, pd.Type, unit)) continue;

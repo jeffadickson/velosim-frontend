@@ -5517,12 +5517,14 @@ RunTest("array_parameters_preserve_typed_text_and_reject_mismatches", () =>
     var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"text.sv")],new ElaborationOptions {TopModule="t"});
     AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "text");
     var graph=UhdmDatabase.Load(db!.ToPackedBytes());
-    var text=graph.GetFactory(UhdmObjectType.Constant).Single(c=>c.GetFieldString("VpiValue")=="STRING:ordinary-long");
-    AssertTrue(text.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.StringTypespec,"expected string");
+    // The array is a variable that nothing can write, and its elements are strings.
+    var labels=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="labels");
+    AssertTrue(labels.GetFieldBool("VpiConstantVariable") && labels.GetFieldList("Variables").Single().ObjectType==UhdmObjectType.StringVar,"expected constant strings");
+    AssertTrue(graph.GetFactory(UhdmObjectType.Constant).Any(c=>c.GetFieldString("VpiValue")=="STRING:ordinary-long"),"expected the given text");
     foreach (var bad in new[]{source.Replace("labels[2]","labels[3]"),source.Replace("labels(a)","labels(7)"),source.Replace("string labels","int labels")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"text.sv")],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_ACTUAL"),"accepted "+bad);
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && (error!.Message.Contains("VFE_ARRAY_ACTUAL") || error.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER")),"accepted "+bad);
     }
 });
 

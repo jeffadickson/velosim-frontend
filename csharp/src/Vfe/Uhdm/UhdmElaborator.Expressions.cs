@@ -1242,6 +1242,22 @@ public sealed partial class UhdmElaborator
                 ? labels : null;
         }
 
+        /// <summary>The type of a member of a variable, a parameter or a type.</summary>
+        private UhdmNode? FieldType(UhdmNode? owner, string field)
+        {
+            var record = UnwrapToStructTypespec(owner) ?? UnwrapToStructTypespec(owner?.GetFieldRef("Typespec"));
+            return UnwrapRefTypespec(record?.GetFieldList("Members").FirstOrDefault(member => member.Name == field)?.GetFieldRef("Typespec"));
+        }
+
+        // A signed constant has a type already. The label matters where the value is printed or asked for its name.
+        private void KeepReturnedEnum(UhdmNode constant, InvocationExpressionSyntax call, ScopeContext scope, UhdmNode parent)
+        {
+            if ((constant.GetFieldRef("Typespec") is null ||
+                 parent.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall or UhdmObjectType.MethodFuncCall) &&
+                CalledEnum(call, scope) is { } labels)
+                constant.SetRef("Typespec", WrapRefTypespec(labels, constant));
+        }
+
         // A common enum requires declaration identity, not just equal widths
         // and encodings. A plain numeric arm removes the nominal domain.
         private static UhdmNode? EnumDomain(UhdmNode value)
@@ -1256,6 +1272,7 @@ public sealed partial class UhdmElaborator
             RuntimeHelpers.EnsureSufficientExecutionStack();
             if (expr is null) return MakeUIntConst(0);
             if (drawCaller != null && CallerValue(expr, parent, sm) is { } callerValue) return callerValue;
+            DeclareWholeConstants(expr, scope);
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
@@ -1597,9 +1614,15 @@ public sealed partial class UhdmElaborator
                         }
                         return cs;
                     }
-                    if (scope.LookupConstArray(name) is { } carr &&
-                        LowerConstArrayPattern(carr, id, parent, sm) is { } carrPat)
-                        return carrPat;
+                    if (scope.LookupConstArray(name) is { } carr)
+                    {
+                        if (ReadsWholeArray(parent))
+                        {
+                            DeclareWholeConstant(id, scope);
+                            if (scope.LookupDecl(name) != null) return LowerExpr(id, scope, parent, sm);
+                        }
+                        if (LowerConstArrayPattern(carr, id, parent, sm) is { } carrPat) return carrPat;
+                    }
                     // A bare, zero-argument class function is a call. Local
                     // declarations (including the function result) win above.
                     if (scope.LookupFunction(name) is {ObjectType:UhdmObjectType.Function,
@@ -1723,9 +1746,15 @@ public sealed partial class UhdmElaborator
                         var c = MakeWideOrIntConst(in wbSc, sc, parent, sm);
                         if (sc.Separator.Kind == TokenKind.DoubleColon &&
                             TryInferExprType(sc, scope, parent, sm) is { Typespec: { } scTs } &&
-                            UnwrapRefTypespec(scTs) is { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec } unwrappedTs)
+                            UnwrapRefTypespec(scTs) is { } unwrappedTs && (unwrappedTs.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec ||
+                            unwrappedTs.ObjectType == UhdmObjectType.EnumTypespec && parent.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall))
                             c.SetRef("Typespec", WrapRefTypespec(unwrappedTs, c));
-                        return c;
+                        else if (sc is { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax home, Right: IdentifierNameSyntax label } &&
+                            parent.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall && pkgEnums.TryGetValue(home.Identifier.ValueText, out var labels) &&
+                            labels.TryGetValue(label.Identifier.ValueText, out var known) && known.Node.Parent is { ObjectType: UhdmObjectType.EnumTypespec } names)
+                            c.SetRef("Typespec", WrapRefTypespec(names, c));
+                        return sc is { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierSelectNameSyntax element } &&
+                            ConstantArray(sc, scope, out _) is { } elements ? WithElementType(c, elements, element.Selectors.Items, parent) : c;
                     }
                     if (letDepth < 16 && sc is { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax letPackage, Right: IdentifierNameSyntax letId } &&
                         LookupLetDecl(letPackage.Identifier.ValueText, letId.Identifier.ValueText, scope) is { } packageLet)
@@ -1763,7 +1792,7 @@ public sealed partial class UhdmElaborator
                             return mux;
                         if (pkgConstArrays.TryGetValue(pn, out var cam) && cam.TryGetValue(snm, out var carr) &&
                             TryLowerConstArraySelect(carr, isn.Selectors.Items, sc, scope, parent, sm) is { } lutNode)
-                            return lutNode;
+                            return WithElementType(lutNode, carr, isn.Selectors.Items, parent);
                         if (pkgDecls.TryGetValue(pn, out var pdecls) && pdecls.TryGetValue(snm, out var pdecl))
                         {
                             var pscopeTmp = new ScopeContext { Parent = scope };
@@ -1771,7 +1800,7 @@ public sealed partial class UhdmElaborator
                             if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(snm, out var pti))
                                 pscopeTmp.DeclTypes[snm] = pti;
                             if (pkgArrayDims.TryGetValue(pn, out var padm) && padm.TryGetValue(snm, out var pdim))
-                                pscopeTmp.ArrayDims[snm] = pdim;
+                                pscopeTmp.ArrayDims[snm] = pscopeTmp.ArrayDims[pn + "::" + snm] = pdim;
                             return LowerSelectorsOnDecl(pn + "::" + snm, pdecl, isn.Selectors.Items, sc, pscopeTmp, parent, sm);
                         }
                     }
@@ -1794,7 +1823,12 @@ public sealed partial class UhdmElaborator
                             SetLoc(vr, sc, sm);
                             return vr;
                         }
-                        if (pkgConstArrays.TryGetValue(pn, out var pcam) && pcam.TryGetValue(snm, out var pCarr) &&
+                        if (pkgConstArrays.TryGetValue(pn, out var pcam) && pcam.ContainsKey(snm) && ReadsWholeArray(parent))
+                        {
+                            DeclareWholeConstant(sc, scope);
+                            if (vdm != null && vdm.ContainsKey(snm)) return LowerExpr(sc, scope, parent, sm);
+                        }
+                        if (pcam != null && pcam.TryGetValue(snm, out var pCarr) &&
                             LowerConstArrayPattern(pCarr, sc, parent, sm) is { } pCarrPat)
                             return pCarrPat;
                     }
@@ -2002,7 +2036,13 @@ public sealed partial class UhdmElaborator
                         if (TryInterfaceConstant(scope, parts, out var ifcConst))
                             return MakeWideOrIntConst(in ifcConst, mae, parent, sm);
                         if (scope.TryLookupWideParam(dotted, out var wbDot))
-                            return MakeWideOrIntConst(in wbDot, mae, parent, sm);
+                        {
+                            var field = MakeWideOrIntConst(in wbDot, mae, parent, sm);
+                            if (parent.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall or UhdmObjectType.MethodFuncCall &&
+                                parts.Count == 2 && FieldType(scope.LookupDecl(parts[0]) ?? scope.LookupDeclType(parts[0])?.Typespec, parts[1]) is { ObjectType: UhdmObjectType.EnumTypespec } labels)
+                                field.SetRef("Typespec", WrapRefTypespec(labels, field));
+                            return field;
+                        }
                         if (TryLookupHierarchicalParam(scope, parts, out var hBits, out var hReal, out var hStr))
                         {
                             if (hReal is double hrv)
@@ -2204,8 +2244,7 @@ public sealed partial class UhdmElaborator
                             var c = MakeBitsConst(bv);
                             c.Parent = parent;
                             SetLoc(c, inv, sm);
-                            if (CalledEnum(inv, scope) is { } labels && c.GetFieldRef("Typespec") is null)
-                                c.SetRef("Typespec", WrapRefTypespec(labels, c));
+                            KeepReturnedEnum(c, inv, scope, parent);
                             return c;
                         }
                         if (EvalConstBits(inv, scope, null, 0) is ConstBits wb)
@@ -2213,6 +2252,7 @@ public sealed partial class UhdmElaborator
                             var c = MakeBitsConst(wb);
                             c.Parent = parent;
                             SetLoc(c, inv, sm);
+                            KeepReturnedEnum(c, inv, scope, parent);
                             return c;
                         }
                         if (EvalConst(inv, scope) is long cv)
@@ -2485,7 +2525,7 @@ public sealed partial class UhdmElaborator
                                 term = db.Create(UhdmObjectType.Operation);
                                 // An unpacked set means element membership,
                                 // not wildcard equality with the entire array.
-                                bool collection=IsSequence(LookupContainer(item,scope));
+                                bool collection=IsSequence(LookupContainer(item,scope)) || ReceiverRow(item,scope) is {ObjectType:UhdmObjectType.ArrayVar};
                                 term.SetInt("VpiOpType",collection ? UhdmVpi.VpiInsideOp : UhdmVpi.VpiWildEqOp);
                                 term.AddListRef("Operands", LowerExpr(ie.Expr, scope, term, sm));
                                 term.AddListRef("Operands", LowerExpr(item, scope, term, sm));
@@ -2516,9 +2556,11 @@ public sealed partial class UhdmElaborator
                     if (TypedArrayValue(ape,scope,parent,sm) is { } elements) return elements;
                     if (OrderedPattern(ape,scope,sm) is AssignmentPatternExpressionSyntax orderedItems && orderedItems!=ape)
                         return LowerExpr(orderedItems,scope,parent,sm);
+                    // Packed rows of structures have as many items as rows, not as fields.
+                    var rows = ape.Type is null ? null : ShapeOf(ResolveDataType(ape.Type, scope, parent, sm));
                     // A typed unpacked pattern has per-field context. Treating
                     // its unsized literals as a concatenation changes the layout.
-                    if (ape.Type!=null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&
+                    if (ape.Type!=null && rows is null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&
                         constantRecordLayouts.Contains(layout) && EvalConstStructByTs(layout,ape,scope,0) is { } aggregate)
                     {
                         var packed=MakeBitsConst(aggregate.Full);
@@ -2526,13 +2568,13 @@ public sealed partial class UhdmElaborator
                         SetLoc(packed,ape,sm);
                         return packed;
                     }
-                    if (ape.Type is not null && RecordPattern(new AssignmentPatternExpressionSyntax(null, ape.Pattern),
+                    if (ape.Type is not null && rows is null && RecordPattern(new AssignmentPatternExpressionSyntax(null, ape.Pattern),
                             ResolveStructTypespecNode(ape.Type, scope), scope, parent, sm) is { } typed)
                         return typed;
                     if (ape.Type is null && patternTypes.TryGetValue(ape, out var context) && RecordPattern(ape, context, scope, parent, sm) is { } placed)
                         return placed;
                     if (sequencePatterns.Contains(ape)) return RowPattern(ape, scope, parent, sm);
-                    if ((ape.Type is null ? patternShapes.GetValueOrDefault(ape) : ShapeOf(ResolveDataType(ape.Type, scope, parent, sm))) is { } shape &&
+                    if ((ape.Type is null ? patternShapes.GetValueOrDefault(ape) : rows) is { } shape &&
                         PackedPattern(ape, shape, scope, parent, sm) is { } vector) return vector;
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                     {
@@ -4315,15 +4357,16 @@ public sealed partial class UhdmElaborator
                         var c = MakeBitsConst(in foldedVal);
                         c.Parent = parent;
                         SetLoc(c, locSyn, sm);
-                        return c;
+                        return scope.LookupConstArray(baseName) is { } folded ? WithElementType(c, folded, sels, parent) : c;
                     }
                     if (ppDims.Length >= 2 && scope.TryLookupWideParam(baseName, out var wb) &&
                         BuildPackedParamMux(wb, ppDims, sels, locSyn, scope, parent, sm) is { } mux)
                         return mux;
                 }
-                if (scope.LookupConstArray(baseName) is { } carr &&
+                // The receiver of a method keeps its type, such as an enumeration.
+                if (!(baseActual is not null && parent.ObjectType == UhdmObjectType.MethodFuncCall) && scope.LookupConstArray(baseName) is { } carr &&
                     TryLowerConstArraySelect(carr, sels, locSyn, scope, parent, sm) is { } lutNode)
-                    return lutNode;
+                    return WithElementType(lutNode, carr, sels, parent);
             }
             int idx = 0;
             UhdmNode? res = baseActual;

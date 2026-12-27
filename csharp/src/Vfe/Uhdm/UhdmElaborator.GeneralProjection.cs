@@ -169,7 +169,14 @@ public sealed partial class UhdmElaborator
             // The declaration holds its fixed dimensions as one, and the scope has the shape.
             var members=array.Parent is { } owner ? classEnvironments.GetValueOrDefault(owner) : null;
             return array.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
-                (members ?? scope).LookupArrayDims(array.Name) is { } shape && shape.Dims.Length==left+1 ? array : null;
+                (PackageShape(receiver) ?? (members ?? scope).LookupArrayDims(array.Name)) is { } shape && shape.Dims.Length==left+1 ? array : null;
+
+            ArrayDimInfo? PackageShape(ExpressionSyntax name)
+            {
+                while (StripParens(name) is ElementSelectExpressionSyntax select) name=select.Left;
+                return StripParens(name) is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax package} &&
+                    pkgArrayDims.TryGetValue(package.Identifier.ValueText,out var shapes) && shapes.TryGetValue(array.Name,out var own) ? own : null;
+            }
 
             static int SelectCount(ExpressionSyntax name)=>StripParens(name) switch
             {
