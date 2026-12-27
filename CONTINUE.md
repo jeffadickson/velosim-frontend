@@ -57,7 +57,7 @@ code had fallen into that hole and works now: `$bits` of an element of a queue o
 `VFE_EXPANSION_DEPTH` (recursive properties, 16.12.17, are legal and end there too). Chains of classes and net types may have 100,000 links; a net type at the end of 100
 lost its resolution function before. A new limit has to report an error, unless reaching it only costs time.
 
-Hunter's five of 2026-12-27, with their neighbors (probes in VeloSim: `innernets`, `constparts`, `typedrows`, `instancelanes`):
+Hunter's seven of 2026-12-27 (the last two, a wrong value of `T[i][1:2]` and `b_t'{4{'{default: 1}}}`, had the same causes), with their neighbors (probes in VeloSim: `innernets`, `constparts`, `typedrows`, `instancelanes`):
 - Implicit nets inside brackets, concatenations, repetitions and operators of a port connection (`EnsureImplicitNetExpr`).
 - Ranges of unpacked constant arrays and members of constant structures with several dimensions (`IsWholeConstant`, `ConstMatrix`, `ConstantRow`). `%p` of such a
   row printed one large number.
