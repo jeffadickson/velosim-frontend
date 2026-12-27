@@ -46,3 +46,5 @@ calculated is an error (`VFE_UNRESOLVED_PARAMETER`), it was 0 before. `C::x` out
 The list of legal code that is still refused, in the order to do it, is in VeloSim's CONTINUE.md. Front end parts of it: functions that return arrays of arrays
 (`ElaborateSignature`, `VFE_UNSUPPORTED_ARRAY_SHAPE` for the typedef), bounded queues as arguments (`BindFormalType`), a module variable of an unnamed
 structure type with a queue inside (`VFE_UNSUPPORTED_RECORD`), `localparam m = e.size()`.
+
+Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. The next step is the first item of that list.
