@@ -53,3 +53,17 @@ of levels), expressions in properties, sequences and lets that name later instan
 
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
+
+## Messages go through LogForge (since 2026-12-27)
+
+Jeff wants the front end and the generated models to report through LogForge. `csharp/src/Vfe.Cli/Messages.cs` is the only place that writes to stderr, apart from the usage
+text; new messages go through it. A LogForge sink prints the text unchanged. `VELOSIM_LOG=<file>` or `tcp://host:port` also writes a JSON record for each message, with
+the code, file, line and column of a diagnostic (`DiagnosticEngine.Report`). Logging starts with the first message, because most runs are silent.
+
+- `csharp/external/LogForge.StaticLogger` is an unchanged copy, so no script has to clone another repository. How to update it: `csharp/external/README.md`.
+- The native `vfe-cs` grows from 12.0 to 17.2 MB and a small design takes about 1.2 ms longer. `dotnet publish` prints four trimming warnings (IL2026, IL3050) about
+  parts of LogForge that `vfe-cs` doesn't use.
+- Checked: 1,021 sources give the same exit code, stdout, stderr and graph as before, 33 of them with messages.
+- Expected failures were already results of RailwayForge here, so nothing was left to change for it.
+
+VeloSim's side, with the rest of the plan, is in its CONTINUE.md under "C++26, LogForge and RailwayForge". The two don't depend on each other.

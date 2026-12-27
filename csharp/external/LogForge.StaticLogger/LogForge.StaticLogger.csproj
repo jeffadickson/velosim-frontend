@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>LogForge.StaticLogger</RootNamespace>
+    <AssemblyName>LogForge.StaticLogger</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <Description>Zero-allocation static-only C# structured logger SDK for LogForge with non-boxing LogField, InterpolatedStringHandler, SharpUnits envelopes, and Tier-1/Tier-2 disabled fast paths.</Description>
+  </PropertyGroup>
+</Project>

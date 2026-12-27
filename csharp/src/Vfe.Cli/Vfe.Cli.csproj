@@ -18,6 +18,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Vfe/Vfe.csproj" />
+    <ProjectReference Include="../../external/LogForge.StaticLogger/LogForge.StaticLogger.csproj" />
   </ItemGroup>
   <ItemGroup Condition="Exists('../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj')">
     <ProjectReference Include="../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj"

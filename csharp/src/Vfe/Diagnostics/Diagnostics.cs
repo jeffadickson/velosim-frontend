@@ -107,6 +107,9 @@ public static class DiagnosticCollectionExtensions
     }
 }
 
+/// <summary>A diagnostic as it is printed. <see cref="Text"/> ends with the end of its last line.</summary>
+public sealed record DiagnosticReport(Diagnostic Diagnostic, DiagnosticSeverity Severity, string Text, string? File, int Line, int Column);
+
 public sealed class DiagnosticEngine(SourceManager sourceManager)
 {
     private const int MaxExcerptChars = 1 << 24;
@@ -120,12 +123,29 @@ public sealed class DiagnosticEngine(SourceManager sourceManager)
     public string ReportAll(DiagnosticCollection diagnostics)
     {
         var sb = new StringBuilder();
-        foreach (var d in diagnostics.Items)
-            FormatOne(d, sb);
+        foreach (var report in Report(diagnostics))
+            sb.Append(report.Text);
         return sb.ToString();
     }
 
-    private void FormatOne(Diagnostic diag, StringBuilder sb)
+    /// <summary>Gives the text of each diagnostic, with its notes, on its own. Ignored ones are left out.</summary>
+    public IEnumerable<DiagnosticReport> Report(DiagnosticCollection diagnostics)
+    {
+        var sb = new StringBuilder();
+        long before = 0;
+        foreach (var d in diagnostics.Items)
+        {
+            sb.Clear();
+            FormatOne(d, sb, before);
+            if (sb.Length == 0) continue;
+            before += sb.Length;
+            bool valid = d.Location.Valid;
+            yield return new DiagnosticReport(d, GetSeverity(d.Code), sb.ToString(), valid ? sourceManager.GetFileName(d.Location) : null,
+                valid ? sourceManager.GetLineNumber(d.Location) : 0, valid ? sourceManager.GetColumnNumber(d.Location) : 0);
+        }
+    }
+
+    private void FormatOne(Diagnostic diag, StringBuilder sb, long before)
     {
         var sev = GetSeverity(diag.Code);
         if (sev == DiagnosticSeverity.Ignored)
@@ -142,7 +162,7 @@ public sealed class DiagnosticEngine(SourceManager sourceManager)
 
         // Repeating the source line for every error in a file with very long lines can take
         // gigabytes. Past the limit, keep the messages and leave the excerpts out.
-        if (sb.Length < MaxExcerptChars && diag.Location.Valid && sourceManager.GetLineText(diag.Location) is string lineText)
+        if (before + sb.Length < MaxExcerptChars && diag.Location.Valid && sourceManager.GetLineText(diag.Location) is string lineText)
         {
             int col = sourceManager.GetColumnNumber(diag.Location);
             sb.Append("  ").AppendLine(lineText);
@@ -151,6 +171,6 @@ public sealed class DiagnosticEngine(SourceManager sourceManager)
         }
 
         foreach (var note in diag.Notes)
-            FormatOne(note, sb);
+            FormatOne(note, sb, before);
     }
 }

@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text;
+using LogForge.StaticLogger;
 using RailwayForge;
 using Vfe;
+using Vfe.Cli;
 using Vfe.Diagnostics;
 using Vfe.Parsing;
 using Vfe.Syntax;
@@ -39,9 +41,12 @@ catch (Exception ex)
 {
     // Every expected failure is a VfeError. Anything else is a defect in this program, so say
     // so and keep the stack trace for the report instead of aborting the process.
-    Console.Error.WriteLine($"error: internal error, please report this: {ex.GetType().Name}: {ex.Message}");
-    Console.Error.WriteLine(ex.StackTrace);
+    Messages.Defect(ex);
     return 70;
+}
+finally
+{
+    Messages.Close();
 }
 
 static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
@@ -519,8 +524,7 @@ static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, Prepr
         sb.Append(tok.RawText);
     }
     Console.Write(sb.ToString());
-    if (diags.Count > 0)
-        Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
+    Messages.Report(new DiagnosticEngine(sm), diags);
 }
 
 static Result<VfeError> RunCompile(CliOptions cli)
@@ -583,9 +587,9 @@ static Result<VfeError> RunCompile(CliOptions cli)
         .Tap(db =>
         {
             foreach (int value in db.ConstantDisplays)
-                Console.Error.WriteLine(FormattableString.Invariant($"-Info: \"{value,11}\""));
+                Messages.Write(StaticLogLevel.Info, FormattableString.Invariant($"-Info: \"{value,11}\""));
             foreach (string message in db.ElaborationMessages)
-                Console.Error.WriteLine(message);
+                Messages.Write(Messages.LevelOf(message), message);
             if (cli.UhdmDump) Console.Write(db.DumpSummary());
         })
         .Bind(db => cli.UhdmOut is not null
@@ -662,8 +666,7 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
 
 static void EmitTreeOutput(SyntaxTree tree, bool roundtrip, ref bool hadErrors)
 {
-    if (tree.Diagnostics.Count > 0)
-        Console.Error.Write(tree.FormatDiagnostics());
+    Messages.Report(new DiagnosticEngine(tree.SourceManager), tree.Diagnostics);
     if (tree.Diagnostics.HasErrors)
         hadErrors = true;
     if (roundtrip)
@@ -721,16 +724,16 @@ static void ReportError(VfeError error)
     switch (error)
     {
         case VfeError.SourceRead e:
-            Console.Error.WriteLine($"error: {e.Path}: {e.Message}");
+            Messages.Error($"error: {e.Path}: {e.Message}");
             break;
         case VfeError.IncludeNotFound e:
-            Console.Error.WriteLine($"error: include '{e.IncludePath}': {e.Message}");
+            Messages.Error($"error: include '{e.IncludePath}': {e.Message}");
             break;
         case VfeError.InvalidOption e:
-            Console.Error.WriteLine($"error: {e.Message}");
+            Messages.Error($"error: {e.Message}");
             break;
         case VfeError.ParseFailed e:
-            if (e.Formatted.Length > 0) Console.Error.Write(e.Formatted);
+            if (e.Formatted.Length > 0) Messages.WriteWhole(StaticLogLevel.Error, e.Formatted);
             break;
         case VfeError.Elaboration e:
             int warnings=0;
@@ -738,32 +741,32 @@ static void ReportError(VfeError error)
             {
                 if (!err.StartsWith("%Warning-CONSTRAINTIGN: ",StringComparison.Ordinal))
                 {
-                    if (err.StartsWith("%Warning-",StringComparison.Ordinal)) { Console.Error.WriteLine(err); continue; }
-                    Console.Error.WriteLine($"elaboration error: {err}");
+                    if (err.StartsWith("%Warning-",StringComparison.Ordinal)) { Messages.Write(StaticLogLevel.Warn, err); continue; }
+                    Messages.Error($"elaboration error: {err}");
                     // Also give the text of a $fatal in the form Verilator users search for.
                     if (err.StartsWith("VFE_USER_FATAL ",StringComparison.Ordinal) && err.IndexOf('"') is > 0 and int text)
-                        Console.Error.WriteLine("%Warning-USERFATAL: "+err[text..]);
+                        Messages.Write(StaticLogLevel.Warn, "%Warning-USERFATAL: "+err[text..]);
                     continue;
                 }
                 // Compatibility diagnostics are LF-delimited even when the
                 // frontend runs on Windows and the consumer is in WSL.
-                Console.Error.Write(err+"\n");
+                Messages.WriteLf(StaticLogLevel.Warn, err);
                 if (++warnings==1)
                 {
-                    Console.Error.Write("                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest\n");
-                    Console.Error.Write("                        ... Use \"/* verilator lint_off CONSTRAINTIGN */\" and lint_on around source to disable this message.\n");
+                    Messages.WriteLf(StaticLogLevel.Info, "                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest");
+                    Messages.WriteLf(StaticLogLevel.Info, "                        ... Use \"/* verilator lint_off CONSTRAINTIGN */\" and lint_on around source to disable this message.");
                 }
             }
-            if (warnings>0) Console.Error.Write($"%Error: Exiting due to {warnings} warning(s)\n");
+            if (warnings>0) Messages.WriteLf(StaticLogLevel.Error, $"%Error: Exiting due to {warnings} warning(s)");
             break;
         case VfeError.CapnpFormat e:
-            Console.Error.WriteLine($"capnp error: {e.Message}");
+            Messages.Error($"capnp error: {e.Message}");
             break;
         case VfeError.UhdmFormat e:
-            Console.Error.WriteLine($"uhdm error: {e.Message}");
+            Messages.Error($"uhdm error: {e.Message}");
             break;
         case VfeError.IoWrite e:
-            Console.Error.WriteLine($"error writing {e.Path}: {e.Message}");
+            Messages.Error($"error writing {e.Path}: {e.Message}");
             break;
     }
 }
