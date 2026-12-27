@@ -584,11 +584,12 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, (long Val, ConstBits? Bits)>? LookupIfaceInstParams(string name) =>
             _ifaceInstParams.Find(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
 
-        public readonly Dictionary<string, double> RealParams = [];
+        public readonly ScopeMap<double> RealParams = new();
 
         public double? LookupRealParam(string name)
         {
-            if (RealParams.TryGetValue(name, out var rv)) return rv;
+            // A variable hides a constant that an import brought in.
+            if (RealParams.TryGetValue(name, out var rv) && !(_decls.Find(name, out var hiding) && hiding.ObjectType != UhdmObjectType.Parameter)) return rv;
             if (_params.Has(name) || _wideParams.Has(name) || _stringParams.Has(name) || _decls.Has(name))
                 return null;
             return Parent?.LookupRealParam(name);
@@ -684,6 +685,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ScopeMap<long>> pkgParams = [];
         private readonly Dictionary<string, ScopeMap<ConstBits>> pkgWideParams = [];
         private readonly Dictionary<string, ScopeMap<string>> pkgStringParams = [];
+        private readonly Dictionary<string, ScopeMap<double>> pkgRealParams = [];
         private readonly Dictionary<string, ScopeMap<(long Left, long Right)[]>> pkgParamPackedDims = [];
         private readonly Dictionary<string, ScopeMap<LocalConstArray>> pkgConstArrays = [];
         private readonly Dictionary<string, ScopeMap<TypeInfo>> pkgTypedefs = [];
@@ -1516,6 +1518,7 @@ public sealed partial class UhdmElaborator
                         }
                         else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                         {
+                            pd = WithBasicType(pd, unit);
                             var explicitTypeInfo = ResolveExplicitParamType(pd.Type, unit);
                             (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                             foreach (var decl in pd.Declarators.Nodes)
@@ -1538,6 +1541,13 @@ public sealed partial class UhdmElaborator
                                 {
                                     unit.FormatParams[pname] = fmtVal;
                                     if (!HasPackedParamValue(decl, pd.Type, unit)) continue;
+                                }
+                                if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType ||
+                                    pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(decl.Initializer?.Expr, unit) is not null)
+                                {
+                                    double number = RealParameterValue(decl, pname, unit, sm);
+                                    unit.RealParams[pname] = pd.Type.Kind == SyntaxKind.ShortRealType ? (float)number : number;
+                                    continue;
                                 }
                                 if (decl.Initializer?.Expr is { } ie)
                                 {

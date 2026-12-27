@@ -1330,6 +1330,24 @@ public sealed partial class UhdmElaborator
                     if (realLocals is not null && realLocals.TryGetValue(nm, out double lv)) return lv;
                     return scope.LookupRealParam(nm);
                 }
+                case ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierNameSyntax constant } path:
+                {
+                    if (path.Left is IdentifierNameSyntax owner && scope.LookupTypedef(owner.Identifier.ValueText) is null)
+                    {
+                        if (owner.Identifier.ValueText == "$unit") return rootScope.LookupRealParam(constant.Identifier.ValueText);
+                        EnsurePackageElaborated(owner.Identifier.ValueText);
+                        return pkgRealParams.TryGetValue(owner.Identifier.ValueText, out var numbers) && numbers.TryGetValue(constant.Identifier.ValueText, out double held) ? held : null;
+                    }
+                    if (scope.ParameterSource is not { } source) return null;
+                    for (var holder = ClassReceiver(path, scope, source); holder is not null; holder = BaseClass(holder))
+                    {
+                        PopulateLocalClass(holder);
+                        if (!classEnvironments.TryGetValue(holder, out var body)) return null;
+                        if (body.RealParams.TryGetValue(constant.Identifier.ValueText, out double value)) return value;
+                        if (body.Decls.ContainsKey(constant.Identifier.ValueText) || body.Params.ContainsKey(constant.Identifier.ValueText)) return null;
+                    }
+                    return null;
+                }
                 case MemberAccessExpressionSyntax mae:
                 {
                     var parts = new List<string>();
@@ -1365,7 +1383,7 @@ public sealed partial class UhdmElaborator
                 }
                 case CastExpressionSyntax castE:
                 {
-                    if (castE.Left is DataTypeSyntax { Kind: SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType } cdt)
+                    if (CastType(castE.Left, scope) is { Kind: SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType } cdt)
                     {
                         double? val = EvalConstReal(castE.Right.Expression, scope, depth + 1, realLocals, frame)
                             ?? (EvalConstBits(castE.Right.Expression, scope, frame, depth + 1) is ConstBits cb
@@ -1530,9 +1548,10 @@ public sealed partial class UhdmElaborator
             else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
                 fdecl = PackageFunction(pkgId.Identifier.ValueText, fnId.Identifier.ValueText, ref fnOuter);
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
-            if (fdecl.Prototype.ReturnType?.Kind is not (SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType))
+            var returned = fdecl.Prototype.ReturnType is { } written ? BasicType(written, fnOuter) : null;
+            if (returned?.Kind is not (SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType))
                 return null;
-            bool isShort = fdecl.Prototype.ReturnType.Kind == SyntaxKind.ShortRealType;
+            bool isShort = returned.Kind == SyntaxKind.ShortRealType;
             string fname = ExtractNameText(fdecl.Prototype.Name);
 
             var formals = new List<(string Name, DataTypeSyntax? Dt, ExpressionSyntax? Default)>();
@@ -1613,6 +1632,7 @@ public sealed partial class UhdmElaborator
                 if ((pdt is null || (pdt is ImplicitTypeSyntax imp && imp.Dimensions.Items.Length == 0 && imp.Signing.IsEmpty)) &&
                     nonAnsiRefinements.TryGetValue(pname, out var refinedDt))
                     pdt = refinedDt;
+                if (pdt is not null) pdt = BasicType(pdt, fnOuter);
                 var aexpr = boundExpr[i] ?? pdef;
                 if (aexpr is null) return null;
                 var evalScope = boundExpr[i] is not null ? scope : fnOuter;
@@ -1651,15 +1671,16 @@ public sealed partial class UhdmElaborator
                     case PortDeclarationSyntax:
                         return ConstFlow.Normal;
                     case DataDeclarationSyntax dd:
+                        var written = BasicType(dd.Type, fnOuter);
                         foreach (var d in dd.Declarators.Nodes)
                         {
                             string vn = d.Name.ValueText;
                             if (rlocals.ContainsKey(vn) || fnFrame.Vars.ContainsKey(vn)) continue;
-                            if (dd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                            if (written.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                             {
                                 double iv = d.Initializer?.Expr is { } ie ? (EvalRealExpr(ie) ?? double.NaN) : 0.0;
                                 if (!double.IsFinite(iv)) { aborted = true; return ConstFlow.Abort; }
-                                rlocals[vn] = dd.Type.Kind == SyntaxKind.ShortRealType ? (float)iv : iv;
+                                rlocals[vn] = written.Kind == SyntaxKind.ShortRealType ? (float)iv : iv;
                             }
                             else
                             {
@@ -4117,7 +4138,7 @@ public sealed partial class UhdmElaborator
                         result = CoerceParamBits(castE.Right.Expression, innerW, (tw, innerW.IsSigned));
                         return true;
                     }
-                    if (castE.Left is DataTypeSyntax dts)
+                    if (CastType(castE.Left, scope) is { } dts)
                     {
                         if (dts.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType
                             or SyntaxKind.StringType or SyntaxKind.CHandleType or SyntaxKind.EventType)

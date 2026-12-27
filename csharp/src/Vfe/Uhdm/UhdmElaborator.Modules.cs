@@ -206,6 +206,7 @@ public sealed partial class UhdmElaborator
                             if (pd.Type is ImplicitTypeSyntax { Signing.IsEmpty: true, Dimensions.Count: 0 } && lastParamType is not null)
                                 effType = lastParamType;
                         }
+                        effType = BasicType(effType, scope);
                         bool isLocal = effKw.Kind == TokenKind.LocalParamKeyword;
                         var explicitTypeInfo = ResolveExplicitParamType(effType, scope);
                         (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
@@ -301,9 +302,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (effType.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                             {
-                                double rval = decl.Initializer?.Expr is { } rie
-                                    ? (EvalConstReal(rie, scope) ?? (EvalConst(rie, scope) is long rli ? (double)rli : 0.0))
-                                    : 0.0;
+                                double rval = RealParameterValue(decl, pname, scope, sm);
                                 EmitRealParameter(scope, inst, effType, decl, pname, rval, isLocal, false, sm);
                                 continue;
                             }
@@ -682,6 +681,7 @@ public sealed partial class UhdmElaborator
 
             void ElaborateBodyValueParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, int curPos)
             {
+                pd = WithBasicType(pd, scope);
                 bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
                 var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
                 (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
@@ -782,9 +782,7 @@ public sealed partial class UhdmElaborator
                 }
                 if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                 {
-                    double rval = decl.Initializer?.Expr is { } rie
-                        ? (EvalConstReal(rie, scope) ?? (EvalConst(rie, scope) is long rli ? (double)rli : 0.0))
-                        : 0.0;
+                    double rval = RealParameterValue(decl, pname, scope, sm);
                     EmitRealParameter(scope, inst, pd.Type, decl, pname, rval, isLocal, false, sm);
                     return;
                 }
@@ -2107,7 +2105,7 @@ public sealed partial class UhdmElaborator
                     if (!fp.StaticKeyword.IsEmpty) staticReferences.Add(io);
                     pti=BindFormalType(io,fp.Declarator,pti,fnScope,sm);
                     tf.AddListRef("Io_decls", io);
-                    fnScope.Decls[pname] = io;
+                    fnScope.Decls[pname] = nestedFormals.GetValueOrDefault(io, io);
                     fnScope.DeclTypes[pname] = pti;
                 }
             }
@@ -2156,6 +2154,7 @@ public sealed partial class UhdmElaborator
                 sequenceFormals.Add(io);
                 return pti;
             }
+            if (!isDpi && NestedFormal(io, decl, pti, fnScope, sm) is { } nested) return nested;
             bool sequence=dims.Count>0 && dims[0].Specifier is null or QueueDimensionSpecifierSyntax ||
                 pti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
             if (sequence)
@@ -2283,7 +2282,7 @@ public sealed partial class UhdmElaborator
                 io.SetBool("VpiSigned", pti.IsSigned);
                 fnScope.DeclTypes[pname] = BindFormalType(io, decl, pti, fnScope, sm);
                 tf.AddListRef("Io_decls", io);
-                fnScope.Decls[pname] = io;
+                fnScope.Decls[pname] = nestedFormals.GetValueOrDefault(io, io);
             }
         }
 
@@ -2304,6 +2303,7 @@ public sealed partial class UhdmElaborator
                     io.SetInt("VpiSize", ti.Width);
                     io.SetBool("VpiSigned", ti.IsSigned);
                     fnScope.DeclTypes[pname] = BindFormalType(io, decl, ti, fnScope, sm);
+                    fnScope.Decls[pname] = nestedFormals.GetValueOrDefault(io, io);
                 }
             }
         }
@@ -2636,6 +2636,7 @@ public sealed partial class UhdmElaborator
         // Parameters of a generate block or a class. Nothing can override them.
         private void ElaborateParameters(ParameterDeclarationSyntax pd, ScopeContext scope, UhdmNode owner, SourceManager sm)
         {
+            pd = WithBasicType(pd, scope);
             bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
             var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
             (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
@@ -2658,9 +2659,7 @@ public sealed partial class UhdmElaborator
                 }
                 if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                 {
-                    double rval = d.Initializer?.Expr is { } rie
-                        ? (EvalConstReal(rie, scope) ?? (EvalConst(rie, scope) is long rli ? (double)rli : 0.0))
-                        : 0.0;
+                    double rval = RealParameterValue(d, pname, scope, sm);
                     EmitRealParameter(scope, owner, pd.Type, d, pname, rval, isLocal, false, sm);
                     continue;
                 }
@@ -4367,8 +4366,9 @@ public sealed partial class UhdmElaborator
         private void EmitRealParameter(ScopeContext scope, UhdmNode owner, DataTypeSyntax? dt, DeclaratorSyntax decl,
             string pname, double rval, bool isLocal, bool overridden, SourceManager sm)
         {
-            scope.RealParams[pname] = rval;
             bool isShort = dt?.Kind == SyntaxKind.ShortRealType;
+            if (isShort) rval = (float)rval;
+            scope.RealParams[pname] = rval;
             TypeInfo ti;
             if (dt is not null && dt.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
             {

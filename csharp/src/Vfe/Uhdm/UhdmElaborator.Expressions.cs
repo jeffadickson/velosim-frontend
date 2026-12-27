@@ -1626,6 +1626,7 @@ public sealed partial class UhdmElaborator
                         return MakeWideOrIntConst(in wb, id, parent, sm);
                     if (scope.LookupParam(name) is long pv)
                         return MakeWideOrIntConst(ConstBits.FromI64(pv, 32, true), id, parent, sm);
+                    if (scope.LookupRealParam(name) is double real) return RealConstant(real, id, parent, sm);
                     if (scope.LookupStringParam(name) is string sv)
                     {
                         var cs = db.Create(UhdmObjectType.Constant);
@@ -1836,7 +1837,7 @@ public sealed partial class UhdmElaborator
                             return LowerSelectorsOnDecl(pn + "::" + snm, pdecl, isn.Selectors.Items, sc, pscopeTmp, parent, sm);
                         }
                     }
-                    if (EvalConst(sc, scope) is long cv)
+                    if (EvalConstReal(sc, scope) is null && EvalConst(sc, scope) is long cv)
                     {
                         var c = MakeUIntConst(cv, 32, true);
                         c.SetRef("Typespec", GetSignedConstTs());
@@ -2079,17 +2080,7 @@ public sealed partial class UhdmElaborator
                         {
                             if (hReal is double hrv)
                             {
-                                var rc = db.Create(UhdmObjectType.Constant);
-                                rc.Parent = parent;
-                                SetLoc(rc, mae, sm);
-                                rc.SetInt("VpiConstType", UhdmVpi.VpiRealConst);
-                                rc.SetString("VpiValue", "REAL:" + hrv.ToString("R", CultureInfo.InvariantCulture));
-                                rc.SetString("VpiDecompile", hrv.ToString("G", CultureInfo.InvariantCulture));
-                                rc.SetInt("VpiSize", 64);
-                                var rts = db.Create(UhdmObjectType.RealTypespec);
-                                rts.Parent = rc;
-                                rc.SetRef("Typespec", WrapRefTypespec(rts, rc));
-                                return rc;
+                                return RealConstant(hrv, mae, parent, sm);
                             }
                             if (hStr is string hsv)
                             {
@@ -4215,6 +4206,8 @@ public sealed partial class UhdmElaborator
         private UhdmNode? PropertyRow(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
             SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (sels.Count > 1 && sels[^1].Selector is RangeSelectSyntax && PropertyRow(receiver, [.. sels.Take(sels.Count - 1)], location, scope, parent, sm) is { } whole)
+                return LowerSelectorOn(string.Empty, whole, sels[^1], location, scope, parent, sm);
             if (sels.Count == 0 || !sels.All(s => s.Selector is BitSelectSyntax) || PropertyHome(receiver, scope) is not var (home, name) ||
                 home.LookupArrayDims(name) is not { } shape || sels.Count >= shape.Dims.Length ||
                 home.LookupDecl(name) is not { ObjectType: UhdmObjectType.ArrayVar } array || !IsFixedArray(array) || sequenceAxes.ContainsKey(array)) return null;
@@ -4657,7 +4650,13 @@ public sealed partial class UhdmElaborator
                         res.SetRef("Typespec", WrapRefTypespec(labels, res)); // %p prints the label of the element
                 }
             for (; idx < sels.Count; idx++)
+            {
+                // A slice of a row, as in a[i][3:2].
+                if (options.FlattenMultidimArrays && idx > 0 && idx < unpackedNd && sels[idx].Selector is RangeSelectSyntax &&
+                    res is { ObjectType: UhdmObjectType.BitSelect } && sels.Take(idx).All(s => s.Selector is BitSelectSyntax))
+                    res.SetString("VpiDecompile", $"vfe.subarray:{idx}");
                 res = LowerSelectorOn(idx == 0 ? baseName : string.Empty, res, sels[idx], locSyn, scope, parent, sm);
+            }
             if (options.FlattenMultidimArrays && unpackedNd >= 2 && sels.Count > 0 && sels.Count < unpackedNd &&
                 res is { ObjectType: UhdmObjectType.BitSelect } &&
                 sels.All(s => s.Selector is BitSelectSyntax))
