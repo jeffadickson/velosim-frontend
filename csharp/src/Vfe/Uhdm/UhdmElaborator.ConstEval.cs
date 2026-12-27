@@ -3104,6 +3104,13 @@ public sealed partial class UhdmElaborator
                         }
                         mbits=ConstBits.Concat(elems);
                     }
+                    else if (mts!=null && exprOpt!=null && recordMatrices.TryGetValue(mts,out var matrix))
+                    {
+                        // A default for the structure reaches every element.
+                        bool written=mname.Length>0 && namedMap.ContainsKey(mname) || idx<posList.Count;
+                        if (ConstMatrix(exprOpt,matrix.Axes,matrix.Element,!written,scope,frame,exact,quiet) is not { } elems) return null;
+                        mbits=ConstBits.Concat(elems);
+                    }
                     else if (exprOpt is not null)
                     {
                         // One written packed dimension or none leaves single bits as elements.
@@ -3167,6 +3174,68 @@ public sealed partial class UhdmElaborator
                 if (!isUnion) hiS = lo;
             }
             return (fullScalar, fields);
+        }
+
+        // The elements of a member with unpacked dimensions, row by row. An element can be a structure or have packed dimensions.
+        private ConstBits[]? ConstMatrix(ExpressionSyntax value,ArrayDim[] axes,TypeInfo element,bool toEach,ScopeContext scope,
+            ConstEvalFrame? frame,bool exact,bool quiet)
+        {
+            var elems=new ConstBits[axes[0].Length*axes[0].Stride];
+            uint width=(uint)element.Width;
+            return Fill(value,0,0,toEach) ? elems : null;
+
+            bool Fill(ExpressionSyntax item,int level,long at,bool each)
+            {
+                item=StripParens(item);
+                if (level==axes.Length)
+                {
+                    if (Leaf(item) is not { } bits) return false;
+                    elems[at]=bits.Resize(width,element.IsSigned);
+                    return true;
+                }
+                var axis=axes[level];
+                var slots=new ExpressionSyntax?[axis.Length];
+                ExpressionSyntax? fallback=null;
+                switch ((item as AssignmentPatternExpressionSyntax)?.Pattern)
+                {
+                    case SimpleAssignmentPatternSyntax list when list.Items.Nodes.Count()==slots.Length:
+                        list.Items.Nodes.ToArray().CopyTo(slots,0);
+                        break;
+                    case ReplicatedAssignmentPatternSyntax repeat:
+                        var values=repeat.Items.Nodes.ToArray();
+                        if (values.Length==0 || EvalConst(repeat.CountExpr,scope) is not long times || times*(Int128)values.Length!=slots.Length) return false;
+                        for (int i=0;i<slots.Length;i++) slots[i]=values[i%values.Length];
+                        break;
+                    case StructuredAssignmentPatternSyntax keyed:
+                        foreach (var entry in keyed.Items.Nodes)
+                        {
+                            if (entry.Key.Kind==SyntaxKind.DefaultPatternKeyExpression) { fallback=entry.Expr; continue; }
+                            if (EvalConst(entry.Key,scope) is not long key || key<axis.Low || key>Math.Max(axis.Left,axis.Right)) return false;
+                            slots[Math.Abs(key-axis.Left)]=entry.Expr;
+                        }
+                        break;
+                    case null when each: fallback=item; break;
+                    default: return false;
+                }
+                for (int i=0;i<slots.Length;i++)
+                    if ((slots[i] ?? fallback) is not { } next || !Fill(next,level+1,at+i*axis.Stride,slots[i]==null)) return false;
+                return true;
+            }
+
+            ConstBits? Leaf(ExpressionSyntax item)
+            {
+                var type=UnwrapRefTypespec(element.Typespec);
+                var lanes=element.PackedDims is { Length: >0 } written ? written : type is null ? null : packedDimsByTs.GetValueOrDefault(type);
+                var laneRecord=lanes is null || type is null ? null : element.ElemStructTs ?? elemStructTsByTs.GetValueOrDefault(type);
+                if (lanes is null && UnwrapToStructTypespec(type) is { } record) return EvalConstStructByTs(record,item,scope,0,exact,frame,quiet)?.Full;
+                if (item is AssignmentPatternExpressionSyntax {Type:null} pattern)
+                {
+                    lanes??=ElementAxes(element);
+                    int recordAxes=laneRecord is null ? 0 : PackedRecordAxes(new TypeInfo { ElemStructTs=laneRecord, PackedDims=lanes, Width=width });
+                    return TryEvalPackedPattern(pattern,width,lanes,0,scope,frame,0,out var packed,laneRecord,recordAxes,quiet) ? packed : null;
+                }
+                return EvalConstBits(item,scope,frame,0,width) is { } bits ? CoerceParamBits(item,bits,(width,element.IsSigned)) : null;
+            }
         }
 
         // The value of an assignment pattern for a target of an assignment.
@@ -3300,21 +3369,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (scope.LookupConstArray(bname) is { } carr)
                 {
-                    int nd = carr.Dims.Length;
-                    if (sels.Length < nd) return false;
-                    Span<long> idxs = nd <= 8 ? stackalloc long[nd] : new long[nd];
-                    for (int i = 0; i < nd; i++)
-                    {
-                        if (sels[i].Selector is not BitSelectSyntax bs) return false;
-                        if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
-                        nowhere |= IsUnknown(in idxB);
-                        idxs[i] = idxB.ToIndex();
-                    }
-                    int? lin = nowhere ? null : carr.LinearIndex(idxs);
-                    if (lin is not null) val = carr.Elems[lin.Value];
-                    else if (!TryMissing(carr.ElemWidth, carr.IsSigned, bname, scope, frame, out val)) return false;
-                    packedDimsForBase = carr.ElemDims;
-                    selIdx = nd;
+                    if (!TryElement(carr, sels, out val)) return false;
                 }
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
@@ -3334,6 +3389,10 @@ public sealed partial class UhdmElaborator
                         packedDimsForBase = pd;
                 }
                 else return false;
+            }
+            else if (baseExpr is MemberAccessExpressionSyntax && RecordArrayValue(baseExpr, scope, matrices: true) is { } field)
+            {
+                if (!TryElement(field, sels, out val)) return false;
             }
             else
             {
@@ -3355,6 +3414,28 @@ public sealed partial class UhdmElaborator
                 return false;
             }
             return TrySelectBits(ref val, packedDimsForBase, sels[selIdx..], scope, frame, depth, bname);
+
+            bool TryElement(LocalConstArray array, ReadOnlySpan<ElementSelectSyntax> selects, out ConstBits element)
+            {
+                element = default;
+                int nd = array.Dims.Length;
+                if (selects.Length < nd) return false;
+                bool unknown = false;
+                Span<long> idxs = nd <= 8 ? stackalloc long[nd] : new long[nd];
+                for (int i = 0; i < nd; i++)
+                {
+                    if (selects[i].Selector is not BitSelectSyntax bs) return false;
+                    if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
+                    unknown |= IsUnknown(in idxB);
+                    idxs[i] = idxB.ToIndex();
+                }
+                int? lin = unknown ? null : array.LinearIndex(idxs);
+                if (lin is not null) element = array.Elems[lin.Value];
+                else if (!TryMissing(array.ElemWidth, array.IsSigned, bname, scope, frame, out element)) return false;
+                packedDimsForBase = array.ElemDims;
+                selIdx = nd;
+                return true;
+            }
         }
 
         // Applies selects to a packed value with the given dimensions.

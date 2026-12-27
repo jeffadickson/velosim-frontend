@@ -57,6 +57,16 @@ code had fallen into that hole and works now: `$bits` of an element of a queue o
 `VFE_EXPANSION_DEPTH` (recursive properties, 16.12.17, are legal and end there too). Chains of classes and net types may have 100,000 links; a net type at the end of 100
 lost its resolution function before. A new limit has to report an error, unless reaching it only costs time.
 
+Hunter's seven of 2026-12-27 (the last two, a wrong value of `T[i][1:2]` and `b_t'{4{'{default: 1}}}`, had the same causes), with their neighbors (probes in VeloSim: `innernets`, `constparts`, `typedrows`, `instancelanes`):
+- Implicit nets inside brackets, concatenations, repetitions and operators of a port connection (`EnsureImplicitNetExpr`).
+- Ranges of unpacked constant arrays and members of constant structures with several dimensions (`IsWholeConstant`, `ConstMatrix`, `ConstantRow`). `%p` of such a
+  row printed one large number.
+- Patterns with a type for several dimensions, and rows that are variables or repeated (`OrderedPattern`, `OrderedRows`, `WrittenRows`).
+- What an array of instances is connected to (`BindInstanceLane`): any value, whole or in parts, a row of an array (`NextUnpackedAxis`), and for outputs also rows of
+  packed dimensions and members of packed structures. Still refused: a member of a structure inside a concatenation on an output, and slices of rows, `g[1][0:1]`.
+- Still refused: `g == T'{...}` for arrays with two dimensions, `P.e[i].name()` of a constant structure with a variable index. Accepted although illegal: implicit nets
+  under `` `default_nettype none ``.
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 

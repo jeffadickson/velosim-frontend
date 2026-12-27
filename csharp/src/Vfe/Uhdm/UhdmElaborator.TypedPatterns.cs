@@ -16,43 +16,115 @@ public sealed partial class UhdmElaborator
         // assignments pair elements in that order too, so the keys aren't needed any more.
         private ExpressionSyntax OrderedPattern(ExpressionSyntax value,ScopeContext scope,SourceManager sm)
         {
-            if (StripParens(value) is not AssignmentPatternExpressionSyntax
-                    {Type:NamedTypeSyntax type,Pattern:StructuredAssignmentPatternSyntax keyed} ||
-                keyed.Items.Nodes.All(item=>item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression) ||
-                NamedType(type,scope) is not { } array ||
-                array.AliasKind is null && array.AliasRange is null && array.AliasDims is null) return value;
+            if (StripParens(value) is not AssignmentPatternExpressionSyntax {Type:NamedTypeSyntax type} pattern ||
+                NamedType(type,scope) is not { } array) return value;
+            (long L,long R)[]? dims=array.AliasDims ?? (array.AliasRange is { } only ? [only] : null);
+            bool rows=dims is { Length: >1 };
+            if (dims is null && array.AliasKind is null || !HasKeys(pattern,Math.Max(1,dims?.Length ?? 1))) return value;
             // Keys of an associative array don't name positions.
             if (array.AliasKind is not null and not UhdmVpi.VpiStaticArray || NestedPattern(in array) is not null) return value;
-            ExpressionSyntax? fallback=null;
-            ExpressionSyntax?[]? items=null;
-            bool valid=array.AliasRange is { } range && array.AliasDims is null &&
-                Math.Abs((decimal)range.L-range.R)<MaxActivationArray &&
-                UnwrapRefTypespec(array.Typespec)?.ObjectType!=UhdmObjectType.StructTypespec;
-            if (valid)
+            if (dims is not null && UnwrapRefTypespec(array.Typespec)?.ObjectType!=UhdmObjectType.StructTypespec &&
+                OrderedRows(pattern,dims,0,scope) is { } ordered) return ordered;
+            var brace=pattern.FirstToken()?.Location ?? default;
+            AddError($"VFE_ARRAY_PATTERN {sm.GetFileName(brace)}:{sm.GetLineNumber(brace)} expected one value for every element of {ExtractNameText(type.Name)}");
+            return value;
+
+            // A default for all elements needs no order. A repetition is written out only where it repeats rows.
+            bool HasKeys(ExpressionSyntax part,int levels) => levels>0 && (StripParens(part) as AssignmentPatternExpressionSyntax)?.Pattern switch
             {
-                var (left,right)=array.AliasRange!.Value;
-                items=new ExpressionSyntax?[Math.Abs(left-right)+1];
-                foreach (var item in keyed.Items.Nodes)
+                StructuredAssignmentPatternSyntax keyed => keyed.Items.Nodes.Any(item=>item.Key.Kind!=SyntaxKind.DefaultPatternKeyExpression || HasKeys(item.Expr,levels-1)),
+                SimpleAssignmentPatternSyntax list => list.Items.Nodes.Any(item=>HasKeys(item,levels-1)),
+                ReplicatedAssignmentPatternSyntax repeat => rows || repeat.Items.Nodes.Any(item=>HasKeys(item,levels-1)),
+                _ => rows && RowElements(part,dims!,dims!.Length-levels,scope) is not null,
+            };
+        }
+
+        // The elements of a variable that stands for a row, such as `r` in `T'{r,'{1,2}}`.
+        private ExpressionSyntax[]? RowElements(ExpressionSyntax part,(long L,long R)[] dims,int level,ScopeContext scope)
+        {
+            var name=StripParens(part) as NameSyntax;
+            var selects=name is IdentifierSelectNameSyntax selected ? selected.Selectors.Items.ToArray() : [];
+            if (name is not (IdentifierNameSyntax or IdentifierSelectNameSyntax) || scope.LookupDecl(UnselectedName(name)) is not { } variable ||
+                selects.Any(select=>select.Selector is not BitSelectSyntax index || EvalConst(index.Expr,scope) is null) ||
+                scope.LookupArrayDims(UnselectedName(name)) is not { } shape || shape.Dims.Length-selects.Length!=dims.Length-level) return null;
+            for (int i=level;i<dims.Length;i++)
+                if (shape.Dims[selects.Length+i-level].Length!=Math.Abs(dims[i].L-dims[i].R)+1) return null;
+            var axis=shape.Dims[selects.Length];
+            if (axis.Length>4096) return null;
+            var root=name is IdentifierSelectNameSyntax row ? row.Identifier : ((IdentifierNameSyntax)name).Identifier;
+            var location=root.Location;
+            var elements=new ExpressionSyntax[axis.Length];
+            for (int i=0;i<elements.Length;i++)
+                elements[i]=new IdentifierSelectNameSyntax(root,new SyntaxList<ElementSelectSyntax>([.. selects,
+                    new ElementSelectSyntax(MakeToken(TokenKind.OpenBracket,"[",location),
+                        new BitSelectSyntax(MakeInteger(axis.Left<=axis.Right ? axis.Left+i : axis.Left-i,location)),MakeToken(TokenKind.CloseBracket,"]",location))]));
+            return elements;
+        }
+
+        // Repeated rows and rows of variables in a pattern for a whole array, written out: `m='{2{'{2{0}}}}`, `m='{m[1],r}`.
+        private ExpressionSyntax WrittenRows(ExpressionSyntax target,ExpressionSyntax value,ScopeContext scope) =>
+            StripParens(value) is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax or SimpleAssignmentPatternSyntax} pattern && target is IdentifierNameSyntax id &&
+                scope.LookupArrayDims(id.Identifier.ValueText) is { Dims.Length: >1 } shape && scope.LookupDeclType(id.Identifier.ValueText) is { AliasKind: null or UhdmVpi.VpiStaticArray } type &&
+                UnwrapToStructTypespec(type.Typespec) is null && type.PackedDims is not { Length: >1 }
+                ? OrderedRows(pattern,[.. shape.Dims.Select(axis=>(axis.Left,axis.Right))],0,scope) ?? value : value;
+
+        private ExpressionSyntax? OrderedRows(ExpressionSyntax part,(long L,long R)[] dims,int level,ScopeContext scope)
+        {
+            if (level<dims.Length && RowElements(part,dims,level,scope) is { } elements)
+            {
+                var location=part.FirstToken()?.Location ?? default;
+                part=new AssignmentPatternExpressionSyntax(null,new SimpleAssignmentPatternSyntax(MakeToken(TokenKind.ApostropheOpenBrace,"'{",location),
+                    new SeparatedSyntaxList<ExpressionSyntax>([.. elements]),MakeToken(TokenKind.CloseBrace,"}",location)));
+            }
+            if (level==dims.Length || StripParens(part) is not AssignmentPatternExpressionSyntax row || level>0 && row.Type is not null) return part;
+            var (left,right)=dims[level];
+            if (Math.Abs((decimal)left-right)>=MaxActivationArray) return null;
+            var items=new ExpressionSyntax?[Math.Abs(left-right)+1];
+            Token open=default,close=row.Pattern switch
+            {
+                StructuredAssignmentPatternSyntax keyed => keyed.CloseBrace,
+                ReplicatedAssignmentPatternSyntax repeat => repeat.CloseBrace,
+                _ => ((SimpleAssignmentPatternSyntax)row.Pattern).CloseBrace,
+            };
+            if (row.Pattern is StructuredAssignmentPatternSyntax named)
+            {
+                open=named.OpenBrace;
+                AssignmentPatternItemSyntax? fallback=null;
+                foreach (var item in named.Items.Nodes)
                 {
                     if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
                     {
-                        valid&=fallback==null;
-                        fallback=item.Expr;
+                        if (fallback!=null) return null;
+                        fallback=item;
                         continue;
                     }
                     long position=EvalConst(item.Key,scope) is long index ? left<=right ? index-left : left-index : -1;
-                    if (position<0 || position>=items.Length || items[position]!=null) valid=false;
-                    else items[position]=item.Expr;
+                    if (position<0 || position>=items.Length || items[position]!=null) return null;
+                    items[position]=item.Expr;
                 }
-                for (int i=0;i<items.Length;i++) valid&=(items[i]??=fallback)!=null;
+                // A default that isn't a row itself goes on to the elements of each row.
+                var rest=fallback==null || level+1==dims.Length || StripParens(fallback.Expr) is AssignmentPatternExpressionSyntax ? fallback?.Expr :
+                    new AssignmentPatternExpressionSyntax(null,new StructuredAssignmentPatternSyntax(named.OpenBrace,
+                        new SeparatedSyntaxList<AssignmentPatternItemSyntax>([fallback]),named.CloseBrace));
+                for (int i=0;i<items.Length;i++) items[i]??=rest;
             }
-            if (!valid)
+            else if (row.Pattern is ReplicatedAssignmentPatternSyntax repeat)
             {
-                AddError($"VFE_ARRAY_PATTERN {sm.GetFileName(keyed.OpenBrace.Location)}:{sm.GetLineNumber(keyed.OpenBrace.Location)} expected one value for every element of a one-dimensional array type");
-                return value;
+                open=repeat.OpenBrace;
+                var values=repeat.Items.Nodes.ToArray();
+                if (values.Length==0 || EvalConst(repeat.CountExpr,scope) is not long times || times*(Int128)values.Length!=items.Length) return null;
+                for (int i=0;i<items.Length;i++) items[i]=values[i%values.Length];
             }
-            return new AssignmentPatternExpressionSyntax(null,new SimpleAssignmentPatternSyntax(keyed.OpenBrace,
-                new SeparatedSyntaxList<ExpressionSyntax>([.. items!]),keyed.CloseBrace));
+            else if (row.Pattern is SimpleAssignmentPatternSyntax list)
+            {
+                open=list.OpenBrace;
+                var values=list.Items.Nodes.ToArray();
+                if (values.Length!=items.Length) return null;
+                values.CopyTo(items,0);
+            }
+            for (int i=0;i<items.Length;i++)
+                if (items[i] is not { } item || (items[i]=OrderedRows(item,dims,level+1,scope)) is null) return null;
+            return new AssignmentPatternExpressionSyntax(null,new SimpleAssignmentPatternSyntax(open,new SeparatedSyntaxList<ExpressionSyntax>([.. items!]),close));
         }
 
         private TypeInfo? NamedType(NamedTypeSyntax type,ScopeContext scope)

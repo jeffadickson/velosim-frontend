@@ -1305,6 +1305,15 @@ public sealed partial class UhdmElaborator
             if (expr is null) return MakeUIntConst(0);
             if (drawCaller != null && CallerValue(expr, parent, sm) is { } callerValue) return callerValue;
             DeclareWholeConstants(expr, scope);
+            if (parent.ObjectType is UhdmObjectType.SysTaskCall or UhdmObjectType.SysFuncCall && !ReferenceEquals(expr, typedConstant) &&
+                UnpackedPartType(expr, scope) is { } partType)
+            {
+                // A constant is folded to its bits. How %p prints them depends on the type.
+                typedConstant = expr;
+                var part = ConstantRow(expr, scope, parent, sm) ?? LowerExpr(expr, scope, parent, sm);
+                if (part.ObjectType == UhdmObjectType.Constant) part.SetRef("Typespec", WrapRefTypespec(partType, part));
+                return part;
+            }
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
@@ -3766,6 +3775,51 @@ public sealed partial class UhdmElaborator
 
         private (long Left, long Right)[]? ResolveExprPackedDims(ExpressionSyntax? expr, ScopeContext scope) =>
             ResolveMemberTypespec(expr, scope) is { } mts ? packedDimsByTs.GetValueOrDefault(mts) ?? shiftedAxisByTs.GetValueOrDefault(mts) : null;
+
+        private ExpressionSyntax? typedConstant;
+
+        // A row of a member with several dimensions, such as `C.m[1]` of a constant structure C.
+        private UhdmNode? ConstantRow(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var selects = new List<ElementSelectSyntax>();
+            var part = StripParens(expr);
+            for (; part is ElementSelectExpressionSyntax element; part = StripParens(element.Left)) selects.Add(element.Select);
+            if (selects.Count == 0 || RecordArrayValue(part, scope, matrices: true) is not { } array || selects.Count >= array.Dims.Length) return null;
+            selects.Reverse();
+            long at = 0;
+            for (int i = 0; i < selects.Count; i++)
+            {
+                var axis = array.Dims[i];
+                if (selects[i].Selector is not BitSelectSyntax index || EvalConst(index.Expr, scope) is not long row || row < axis.Low || row > Math.Max(axis.Left, axis.Right))
+                {
+                    var rejected = db.Create(UhdmObjectType.UnsupportedExpr);
+                    rejected.Parent = parent;
+                    SetLoc(rejected, expr, sm);
+                    AddError($"VFE_RECORD_ARRAY {rejected.File}:{rejected.LineNo} expected a constant row of a constant structure's member");
+                    return rejected;
+                }
+                at += Math.Abs(row - axis.Left) * axis.Stride;
+            }
+            var bits = MakeBitsConst(ConstBits.Concat(array.Elems.AsSpan((int)at, (int)array.Dims[selects.Count - 1].Stride).ToArray()));
+            bits.Parent = parent;
+            SetLoc(bits, expr, sm);
+            return bits;
+        }
+
+        // The type of a member or an element, if it is an unpacked structure or array.
+        private UhdmNode? UnpackedPartType(ExpressionSyntax expr, ScopeContext scope)
+        {
+            var type = PartType(StripParens(expr));
+            return type is { ObjectType: UhdmObjectType.ArrayTypespec } || type is { ObjectType: UhdmObjectType.StructTypespec } && !type.GetFieldBool("VpiPacked") ? type : null;
+
+            UhdmNode? PartType(ExpressionSyntax part)
+            {
+                if (part is MemberAccessExpressionSyntax) return ResolveMemberTypespec(part, scope);
+                if (ConstantArray(part, scope, out int selects) is { } array) return selects == array.Dims.Length ? UnwrapRefTypespec(array.ElemStructTs) : null;
+                return part is ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } element &&
+                    PartType(StripParens(element.Left)) is { ObjectType: UhdmObjectType.ArrayTypespec } row ? UnwrapRefTypespec(row.GetFieldRef("Elem_typespec")) : null;
+            }
+        }
 
         private UhdmNode? ResolveMemberTypespec(ExpressionSyntax? expr, ScopeContext scope)
         {

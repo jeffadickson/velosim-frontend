@@ -1477,23 +1477,30 @@ public sealed partial class UhdmElaborator
             if (s1 != 0) dst.SetInt("VpiStrength1", s1);
         }
 
+        // Every undeclared name in a port connection, a terminal or the target of a continuous assignment is a net of
+        // the default type (6.10), also inside brackets, concatenations and operators.
         private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
-            UhdmNode scopeNode, SourceManager sm)
+            UhdmNode scopeNode, SourceManager sm, HashSet<string>? instNames = null)
         {
-            if (expr is IdentifierNameSyntax id)
+            void Visit(ExpressionSyntax? part) => EnsureImplicitNetExpr(part, scope, scopeNode, sm, instNames);
+            switch (expr)
             {
-                string nm = id.Identifier.ValueText;
-                bool isChildMod = false;
-                foreach (var child in scopeNode.Many(UhdmVpi.VpiModule))
-                {
-                    if (child.Name == nm) { isChildMod = true; break; }
-                }
-                if (!string.IsNullOrEmpty(nm) && !isChildMod && !IsKnownInScope(nm, scope))
-                {
+                case IdentifierNameSyntax id:
+                    string nm = id.Identifier.ValueText;
+                    if (string.IsNullOrEmpty(nm) || instNames?.Contains(nm) == true || IsKnownInScope(nm, scope)) return;
+                    foreach (var child in scopeNode.Many(UhdmVpi.VpiModule))
+                        if (child.Name == nm) return;
                     var ti = ResolveDataType(null, scope, scopeNode, sm);
                     var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
                     SetLoc(net, expr, sm);
-                }
+                    break;
+                case ParenthesizedExpressionSyntax brackets: Visit(brackets.Expression); break;
+                case ConcatenationExpressionSyntax concat:
+                    foreach (var item in concat.Expressions.Nodes) Visit(item);
+                    break;
+                case MultipleConcatenationExpressionSyntax repeat: Visit(repeat.Concatenation); break;
+                case PrefixUnaryExpressionSyntax unary: Visit(unary.Operand); break;
+                case BinaryExpressionSyntax binary: Visit(binary.Left); Visit(binary.Right); break;
             }
         }
 
@@ -1529,9 +1536,7 @@ public sealed partial class UhdmElaborator
                         OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
                         _ => null,
                     };
-                    if (instNames is not null && portExpr is IdentifierNameSyntax id && instNames.Contains(id.Identifier.ValueText))
-                        continue;
-                    EnsureImplicitNetExpr(portExpr, scope, scopeNode, sm);
+                    EnsureImplicitNetExpr(portExpr, scope, scopeNode, sm, instNames);
                 }
             }
         }
@@ -4106,6 +4111,18 @@ public sealed partial class UhdmElaborator
             }
             if (actual.ObjectType==UhdmObjectType.Constant && direction==UhdmVpi.VpiInput &&
                 width>0 && actual.GetFieldInt("VpiSize")==width) return;
+            if (actual.ObjectType!=UhdmObjectType.RefObj && value is not null && NextUnpackedAxis(value,parent) is { } row)
+            {
+                // A row of an array, or an array in a structure, hands one element to each instance.
+                var element=ElementSyntax(value,row.Left,row.Right);
+                if (Math.Abs(row.Left-row.Right)+1!=count || NextUnpackedAxis(element,parent) is not null || PackedBits(element,parent,sm)!=width)
+                {
+                    Reject($"expected {count} unpacked elements of {width} bits");
+                    return;
+                }
+                port.SetRef("High_conn",PortValue(element,parent,port,sm));
+                return;
+            }
             if (actual.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
                 parent.LookupArrayDims(actual.Name) is {Dims.Length:1} words)
             {
@@ -4127,15 +4144,14 @@ public sealed partial class UhdmElaborator
             {
                 if (width>0 && direction is (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) &&
                     BindSelectedLane(port,actual,parent,position,count,width,direction==UhdmVpi.VpiInput)) return;
-                // The place of bus[i +: 4] is only known at run time.
-                bool moves=actual.ObjectType==UhdmObjectType.IndexedPartSelect && actual.GetFieldRef("Base_expr") is { ObjectType: not UhdmObjectType.Constant };
-                if (direction!=UhdmVpi.VpiInput || actual.ObjectType!=UhdmObjectType.Operation && !moves)
+                if (direction!=UhdmVpi.VpiInput || actual.ObjectType==UhdmObjectType.PartSelect && parent.LookupDecl(actual.Name) is not null &&
+                    parent.LookupArrayDims(actual.Name) is null && !PackedPortRange(actual,parent,out _,out _))
                 {
                     Reject("expected constant, in-range packed slices aligned to whole instance ports");
                     return;
                 }
             }
-            if (actual.ObjectType is UhdmObjectType.Operation or UhdmObjectType.Constant or UhdmObjectType.IndexedPartSelect && direction==UhdmVpi.VpiInput && width>0 && value is not null)
+            if (actual.ObjectType!=UhdmObjectType.RefObj && direction==UhdmVpi.VpiInput && width>0 && value is not null)
             {
                 // The value of an expression is divided like a vector: the last instance gets its lowest bits.
                 long bits=actual.ObjectType==UhdmObjectType.Constant ? actual.GetFieldInt("VpiSize") : PackedBits(value,parent,sm) ?? 0;
@@ -4163,6 +4179,15 @@ public sealed partial class UhdmElaborator
                 port.SetRef("High_conn",lane);
                 return;
             }
+            if (direction==UhdmVpi.VpiOutput && value is not null && width>0 && ResolveMemberTypespec(StripParens(value),parent) is not null &&
+                PackedBits(value,parent,sm)==(Int128)width*count && (ResolveExprPackedDims(StripParens(value),parent) ?? [(width*count-1,0)]) is [var extent])
+            {
+                // A member of a structure is driven in parts.
+                long turn=extent.Left<=extent.Right ? 1 : -1,left=extent.Left+turn*width*position;
+                port.SetRef("High_conn",PortValue(Selected(value,at=>new RangeSelectSyntax(SyntaxKind.SimpleRangeSelect,MakeInteger(left,at),
+                    MakeToken(TokenKind.Colon,":",at),MakeInteger(left+turn*(width-1),at))),parent,port,sm));
+                return;
+            }
             if (actual.ObjectType!=UhdmObjectType.RefObj ||
                 actual.GetFieldRef("Actual_group") is not { } decl ||
                 parent.LookupDeclType(actual.Name) is not { } shape || shape.AliasKind!=null || width<=0 ||
@@ -4183,12 +4208,8 @@ public sealed partial class UhdmElaborator
                     return;
                 }
                 var lead=parent.LookupArrayDims(actual.Name)!.Value.Dims[0];
-                var location=value?.FirstToken()?.Location ?? default;
-                var element=new ElementSelectSyntax(MakeToken(TokenKind.OpenBracket,"[",location),
-                    new BitSelectSyntax(MakeInteger(lead.Left+(lead.Left<=lead.Right ? position : -position),location)),
-                    MakeToken(TokenKind.CloseBracket,"]",location));
-                port.SetRef("High_conn",PortValue(new ElementSelectExpressionSyntax(
-                    value ?? new IdentifierNameSyntax(MakeToken(TokenKind.Identifier,actual.Name,location)),element),parent,port,sm));
+                port.SetRef("High_conn",PortValue(ElementSyntax(value ?? new IdentifierNameSyntax(MakeToken(TokenKind.Identifier,actual.Name,default)),
+                    lead.Left,lead.Right),parent,port,sm));
                 return;
             }
             // A single unpacked dimension denotes one whole word per
@@ -4210,14 +4231,33 @@ public sealed partial class UhdmElaborator
                 return;
             }
             if (shape.Width==width && direction==UhdmVpi.VpiInput) return;
-            if ((Int128)width*count!=shape.Width || shape.PackedDims is {Length:>1})
+            if ((Int128)width*count!=shape.Width)
             {
                 Reject($"expected a {width}-bit broadcast input or {count} packed lanes of {width} bits, got {shape.Width} bits");
                 return;
             }
-            long first=shape.HasExplicitRange ? shape.Left : shape.Width-1;
-            long step=shape.HasExplicitRange && shape.Left<shape.Right ? 1 : -1;
+            bool plain=shape.HasExplicitRange && shape.PackedDims is not {Length:>1};
+            long first=plain ? shape.Left : shape.Width-1;
+            long step=plain && shape.Left<shape.Right ? 1 : -1;
             SetPackedLane(port,actual,first,step,width,position);
+
+            // The element of an array for this instance: the first instance gets the leftmost one.
+            ExpressionSyntax ElementSyntax(ExpressionSyntax array,long left,long right) => Selected(array,at=>
+                new BitSelectSyntax(MakeInteger(left+(left<=right ? position : -position),at)));
+
+            ExpressionSyntax Selected(ExpressionSyntax whole,Func<SourceLocation,SelectorSyntax> selector)
+            {
+                whole=StripParens(whole)!;
+                var location=whole.FirstToken()?.Location ?? default;
+                var select=new ElementSelectSyntax(MakeToken(TokenKind.OpenBracket,"[",location),selector(location),
+                    MakeToken(TokenKind.CloseBracket,"]",location));
+                return whole switch
+                {
+                    IdentifierNameSyntax name => new IdentifierSelectNameSyntax(name.Identifier,new SyntaxList<ElementSelectSyntax>([select])),
+                    IdentifierSelectNameSyntax part => new IdentifierSelectNameSyntax(part.Identifier,new SyntaxList<ElementSelectSyntax>([.. part.Selectors.Items,select])),
+                    _ => new ElementSelectExpressionSyntax(whole,select),
+                };
+            }
 
             void ConnectElement(UhdmNode array,long index)
             {
@@ -4230,6 +4270,25 @@ public sealed partial class UhdmElaborator
                 element.SetRef("VpiIndex",subscript);
                 port.SetRef("High_conn",element);
             }
+        }
+
+        // The bounds of the dimension that a further select of the value takes, if the value is an unpacked array.
+        private (long Left,long Right)? NextUnpackedAxis(ExpressionSyntax value,ScopeContext scope)
+        {
+            int selects=0;
+            var array=StripParens(value);
+            for (; array is ElementSelectExpressionSyntax {Select.Selector: BitSelectSyntax} element; array=StripParens(element.Left)) selects++;
+            string? name=(array as IdentifierNameSyntax)?.Identifier.ValueText;
+            if (array is IdentifierSelectNameSyntax variable)
+            {
+                if (variable.Selectors.Items.Any(select=>select.Selector is not BitSelectSyntax)) return null;
+                selects+=variable.Selectors.Items.Count();
+                name=variable.Identifier.ValueText;
+            }
+            if (name is not null)
+                return scope.LookupArrayDims(name) is { } shape && shape.Dims.Length>selects ? (shape.Dims[selects].Left,shape.Dims[selects].Right) : null;
+            return ResolveMemberTypespec(array,scope) is {ObjectType: UhdmObjectType.ArrayTypespec} type && type.GetFieldList("Ranges") is { } ranges &&
+                ranges.Count>selects && TryReadRangeBounds(ranges[selects],out var bounds) ? bounds : null;
         }
 
         // A concatenation can target several independent parent signals.
@@ -4266,10 +4325,11 @@ public sealed partial class UhdmElaborator
         {
             first=last=0;
             if (parent.LookupDecl(part.Name)==null || parent.LookupArrayDims(part.Name)!=null ||
-                parent.LookupDeclType(part.Name) is not {Width:>0,AliasKind:null} type ||
-                type.PackedDims is {Length:>1}) return false;
-            long left=type.HasExplicitRange ? type.Left : type.Width-1;
-            long right=type.HasExplicitRange ? type.Right : 0;
+                parent.LookupDeclType(part.Name) is not {Width:>0,AliasKind:null} type) return false;
+            // The places in several packed dimensions are counted from the lowest bit.
+            bool plain=type.HasExplicitRange && type.PackedDims is not {Length:>1};
+            long left=plain ? type.Left : type.Width-1;
+            long right=plain ? type.Right : 0;
             return SelectedRange(part,left,right,out first,out last);
         }
 
