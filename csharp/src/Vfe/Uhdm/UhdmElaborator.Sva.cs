@@ -86,7 +86,7 @@ public sealed partial class UhdmElaborator
 
         private bool TryLookupLetArgPop(string name, out SyntaxNode subst, out List<Dictionary<string, SyntaxNode>> tail)
         {
-            if (letDepth < 16 && letArgFrames.Count > 0)
+            if (CanExpand() && letArgFrames.Count > 0)
             {
                 for (int idx = letArgFrames.Count - 1; idx >= 0; idx--)
                 {
@@ -820,7 +820,7 @@ public sealed partial class UhdmElaborator
                     }
                     PropertyDeclarationSyntax? xmodProp = null;
                     SequenceDeclarationSyntax? xmodSeq = null;
-                    if (callee.Length == 0 && letDepth < 16)
+                    if (callee.Length == 0 && CanExpand())
                     {
                         var xparts = new List<string>();
                         if (CollectDottedParts(inv.Left, xparts) && xparts.Count >= 2)
@@ -849,7 +849,7 @@ public sealed partial class UhdmElaborator
                         PopAssertionArgs();
                         return outN;
                     }
-                    if (callee.Length > 0 && letDepth < 16)
+                    if (callee.Length > 0 && CanExpand())
                     {
                         if (LookupPropDecl(pkgOpt, callee, scope) is { } pd)
                         {
@@ -885,7 +885,7 @@ public sealed partial class UhdmElaborator
                         RestoreLetArgFrames(tail);
                         return outN;
                     }
-                    if (scope.LookupDecl(nm) is { } decl && !(letDepth < 16 && DependsOnClock(decl) && clockedInlines.Add(decl)))
+                    if (scope.LookupDecl(nm) is { } decl && !(CanExpand() && DependsOnClock(decl) && clockedInlines.Add(decl)))
                     {
                         if (decl.ObjectType == UhdmObjectType.PropertyDecl)
                         {
@@ -906,7 +906,7 @@ public sealed partial class UhdmElaborator
                             return sinst;
                         }
                     }
-                    if (letDepth < 16)
+                    if (CanExpand())
                     {
                         if (LookupPropDecl(null, nm, scope) is { } pd)
                         {
@@ -929,7 +929,7 @@ public sealed partial class UhdmElaborator
                     }
                     return LowerExpr(id, scope, parent, sm);
                 }
-                case ScopedNameSyntax { Left: IdentifierNameSyntax pkgS, Right: IdentifierNameSyntax symS } scProp when letDepth < 16:
+                case ScopedNameSyntax { Left: IdentifierNameSyntax pkgS, Right: IdentifierNameSyntax symS } scProp when CanExpand():
                 {
                     string pn = pkgS.Identifier.ValueText, sn = symS.Identifier.ValueText;
                     if (LookupPropDecl(pn, sn, scope) is { } pd)
@@ -950,7 +950,7 @@ public sealed partial class UhdmElaborator
                     }
                     return LowerExpr(scProp, scope, parent, sm);
                 }
-                case MemberAccessExpressionSyntax xmae when letDepth < 16:
+                case MemberAccessExpressionSyntax xmae when CanExpand():
                 {
                     var mparts = new List<string>();
                     if (CollectDottedParts(xmae, mparts) && mparts.Count >= 2)

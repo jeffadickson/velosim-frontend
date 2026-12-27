@@ -3109,9 +3109,11 @@ public sealed partial class UhdmElaborator
             return outer?.LookupFunction(name) != null ? method : null;
         }
 
+        private const int MaxBaseClasses = 100_000; // Only a class that extends itself has more
+
         private static UhdmNode? FindClassMethod(UhdmNode? cls, string name)
         {
-            for (int hop = 0; hop < 32 && cls != null; hop++)
+            for (int hop = 0; hop < MaxBaseClasses && cls != null; hop++)
             {
                 foreach (var tf in cls.GetFieldList("Task_funcs"))
                     if (tf.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task && tf.Name == name)

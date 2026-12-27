@@ -154,7 +154,7 @@ public sealed partial class UhdmElaborator
 
         private static bool HasMember(UhdmNode? cls,string name)
         {
-            for (int hop=0;hop<64 && cls!=null;hop++,cls=BaseClass(cls))
+            for (int hop=0;hop<MaxBaseClasses && cls!=null;hop++,cls=BaseClass(cls))
                 if (cls.GetFieldList("Variables").Concat(cls.GetFieldList("Task_funcs")).Concat(cls.GetFieldList("Parameters"))
                     .Any(member=>member.Name==name)) return true;
             return false;

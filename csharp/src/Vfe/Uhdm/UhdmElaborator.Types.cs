@@ -48,6 +48,15 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // Without its range a vector would quietly be one bit wide.
+        private (long Left, long Right)? PackedRange(VariableDimensionSyntax dim, ScopeContext scope, SourceManager? sm)
+        {
+            if (EvalDimRange(dim, scope) is { } range) return range;
+            if (dim.Specifier is RangeDimensionSpecifierSyntax)
+                AddError($"VFE_UNRESOLVED_RANGE {(sm is null ? "" : Place(dim, sm) + " ")}the range of a vector isn't constant, or takes too long to calculate");
+            return null;
+        }
+
         // A wholly unqualified struct has no per-member mode map.
         // Remember complete integral layouts separately so enum leaves
         // never enter the raw packed-bits sampler.
@@ -138,7 +147,7 @@ public sealed partial class UhdmElaborator
                     var ts = db.Create(UhdmObjectType.LogicTypespec);
                     ts.Parent = owner;
                     ts.SetBool("VpiSigned", info.IsSigned);
-                    ApplyPackedDims(imp.Dimensions.Items, scope, ts, ref info);
+                    ApplyPackedDims(imp.Dimensions.Items, scope, ts, ref info, sm);
                     info.Typespec = ts;
                     info.VarKind = UhdmObjectType.LogicVar;
                     return info;
@@ -152,7 +161,7 @@ public sealed partial class UhdmElaborator
                     ts.Parent = owner;
                     SetLoc(ts, dt, sm);
                     ts.SetBool("VpiSigned", info.IsSigned);
-                    ApplyPackedDims(it.Dimensions.Items, scope, ts, ref info);
+                    ApplyPackedDims(it.Dimensions.Items, scope, ts, ref info, sm);
                     info.Typespec = ts;
                     info.VarKind = isBit ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar;
                     return info;
@@ -351,7 +360,7 @@ public sealed partial class UhdmElaborator
                     {
                         var allDims = new List<(long Left, long Right)>(su.Dimensions.Count + 1);
                         foreach (var dim in su.Dimensions.Items)
-                            if (EvalDimRange(dim, scope) is (long dl, long dr)) allDims.Add((dl, dr));
+                            if (PackedRange(dim, scope, sm) is (long dl, long dr)) allDims.Add((dl, dr));
                         if (allDims.Count > 0)
                         {
                             long innerW = Math.Max(1L, totalWidth);
@@ -735,13 +744,13 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private void ApplyPackedDims(IReadOnlyList<VariableDimensionSyntax> dimensions, ScopeContext scope, UhdmNode ts, ref TypeInfo info)
+        private void ApplyPackedDims(IReadOnlyList<VariableDimensionSyntax> dimensions, ScopeContext scope, UhdmNode ts, ref TypeInfo info, SourceManager sm)
         {
             if (dimensions.Count == 0) return;
             var dims = new List<(long Left, long Right)>(dimensions.Count);
             foreach (var dim in dimensions)
             {
-                if (EvalDimRange(dim, scope) is (long l, long r))
+                if (PackedRange(dim, scope, sm) is (long l, long r))
                     dims.Add((l, r));
             }
             if (dims.Count == 0) return;

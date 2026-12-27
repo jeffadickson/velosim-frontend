@@ -800,9 +800,11 @@ public sealed partial class UhdmElaborator
                     {
                         elemW = 8;
                     }
-                    else if (scope.LookupDecl(idName)?.ObjectType == UhdmObjectType.ArrayVar)
+                    else if (scope.LookupDecl(idName) is { ObjectType: UhdmObjectType.ArrayVar } container)
                     {
-                        elemW = null;
+                        // An element of a queue, dynamic or associative array has a fixed width, unlike a part of it.
+                        elemW = s0 is BitSelectSyntax && !sequenceAxes.ContainsKey(container) &&
+                            scope.LookupDeclType(idName) is { AliasKind: null, Width: > 0, VarKind: not UhdmObjectType.StringVar } element ? element.Width : null;
                     }
                     else if (scope.LookupDeclType(idName) is { PackedDims: { Length: > 1 } pd })
                     {
@@ -988,6 +990,7 @@ public sealed partial class UhdmElaborator
                     }
                 }
                 if (resolved && InterfaceFieldWidth(scope,path) is long fieldWidth) return fieldWidth;
+                if (resolved && LaterSignalWidth(scope, path) is long laterWidth) return laterWidth;
                 if (resolved && path.Count==2 &&
                     scope.LookupDeclType(path[0])?.Typespec?.GetFieldRef("Class_defn") is { } cls &&
                     cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==path[1]) is { } field &&
@@ -1106,7 +1109,8 @@ public sealed partial class UhdmElaborator
                 }
                 if (ok && total > 0) return total;
             }
-            return TryEvalConstBits(expr, scope, null, 0, out var cb) ? cb.Width : null;
+            if (TryEvalConstBits(expr, scope, null, 0, out var cb)) return cb.Width;
+            return expr is InvocationExpressionSyntax or SystemNameSyntax ? ResultWidth(expr, scope) : null;
         }
 
         // A function frame stores bits for arithmetic. Enum operations also
@@ -2163,7 +2167,7 @@ public sealed partial class UhdmElaborator
 
         private (uint Width, bool IsSigned) ResolveNamedTypeWidthConst(NamedTypeSyntax nt, ScopeContext scope)
         {
-            if (ArrayOfNamedType(nt, scope) is { } array) return ((uint)Math.Clamp(array.Width, 1L, 65536L), array.IsSigned);
+            if (ArrayOfNamedType(nt, scope) is { } array) return ((uint)Math.Max(1L, array.Width), array.IsSigned);
             if (scope.LookupTypedef(ExtractNameText(nt.Name)) is TypeInfo td)
                 return ((uint)Math.Max(1L, td.Width), td.IsSigned);
             if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })

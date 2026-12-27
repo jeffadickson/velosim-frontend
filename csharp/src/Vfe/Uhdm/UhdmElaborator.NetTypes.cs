@@ -269,7 +269,7 @@ public sealed partial class UhdmElaborator
             private string? FunctionOf(NamedTypeSyntax type)
             {
                 var found = Find(type);
-                for (int depth = 0; found is { Function: null, Type: NamedTypeSyntax origin } && depth < 100; depth++)
+                for (int depth = 0; found is { Function: null, Type: NamedTypeSyntax origin } && depth < 100_000; depth++)
                     found = found.Package.Length > 0 && origin.Name is IdentifierNameSyntax { Identifier.ValueText: var name } && owner.netTypes.TryGetValue((found.Package, name), out var sibling)
                         ? sibling : Find(origin);
                 return found?.Function;

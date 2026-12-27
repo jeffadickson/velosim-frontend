@@ -19091,6 +19091,51 @@ RunTest("queue_arguments_with_packed_rows", () =>
     AssertTrue(db.GetFactory(UhdmObjectType.ArrayVar).Any(n => n.Name == "s" && n.GetFieldRef("Expr") != null), "texts");
 });
 
+RunTest("ranges_that_cant_be_calculated", () =>
+{
+    static string Problem(string text) =>
+        UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text, "range.sv")], new ElaborationOptions { TopModule = "t" }).TryGetValue(out _, out var error) ? "" : error!.Message;
+    foreach (var text in new[] { "module t; logic [NOPE:0] a; endmodule", "module t; int n; logic [n:0] a; endmodule",
+        "module t; int n; struct packed {logic [n:0] b;} a; endmodule", "module t; string s; logic [$bits(s)-1:0] a; endmodule" })
+        AssertTrue(Problem(text).Contains("VFE_UNRESOLVED_RANGE range.sv:1"), $"{text}: {Problem(text)}");
+});
+
+RunTest("widths_of_later_signals_and_results", () =>
+{
+    var db = ElabOk("""
+        package p; function automatic logic [8:0] g(int x); return x; endfunction endpackage
+        module sub #(parameter int W = 5)(input logic [W-1:0] a); logic [2*W:0] inner; deep #(W+1) dd(); endmodule
+        module deep #(parameter V = 3)(); logic [V-1:0][1:0] z; endmodule
+        module t;
+          int cyc; logic [6:0] s7[$]; logic [4:0] am[string];
+          function automatic logic [5:0] f(input int x); return x; endfunction
+          logic [$bits(u.a)-1:0] w12; logic [$bits(u.inner)-1:0] w25; logic [$bits(u.dd.z)-1:0] w26;
+          logic [$bits(s7[cyc])-1:0] w7; logic [$bits(am["a"])-1:0] w5; logic [$bits(f(cyc))-1:0] w6; logic [$bits(p::g(cyc))-1:0] w9;
+          logic [$bits($time)-1:0] w64;
+          sub #(12) u(.a('0));
+        endmodule
+        """, "widths.sv");
+    var vectors = db.GetFactory(UhdmObjectType.LogicVar).Concat(db.GetFactory(UhdmObjectType.LogicNet)).Where(n => n.Name is ['w', >= '0' and <= '9', ..]).ToArray();
+    AssertTrue(vectors.Length == 8, $"{vectors.Length} vectors");
+    foreach (var net in vectors)
+        AssertTrue(net.GetFieldInt("VpiSize") == int.Parse(net.Name![1..]), $"{net.Name} has {net.GetFieldInt("VpiSize")} bits");
+});
+
+RunTest("deep_expansions_and_chains", () =>
+{
+    static string Lets(int levels) => "module t; int a; let l0(x) = x + 1; " +
+        string.Concat(Enumerable.Range(1, levels).Select(i => $"let l{i}(x) = l{i - 1}(x) + 1; ")) + $"initial a = l{levels}(a); endmodule";
+    ElabOk(Lets(60), "let.sv");
+    var result = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(Lets(200), "let.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!result.TryGetValue(out _, out var error) && error!.Message.Contains("VFE_EXPANSION_DEPTH"), $"lets: {error?.Message}");
+
+    // The function belongs to the first net type of a chain, however long it is.
+    static int Functions(int levels) => ElabOk("module t; function automatic real sum(input real d[]); return d.sum(); endfunction nettype real n0 with sum; " +
+        string.Concat(Enumerable.Range(1, levels).Select(i => $"nettype n{i - 1} n{i}; ")) + $"n{levels} w; assign w = 1.0; assign w = 2.0; endmodule", "net.sv")
+        .GetFactory(UhdmObjectType.FuncCall).Count();
+    AssertTrue(Functions(1) > 0 && Functions(130) == Functions(1), "resolution function");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
