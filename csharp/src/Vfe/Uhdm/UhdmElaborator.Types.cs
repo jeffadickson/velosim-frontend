@@ -208,7 +208,7 @@ public sealed partial class UhdmElaborator
                             memberTypes[tm] = new MemberType(mti, decl);
                             // A field's packed dimensions are independent of
                             // the flattened bit offsets in its enclosing record.
-                            if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && (mti.HasExplicitRange || mti.PackedDims is {Length:>0}))
+                            if (decl.Dimensions.Count==0 && mti.AliasKind==null && (mti.HasExplicitRange || mti.PackedDims is {Length:>0}))
                                 packedFieldAxes[tm]=mti.PackedDims ?? [(mti.Left,mti.Right)];
                             // Preserve qualifiers even if a future consumer
                             // must reject the full layout.

@@ -10,7 +10,8 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
-        private readonly List<(UhdmNode Early, ExpressionSyntax Syntax, ScopeContext Scope, UhdmNode Parent, SourceManager Source)> lateSelects = [];
+        private readonly List<(UhdmNode Early, ExpressionSyntax Syntax, ScopeContext Scope, UhdmNode Parent, SourceManager Source,
+            Dictionary<string, SyntaxNode>[] Arguments, int Depth)> lateSelects = [];
         private readonly List<(ExpressionSyntax Target, ScopeContext Scope, SourceManager Source, Action Reject)> lateTargets = [];   // of streaming operators
         private ExpressionSyntax? registering;
         private bool allInstancesKnown;
@@ -42,7 +43,7 @@ public sealed partial class UhdmElaborator
         // Whether a dotted name is a variable of an interface or an instance that hasn't been elaborated yet.
         private bool NamesLaterVariable(ExpressionSyntax receiver, ScopeContext scope)
         {
-            if (allInstancesKnown || letDepth > 0 || receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })) return false;
+            if (allInstancesKnown || receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })) return false;
             if (AwaitsClockedSignal(receiver, scope)) return true;
             List<string> path = [];
             if (!CollectDottedPartsEval(receiver, scope, path) || path.Count < 2 ||
@@ -96,11 +97,15 @@ public sealed partial class UhdmElaborator
             try
             {
                 var early = LowerExpr(select, scope, parent, sm);
-                lateSelects.Add((early, select, scope, parent, sm));
+                AddLateSelect(early, select, scope, parent, sm);
                 return early;
             }
             finally { registering = outer; }
         }
+
+        // The arguments of the properties, sequences and lets around the expression are needed again.
+        private void AddLateSelect(UhdmNode early, ExpressionSyntax select, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
+            lateSelects.Add((early, select, scope, parent, sm, [.. letArgFrames], letDepth));
 
         // Assigned patterns that get their type from an interface elaborated later.
         private readonly List<(UhdmNode Early, Func<UhdmNode> Lower)> lateValues = [];
@@ -110,8 +115,11 @@ public sealed partial class UhdmElaborator
             allInstancesKnown = true;
             var replaced = new Dictionary<UhdmNode, UhdmNode>(ReferenceEqualityComparer.Instance);
             foreach (var (early, lower) in lateValues) replaced[early] = lower();
-            foreach (var (early, syntax, scope, parent, sm) in lateSelects)
+            foreach (var (early, syntax, scope, parent, sm, arguments, depth) in lateSelects)
             {
+                letArgFrames.Clear();
+                letArgFrames.AddRange(arguments);
+                letDepth = depth;
                 if (syntax is StreamingConcatenationExpressionSyntax)
                 {
                     replaced[early] = LowerExpr(syntax, scope, parent, sm);
@@ -123,6 +131,8 @@ public sealed partial class UhdmElaborator
                 if (MemberTypeInfo(name, scope, arrays: true) is null) continue;
                 replaced[early] = LowerExpr(syntax, scope, parent, sm);
             }
+            letArgFrames.Clear();
+            letDepth = 0;
             foreach (var (target, scope, sm, reject) in lateTargets)
                 if (!HasPackedBits(target, scope, sm)) reject();
             if (replaced.Count > 0) db.Replace(replaced);

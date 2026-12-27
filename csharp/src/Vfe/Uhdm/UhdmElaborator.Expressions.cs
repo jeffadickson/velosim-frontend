@@ -2749,7 +2749,7 @@ public sealed partial class UhdmElaborator
                         {
                             var early = db.Create(UhdmObjectType.Operation);
                             early.Parent = parent;
-                            lateSelects.Add((early, stc, scope, parent, sm));
+                            AddLateSelect(early, stc, scope, parent, sm);
                             return early;
                         }
                     }

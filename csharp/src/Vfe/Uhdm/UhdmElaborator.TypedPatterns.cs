@@ -258,7 +258,7 @@ public sealed partial class UhdmElaborator
                     MixedRecordPattern(inner,type!,scope,result,sm) is { } item ? item :
                     type?.ObjectType==UhdmObjectType.ArrayTypespec && StripParens(values[i]!) is AssignmentPatternExpressionSyntax row &&
                     (associativeKeys.ContainsKey(type) ? MapValue(row,type,scope,result,sm) : MixedArrayPattern(row,type,0,scope,result,sm)) is { } elements ? elements :
-                    type?.ObjectType==UhdmObjectType.StructTypespec ? LowerTyped(values[i]!,type,scope,result,sm) : LowerExpr(values[i]!,scope,result,sm));
+                    type?.ObjectType==UhdmObjectType.StructTypespec || ShapeOf(type) is not null ? LowerTyped(values[i]!,type,scope,result,sm) : LowerExpr(values[i]!,scope,result,sm));
             }
             return result;
 
