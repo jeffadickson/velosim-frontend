@@ -359,7 +359,7 @@ public sealed partial class UhdmElaborator
                                 }
                                 return null;
                             }
-                            if ((scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo ti)
+                            if ((scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo { AliasKind: null, AliasDims: null, AliasRange: null } ti)
                             {
                                 if (fn == "$unpacked_dimensions") return 0L;
                                 if (fn == "$dimensions") return ti.PackedDims is { Length: > 0 } ? ti.PackedDims.Length : (ti.Width > 1 ? 1L : 0L);
@@ -625,9 +625,9 @@ public sealed partial class UhdmElaborator
                 return type is TypeInfo known && !(pkgConstArrays.TryGetValue(owner, out var arrays) && arrays.ContainsKey(name)) &&
                     AddType(known, unpackedAxes, packedAxes);
             }
-            if (expr is MemberAccessExpressionSyntax ma &&
+            if ((expr as MemberAccessExpressionSyntax ?? MemberOfElement(expr, scope)) is MemberAccessExpressionSyntax ma &&
                 ResolveExprStructTypespec(ma.Left, scope) is { } sts &&
-                FindStructMemberRange(sts, ma.Name.ValueText) is (_, _, { } rawMts))
+                FindStructMemberTypespec(sts, ma.Name.ValueText) is { } rawMts)
             {
                 var mts = UnwrapRefTypespec(rawMts);
                 while (mts is { ObjectType: UhdmObjectType.ArrayTypespec })
@@ -662,6 +662,13 @@ public sealed partial class UhdmElaborator
                 if (!TryResolveStaticQueryAxes(esel.Left, scope, out unpackedAxes, out packedAxes, out leafBits))
                     return false;
                 return ApplySelector(esel.Select, unpackedAxes, packedAxes);
+            }
+            // A field of an object or of a virtual interface, a variable of another instance.
+            if (MemberAxes(expr, scope) is var (outer, bits) && outer.Length + bits.Length > 0)
+            {
+                foreach (var axis in outer) unpackedAxes.Add((axis.Left, axis.Right));
+                packedAxes.AddRange(bits);
+                return true;
             }
             return false;
         }

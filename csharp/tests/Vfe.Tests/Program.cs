@@ -18908,6 +18908,23 @@ RunTest("start_values_and_patterns_of_nested_arrays", () =>
     ElabOk("module t; int m[2][$] = '{'{1, 2}, '{}}; initial if ($bits(m[0]) == 32) $error(\"size\"); endmodule", "sizes");
 });
 
+RunTest("keyed_patterns_for_maps_of_arrays", () =>
+{
+    static ElaborationResult Graph(string body) => UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; {body} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" });
+    foreach (var rest in new[] { "[2]", "[$]", "[]" })
+        foreach (var body in new[] { $"int m[string]{rest} = '{{\"a\": '{{1, 2}}, \"b\": '{{3, 4}}}};", $"int m[string]{rest}; initial m = '{{\"a\": '{{1, 2}}, \"b\": '{{3, 4}}}};",
+                     $"class c; int m[string]{rest} = '{{\"a\": '{{1, 2}}, \"b\": '{{3, 4}}}}; endclass c o;" })
+        {
+            var graph = Graph(body);
+            AssertEq(graph.Errors.Count(), 0, body);
+            // A key and a row in turns.
+            AssertTrue(graph.Database.GetFactory(UhdmObjectType.Operation).Any(o => o.GetFieldList("Operands") is { Count: 4 } parts &&
+                parts[0].ObjectType == UhdmObjectType.Constant && parts[1].ObjectType == UhdmObjectType.Operation && parts[1].GetFieldList("Operands").Count == 2), body);
+        }
+    AssertTrue(Graph("int m[int][2] = '{1: '{1, 2}, 1: '{3, 4}};").Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), "a key twice");
+    AssertEq(Graph("int m[int][2] = '{1: '{1, 2}, default: '{default: 7}};").Errors.Count(), 0, "a default row");
+});
+
 RunTest("local_maps_start_as_copies", () =>
 {
     foreach (var (type, rest) in new[] { ("int", "[int]"), ("string", "[int]"), ("int", "[string]"), ("logic [15:0]", "[int][]") })
@@ -18918,8 +18935,13 @@ RunTest("local_maps_start_as_copies", () =>
             AssertTrue(graph.GetFactory(UhdmObjectType.Assignment).Any(a => a.GetFieldRef("Lhs")?.Name == "u" && a.GetFieldRef("Rhs")?.Name == "m"), place);
         }
     foreach (var place in new[] { "int u[int] = m;", "initial begin static int u[int] = m; end" })
-        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; int m[int]; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" }).Database
-            .Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), place + " is refused");
+    {
+        var graph = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; int m[int]; {place} endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertEq(graph.Errors.Count(), 0, place);
+        AssertTrue(graph.Database.GetFactory(UhdmObjectType.ArrayVar).Any(a => a.Name == "u" && a.GetFieldRef("Expr")?.Name == "m"), place);
+    }
+    AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int m; int u[int] = m; endmodule", "maps.sv"), new ElaborationOptions { TopModule = "t" })
+        .Errors.Any(e => e.Contains("VFE_UNSUPPORTED_MAP_PATTERN")), "a map that starts as a number");
 });
 
 RunTest("packed_dimensions_behind_a_queue_in_a_fixed_array", () =>

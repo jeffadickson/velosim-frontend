@@ -242,7 +242,6 @@ public sealed partial class UhdmElaborator
             if (IsWildcardMap(map))
                 return right==null ? WildcardLiteral(left,scope,parent,sm) : null;
             var type=associativeKeys[map];
-            ConstBits key;
             if (pairedKeys.TryGetValue(map,out var axes))
             {
                 if (right==null || IntegralIndex(right,axes.Inner,scope) is not { } b) return null;
@@ -256,10 +255,23 @@ public sealed partial class UhdmElaborator
                     return str;
                 }
                 if (IntegralIndex(left,axes.Outer,scope) is not { } a) return null;
-                key=ConstBits.Concat([a,b]);
+                return KeyNode(ConstBits.Concat([a,b]),left,parent,sm);
             }
-            else if (right!=null) return null;
-            else if (type.VarKind==UhdmObjectType.StringVar)
+            return right!=null ? null : PatternKey(type,left,scope,parent,sm);
+        }
+
+        private UhdmNode KeyNode(ConstBits key,ExpressionSyntax written,UhdmNode parent,SourceManager sm)
+        {
+            var result=MakeBitsConst(key);
+            result.Parent=parent;
+            SetLoc(result,written,sm);
+            return result;
+        }
+
+        private UhdmNode? PatternKey(TypeInfo type,ExpressionSyntax left,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            ConstBits key;
+            if (type.VarKind==UhdmObjectType.StringVar)
                 return left.Kind==SyntaxKind.StringLiteralExpression ||
                     left is IdentifierNameSyntax parameter && scope.LookupDecl(parameter.Identifier.ValueText)==null &&
                     scope.LookupStringParam(parameter.Identifier.ValueText)!=null ? LowerExpr(left,scope,parent,sm) : null;
@@ -277,10 +289,7 @@ public sealed partial class UhdmElaborator
                      KeyBits(left,type.Width,scope,convertIndex:true) is { } converted) key=converted;
             else if (IntegralIndex(left,type.Width,scope) is { } bits) key=bits;
             else return null;
-            var result=MakeBitsConst(key);
-            result.Parent=parent;
-            SetLoc(result,left,sm);
-            return result;
+            return KeyNode(key,left,parent,sm);
         }
 
         // A pattern for a map that is part of a larger value, such as a member of a structure.

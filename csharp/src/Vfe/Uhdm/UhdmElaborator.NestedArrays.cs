@@ -20,7 +20,7 @@ public sealed partial class UhdmElaborator
         // Declarator dimensions come first, then the dimensions of the type's own alias (7.4.5).
         private NestedAxis[]? NestedShape(DeclaratorSyntax decl, in TypeInfo type, ScopeContext scope, UhdmNode owner, SourceManager sm)
         {
-            if (decl.Initializer != null && owner.ObjectType == UhdmObjectType.ClassDefn || type.Width < 1 || type.VarKind == UhdmObjectType.NamedEvent ||
+            if (type.Width < 1 || type.VarKind == UhdmObjectType.NamedEvent ||
                 owner.ObjectType is not (UhdmObjectType.ClassDefn or UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or
                     UhdmObjectType.Package or UhdmObjectType.Begin or UhdmObjectType.NamedBegin or
                     UhdmObjectType.Function or UhdmObjectType.Task)) return null;
@@ -150,6 +150,37 @@ public sealed partial class UhdmElaborator
                     elements.AddListRef("Operands", record is not null ? LowerTyped(inner, record, scope, elements, sm) : NestedValue(inner, array, selected + 1, scope, elements, sm));
                 }
                 return elements;
+            }
+            if (dimensions > 0 && axes[selected].Key is { } domain &&
+                written is AssignmentPatternExpressionSyntax { Type: null, Pattern: StructuredAssignmentPatternSyntax entries })
+            {
+                // A key and its value in turns, and the default last.
+                var map = Values(UhdmVpi.VpiAssignmentPatternOp);
+                var record = dimensions == 1 ? ElementRecord(array) : null;
+                UhdmNode Entry(ExpressionSyntax item, UhdmNode parent) => record is not null
+                    ? LowerTyped(item, record, scope, parent, sm) : NestedValue(item, array, selected + 1, scope, parent, sm);
+                HashSet<string> seen = new(StringComparer.Ordinal);
+                UhdmNode? fallback = null;
+                foreach (var item in entries.Items.Nodes)
+                {
+                    if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression && fallback == null)
+                    {
+                        fallback = db.Create(UhdmObjectType.TaggedPattern);
+                        fallback.Parent = map;
+                        SetLoc(fallback, item.Key, sm);
+                        fallback.SetString("VpiName", "default");
+                        fallback.SetRef("Pattern", Entry(item.Expr, fallback));
+                    }
+                    else if (item.Key.Kind != SyntaxKind.DefaultPatternKeyExpression &&
+                        PatternKey(domain, item.Key, scope, map, sm) is { } key && seen.Add(key.GetFieldString("VpiValue")))
+                    {
+                        map.AddListRef("Operands", key);
+                        map.AddListRef("Operands", Entry(item.Expr, map));
+                    }
+                    else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {map.File}:{map.LineNo} invalid or duplicate key for {array.Name}");
+                }
+                if (fallback != null) map.AddListRef("Operands", fallback);
+                return map;
             }
             return dimensions > 0 ? AsSequence(value, () => LowerExpr(value, scope, owner, sm)) : LowerExpr(value, scope, owner, sm);
 

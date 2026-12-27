@@ -1711,13 +1711,15 @@ public sealed partial class UhdmElaborator
             // Bind these before property layouts, then resolve constraints
             // after all property and method signatures. Each pass is stable.
             // A parameter and a type can each be built from the one declared before it.
-            foreach (var member in syntax.Items.Items.OrderBy(item=>item switch
+            var members=syntax.Items.Items.OrderBy(item=>item switch
             {
                 ParameterDeclarationStatementSyntax or TypedefDeclarationSyntax=>0,
                 ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>3,
                 _=>2
-            }))
+            }).ToList();
+            for (int position=0;position<members.Count;position++)
             {
+                var member=members[position];
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
                 if (member is CovergroupDeclarationSyntax cgMem) { ValidateCovergroupMembers(cgMem, sm); WarnUncounted(cgMem, sm); continue; }
                 if (member is ForwardTypedefDeclarationSyntax) continue;
@@ -1735,6 +1737,12 @@ public sealed partial class UhdmElaborator
                             foreach (var (item,itemType) in inside.DeclTypes)
                                 if (itemType.Typespec?.ObjectType==UhdmObjectType.ClassTypespec) inside.Typedefs.TryAdd(item,itemType);
                     }
+                    continue;
+                }
+                if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax mixed } &&
+                    SplitConstantArrays(mixed,scope,cls,sm) is { Count:>0 } parts)
+                {
+                    members.InsertRange(position+1,parts);
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&
@@ -2134,7 +2142,9 @@ public sealed partial class UhdmElaborator
                     // A method called by its bare name can be declared further down, and until then the
                     // name would find an inherited method.
                     bool later=decl.Initializer?.Expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax};
-                    var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,later ? WithoutInitializer(decl) : decl,false,sm);
+                    // The constraints know only the shapes a random field has without a start value.
+                    var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,
+                        later || kind!=1 && decl.Dimensions.Count>1 ? WithoutInitializer(decl) : decl,false,sm);
                     if (later && field.ObjectType!=UhdmObjectType.ArrayVar)
                         classInitializers.Enqueue(()=>field.SetRef("Expr",LowerExpr(decl.Initializer!.Expr,scope,field,sm)));
                     if (field.ObjectType==UhdmObjectType.ArrayVar && decl.Initializer?.Expr is { } initializer)
@@ -2148,32 +2158,25 @@ public sealed partial class UhdmElaborator
                             decl.Dimensions.Count==1 && type.VarKind==UhdmObjectType.IntVar &&
                             (arrayKind==UhdmVpi.VpiStaticArray || arrayKind==UhdmVpi.VpiQueueArray &&
                                 decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null});
-                        // Static dictionaries belong to the model. Accept only
-                        // constant patterns that need no object or method frame.
-                        if (shared && kind==1 && arrayKind==UhdmVpi.VpiAssocArray &&
-                            type.VarKind==UhdmObjectType.StringVar && associativeKeys.ContainsKey(field) &&
-                            initializer is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries} &&
-                            entries.Items.Nodes.All(item=>item.Expr.Kind==SyntaxKind.StringLiteralExpression))
-                            field.SetRef("Expr",MapPattern(field,null,entries,scope,field,sm));
-                        else if (!shared && kind==1 && arrayKind==UhdmVpi.VpiAssocArray && associativeKeys.ContainsKey(field) &&
+                        if (kind==1 && arrayKind==UhdmVpi.VpiAssocArray && associativeKeys.ContainsKey(field) &&
                             !nestedAxes.ContainsKey(field) &&
                             initializer is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pairs})
                             field.SetRef("Expr",MapPattern(field,null,pairs,scope,field,sm));
+                        else if (nestedAxes.ContainsKey(field) || sequenceAxes.ContainsKey(field) &&
+                            StripParens(initializer) is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax})
+                            BindArrayValue(field,initializer,scope,sm);
                         else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
                         {
-                            // Anything else is assigned as a statement in the constructor would assign it.
-                            if (shared) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
-                            else
-                            {
-                                TypePatterns(initializer,ElementType(field),nestedAxes.TryGetValue(field,out var rows) ? rows.Length
-                                    : scope.LookupArrayDims(field.Name)?.Dims.Length ?? 1,sm);
-                                var value=FixedArrayPattern(field,initializer,scope,field,sm) ??
-                                    LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
-                                if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
-                                field.SetRef("Expr",value);
-                            }
+                            // Anything else is assigned as a statement in the constructor would assign it, or for a static field
+                            // as one that runs before the initial blocks.
+                            TypePatterns(initializer,ElementType(field),nestedAxes.TryGetValue(field,out var rows) ? rows.Length
+                                : scope.LookupArrayDims(field.Name)?.Dims.Length ?? 1,sm);
+                            var value=FixedArrayPattern(field,initializer,scope,field,sm) ??
+                                LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
+                            if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                            field.SetRef("Expr",value);
                         }
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }

@@ -1744,9 +1744,6 @@ public sealed partial class UhdmElaborator
                     AssignmentPatternExpressionSyntax &&
                     lhs.ObjectType is not (UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect)
                     ? NestedTarget(bin.Left,scope) : null;
-                // The keys of a map aren't positions.
-                if (nested is { } keyedRow && rhsSyn is AssignmentPatternExpressionSyntax {Pattern:StructuredAssignmentPatternSyntax} &&
-                    (keyedRow.Selected>=nestedAxes[keyedRow.Array].Length || nestedAxes[keyedRow.Array][keyedRow.Selected].Range is null)) nested=null;
                 if (nested is { } place)
                     TypePatterns(rhsSyn,ElementType(place.Array),nestedAxes[place.Array].Length-place.Selected,sm);
                 var rhs = (nested is { } outer ? NestedValue(rhsSyn,outer.Array,outer.Selected,scope,asgn,sm) : null) ??

@@ -902,6 +902,7 @@ public sealed partial class UhdmElaborator
                 inv.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
                 UnwrapPropExpr(arg.Expr) is not { } receiver) return null;
             UhdmNode? container = null;
+            ScopeContext? home = null;
             List<string> seqParts = [];
             if (CollectDottedParts(receiver, seqParts) && seqParts.Count >= 2 &&
                 scope.ResolveNamedBlockDecl(seqParts) is { ObjectType: UhdmObjectType.ArrayVar } nbArr)
@@ -918,8 +919,38 @@ public sealed partial class UhdmElaborator
                 };
                 if (scope.LookupDecl(symbol) is { ObjectType: UhdmObjectType.ArrayVar } localArr)
                     container = localArr;
+                else if (symbol.Length == 0 && MemberHome(receiver, scope) is var (owner, member) && owner.LookupDecl(member) is { ObjectType: UhdmObjectType.ArrayVar } field)
+                    (container, home) = (field, owner);
             }
-            if (container is null) return null;
+            if (container is null)
+            {
+                // A queue in a record that is an element of an array.
+                if (system.SystemIdentifier.ValueText is "$size" or "$high" or "$right" && inv.Arguments.Parameters.Count == 1 &&
+                    (receiver as MemberAccessExpressionSyntax ?? MemberOfElement(receiver, scope)) is MemberAccessExpressionSyntax inner &&
+                    ResolveExprStructTypespec(inner.Left, scope) is { } record &&
+                    UnwrapRefTypespec(FindStructMemberTypespec(record, inner.Name.ValueText)) is { ObjectType: UhdmObjectType.ArrayTypespec } list &&
+                    list.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray)
+                    return LiveSize(system.SystemIdentifier.ValueText, owner => LowerExpr(receiver, scope, owner, sm), inv, parent, sm);
+                // A row of a two-dimensional array in an object.
+                if (inv.Arguments.Parameters.Count == 1 && (receiver switch
+                    {
+                        ScopedNameSyntax { Right: IdentifierSelectNameSyntax { Selectors.Count: 1 } } row => (ExpressionSyntax)WithoutSelects(row),
+                        ElementSelectExpressionSyntax { Left: MemberAccessExpressionSyntax whole } => whole,
+                        _ => null
+                    }) is ExpressionSyntax array && MemberHome(array, scope) is var (place, rows) && place.LookupDecl(rows) is { } matrix && sequenceAxes.TryGetValue(matrix, out var shape))
+                {
+                    if (shape.Inner is null && system.SystemIdentifier.ValueText is "$size" or "$high" or "$right")
+                        return LiveSize(system.SystemIdentifier.ValueText, owner => LowerExpr(receiver, scope, owner, sm), inv, parent, sm);
+                    if (shape.Inner is var (left, right) && EvalAxisQuery(system.SystemIdentifier.ValueText, left, right) is long bound)
+                    {
+                        var constant = MakeUIntConst(bound, 32, true);
+                        constant.Parent = parent;
+                        SetLoc(constant, inv, sm);
+                        return constant;
+                    }
+                }
+                return null;
+            }
             bool selected=receiver is IdentifierSelectNameSyntax;
             bool nested=sequenceAxes.TryGetValue(container,out var axes);
             var name=system.SystemIdentifier.ValueText;
@@ -939,15 +970,16 @@ public sealed partial class UhdmElaborator
                 }
                 // Every queue or dynamic row counts up from zero, whatever its length.
                 // Fold only where no side effect of the subscript is lost.
-                if (selected && ((IdentifierSelectNameSyntax)receiver).Selectors[0].Selector is
-                        BitSelectSyntax { Expr: IdentifierNameSyntax or LiteralExpressionSyntax } &&
+                if ((home != null || selected && ((IdentifierSelectNameSyntax)receiver).Selectors[0].Selector is
+                        BitSelectSyntax { Expr: IdentifierNameSyntax or LiteralExpressionSyntax }) &&
                     (args.Length==1 || args[1] is OrderedArgumentSyntax first && EvalConst(UnwrapPropExpr(first.Expr),scope)==1))
                 {
-                    int? packed=scope.LookupDeclType(((IdentifierSelectNameSyntax)receiver).Identifier.ValueText) is TypeInfo element
+                    int? packed=(home != null ? home.LookupDeclType(container.Name)
+                        : scope.LookupDeclType(((IdentifierSelectNameSyntax)receiver).Identifier.ValueText)) is TypeInfo element
                         ? element.PackedDims?.Length ?? (element.HasExplicitRange || element.Width>1 ? 1 : 0) : null;
                     long? fixedAnswer=name switch
                     {
-                        "$left" or "$low" => 0,
+                        "$left" or "$low" when container.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiAssocArray => 0,
                         "$increment" => -1,
                         "$unpacked_dimensions" => 1,
                         "$dimensions" => 1+packed,
@@ -967,7 +999,7 @@ public sealed partial class UhdmElaborator
                 {
                     // Lower the selected receiver exactly once, including
                     // side effects of the actual subscript expression.
-                    return LiveSize(name,owner=>selected ? LowerExpr(receiver,scope,owner,sm) :
+                    return LiveSize(name,owner=>selected || home!=null ? LowerExpr(receiver,scope,owner,sm) :
                         MakeRefObj(container.Name,container,owner),inv,parent,sm);
                 }
             }

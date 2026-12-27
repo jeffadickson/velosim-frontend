@@ -55,6 +55,14 @@ public sealed partial class UhdmElaborator
         // The same for a variable that an object or a virtual interface holds.
         private (ScopeContext Home, string Name)? PropertyHome(ExpressionSyntax? target, ScopeContext scope)
         {
+            if (target is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierNameSyntax shared } path)
+            {
+                var member = shared.Identifier.ValueText;
+                for (var cls = ClassReceiver(path, scope, new SourceManager()); cls is not null;
+                     cls = cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+                    if (classEnvironments.TryGetValue(cls, out var members) && members.Decls.ContainsKey(member)) return (members, member);
+                return null;
+            }
             if (ClockingPath(target) is not var (owner, name)) return null;
             var home = ReceiverClass(owner, scope) is { } type ? classEnvironments.GetValueOrDefault(type)
                 : VirtualInterface(owner, scope) is { } view ? interfaceScopes.GetValueOrDefault(view) : null;
