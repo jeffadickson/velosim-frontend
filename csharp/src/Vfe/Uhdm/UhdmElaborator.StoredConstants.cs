@@ -202,9 +202,17 @@ public sealed partial class UhdmElaborator
             user.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall ||
             user.ObjectType == UhdmObjectType.Operation && user.GetFieldInt("VpiOpType") is not (UhdmVpi.VpiAssignmentPatternOp or 0);
 
-        /// <summary>A constant array of numbers with fewer selects than dimensions.</summary>
-        private bool IsWholeConstant(ExpressionSyntax used, ScopeContext scope) =>
-            ConstantArray(used, scope, out int selects) is { } array && selects < array.Dims.Length;
+        /// <summary>A constant array of numbers with fewer selects than dimensions, or with a range of elements in one of them.</summary>
+        private bool IsWholeConstant(ExpressionSyntax used, ScopeContext scope)
+        {
+            if (ConstantArray(used, scope, out int selects) is not { } array) return false;
+            if (selects < array.Dims.Length) return true;
+            // The outermost selector is the last one. Those after the dimensions select bits.
+            for (; used is ElementSelectExpressionSyntax part; used = part.Left)
+                if (selects-- <= array.Dims.Length && part.Select.Selector is RangeSelectSyntax) return true;
+            var name = used is ScopedNameSyntax path ? path.Right : used as NameSyntax;
+            return name is IdentifierSelectNameSyntax selected && selected.Selectors.Items.Take(array.Dims.Length).Any(s => s.Selector is RangeSelectSyntax);
+        }
 
         /// <summary>A system task prints the name of an enumeration's value, so an element that it reads keeps its type.</summary>
         private UhdmNode WithElementType(UhdmNode element, LocalConstArray array, IReadOnlyList<ElementSelectSyntax> selects, UhdmNode user)

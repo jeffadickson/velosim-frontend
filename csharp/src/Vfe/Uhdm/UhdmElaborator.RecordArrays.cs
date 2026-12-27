@@ -163,9 +163,9 @@ public sealed partial class UhdmElaborator
 
         // Resolve the receiver in the caller, then resolve both the array
         // layout and its constant value in that same specialized instance.
-        private LocalConstArray? RecordArrayValue(ExpressionSyntax expression,ScopeContext scope)
+        private LocalConstArray? RecordArrayValue(ExpressionSyntax expression,ScopeContext scope,bool matrices=false)
         {
-            if (recordAxes.Count==0 || expression is not MemberAccessExpressionSyntax) return null;
+            if (recordAxes.Count==0 && (!matrices || recordMatrices.Count==0) || expression is not MemberAccessExpressionSyntax) return null;
             var parts=new List<string>();
             if (!CollectDottedPartsEval(expression,scope,parts) || parts.Count<2) return null;
             var owner=scope;
@@ -177,18 +177,29 @@ public sealed partial class UhdmElaborator
             }
             string parameter=parts[^2],field=parts[^1];
             if (owner.LookupDeclType(parameter)?.Typespec is not { } ts ||
-                !constantRecordLayouts.Contains(ts) ||
                 owner.LookupWideParam(parameter+"."+field) is not ConstBits bits) return null;
             var member=ts.GetFieldList("Members").FirstOrDefault(m=>m.Name==field);
-            if (UnwrapRefTypespec(member?.GetFieldRef("Typespec")) is not { } array ||
-                !recordAxes.TryGetValue(array,out var shape) || bits.Width!=shape.Width*shape.Axis.Length) return null;
-            var values=new ConstBits[shape.Axis.Length];
+            if (UnwrapRefTypespec(member?.GetFieldRef("Typespec")) is not { } array) return null;
+            ArrayDim[] axes;
+            uint width;
+            bool signed;
+            (long Left,long Right)[]? lanes=null;
+            if (recordAxes.TryGetValue(array,out var shape) && constantRecordLayouts.Contains(ts)) (axes,width,signed)=([shape.Axis],shape.Width,shape.Signed);
+            else if (matrices && recordMatrices.TryGetValue(array,out var matrix) && UnwrapToStructTypespec(matrix.Element.Typespec) is null)
+            {
+                (axes,width,signed)=(matrix.Axes,(uint)matrix.Element.Width,matrix.Element.IsSigned);
+                lanes=ElementAxes(matrix.Element);
+            }
+            else return null;
+            long count=axes[0].Length*axes[0].Stride;
+            if (bits.Width!=width*count) return null;
+            var values=new ConstBits[count];
             for (int i=0;i<values.Length;i++)
             {
-                uint hi=bits.Width-(uint)i*shape.Width;
-                values[i]=bits.Slice(hi-1,hi-shape.Width).Resize(shape.Width,shape.Signed);
+                uint hi=bits.Width-(uint)i*width;
+                values[i]=bits.Slice(hi-1,hi-width).Resize(width,signed);
             }
-            return new LocalConstArray(shape.Width,shape.Signed,[shape.Axis],values);
+            return new LocalConstArray(width,signed,axes,values) { ElemDims=lanes };
         }
     }
 }
