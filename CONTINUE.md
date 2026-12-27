@@ -26,7 +26,7 @@ turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for fin
 
 ## Tests before a merge
 
-In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (664 pass, about 2 to 5 minutes), and
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (667 pass, about 2 to 5 minutes), and
 `dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
 A change that VeloSim needs merges here first, and VeloSim's right after it.
 
@@ -50,6 +50,12 @@ structure type with a queue inside (`VFE_UNSUPPORTED_RECORD`), `localparam m = e
 Fixed after that, all found by Hunter: a pattern that goes into a queue of arrays of structures is typed by the innermost element (`TypePatterns` with the number
 of levels), expressions in properties, sequences and lets that name later instances are lowered again with their arguments (`AddLateSelect` keeps
 `letArgFrames`), and patterns for packed arrays in unpacked structures know their dimensions (`packedFieldAxes`, `MixedRecordPattern`).
+
+New on 2026-12-27: limits that ended silently. A vector whose range can't be calculated became one bit wide without a word. Now `PackedRange` reports `VFE_UNRESOLVED_RANGE`. Legal
+code had fallen into that hole and works now: `$bits` of an element of a queue or map, of a signal in an instance that comes later, and of what a function returns
+(`UhdmElaborator.LaterInstances.cs`: `LaterSignalWidth`, `ResultWidth`). `let`, sequences and properties that use each other stopped after 16 levels, now `CanExpand` allows 128 and then reports
+`VFE_EXPANSION_DEPTH` (recursive properties, 16.12.17, are legal and end there too). Chains of classes and net types may have 100,000 links; a net type at the end of 100
+lost its resolution function before. A new limit has to report an error, unless reaching it only costs time.
 
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.

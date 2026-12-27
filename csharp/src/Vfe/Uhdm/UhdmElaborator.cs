@@ -704,6 +704,18 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, HashSet<string>> pkgUnboundedParams = [];
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
         private int letDepth;
+        private bool letTooDeep;
+        private const int MaxLetDepth = 128;
+
+        // Whether another let, sequence or property can be written out in place. A let that uses itself would never end.
+        private bool CanExpand()
+        {
+            if (letTooDeep) return false;
+            if (letDepth < MaxLetDepth) return true;
+            letTooDeep = true;
+            AddError($"VFE_EXPANSION_DEPTH let declarations, sequences or properties use each other more than {MaxLetDepth} levels deep");
+            return false;
+        }
         private int evalConstDepth;
         private bool ignoresWidths; // While EvalConst calculates what the bit evaluator could not
         private ExpressionSyntax? sizedNow; // The expression that EvalConst has given to the bit evaluator

@@ -1596,7 +1596,7 @@ public sealed partial class UhdmElaborator
                         SetLoc(rDecl, id, sm);
                         return rDecl;
                     }
-                    if (letDepth < 16 && LookupLetDecl(null, name, scope) is { } ld)
+                    if (CanExpand() && LookupLetDecl(null, name, scope) is { } ld)
                         return LowerLet(ld, null, scope, parent, sm);
                     if (scope.LookupEnum(name) is EnumConstInfo ec)
                     {
@@ -1789,7 +1789,7 @@ public sealed partial class UhdmElaborator
                         return sc is { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierSelectNameSyntax element } &&
                             ConstantArray(sc, scope, out _) is { } elements ? WithElementType(c, elements, element.Selectors.Items, parent) : c;
                     }
-                    if (letDepth < 16 && sc is { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax letPackage, Right: IdentifierNameSyntax letId } &&
+                    if (CanExpand() && sc is { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax letPackage, Right: IdentifierNameSyntax letId } &&
                         LookupLetDecl(letPackage.Identifier.ValueText, letId.Identifier.ValueText, scope) is { } packageLet)
                         return LowerLet(packageLet, null, scope, parent, sm);
                     if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left))
@@ -1797,7 +1797,7 @@ public sealed partial class UhdmElaborator
                         if (sc.Right is IdentifierNameSyntax unitId)
                         {
                             string uName = unitId.Identifier.ValueText;
-                            if (letDepth < 16 && rootScope.LookupLetDecl(uName) is { } unitLet)
+                            if (CanExpand() && rootScope.LookupLetDecl(uName) is { } unitLet)
                                 return LowerLet(unitLet, null, scope, parent, sm);
                             if (rootScope.LookupDecl(uName) is { } unitDecl)
                             {
@@ -2242,7 +2242,7 @@ public sealed partial class UhdmElaborator
                         current.SetRef("Typespec",WrapRefTypespec(ProcessType().Typespec!,current));
                         return current;
                     }
-                    if (letDepth < 16)
+                    if (CanExpand())
                     {
                         string? letPkg = null;
                         string letName = string.Empty;
@@ -3703,7 +3703,7 @@ public sealed partial class UhdmElaborator
         private static bool HasNoBitLayout(UhdmNode? ts, int depth = 0)
         {
             while (ts is { ObjectType: UhdmObjectType.RefTypespec }) ts = ts.GetFieldRef("Actual_typespec");
-            if (ts is null || depth > 32) return false;
+            if (ts is null || depth > 4000) return false;
             return ts.ObjectType switch
             {
                 UhdmObjectType.StringTypespec or UhdmObjectType.ClassTypespec or

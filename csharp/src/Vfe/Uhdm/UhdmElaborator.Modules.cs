@@ -5660,7 +5660,7 @@ public sealed partial class UhdmElaborator
         // Whether an expression names a member of the object whose method evaluates it.
         private static bool ReadsObject(UhdmNode? node, int depth = 0)
         {
-            if (node == null || depth > 64) return false;
+            if (node == null || depth > 4000) return false;
             static bool Member(UhdmNode? declaration) =>
                 declaration is { Parent.ObjectType: UhdmObjectType.ClassDefn } && declaration.GetFieldBool("VpiAutomatic");
             if (node is { ObjectType: UhdmObjectType.RefObj, Name: "this" or "super" } ||

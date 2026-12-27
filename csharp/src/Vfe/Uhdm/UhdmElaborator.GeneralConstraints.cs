@@ -163,7 +163,7 @@ public sealed partial class UhdmElaborator
 
             static bool Extends(UhdmNode? cls,UhdmNode ancestor)
             {
-                for (int depth=0;cls!=null && depth<256;cls=BaseClass(cls),depth++) if (cls==ancestor) return true;
+                for (int depth=0;cls!=null && depth<MaxBaseClasses;cls=BaseClass(cls),depth++) if (cls==ancestor) return true;
                 return false;
             }
             var queue=new Queue<UhdmNode>();
