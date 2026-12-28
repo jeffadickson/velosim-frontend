@@ -19100,6 +19100,45 @@ RunTest("ranges_that_cant_be_calculated", () =>
         AssertTrue(Problem(text).Contains("VFE_UNRESOLVED_RANGE range.sv:1"), $"{text}: {Problem(text)}");
 });
 
+RunTest("imports_of_interfaces_behind_ports", () =>
+{
+    const string package = "package p; localparam W = 13; typedef enum logic [1:0] {OKAY, FAIL} answer_t; endpackage\n";
+    foreach (var (header, body, width) in new[] { ("", "import p::*;", 13), ("", "import p::W; import p::answer_t;", 13), ("import p::*;", "", 13), ("", "import p::*; localparam W = 5;", 5) })
+    {
+        var text = $$"""
+            interface bus {{header}} #(parameter A = 8) (input logic clk); {{body}}
+              logic [A-1:0] address; logic [W-1:0] length; logic [$bits(answer_t)-1:0] answer;
+              modport source(output address, length, input answer);
+            endinterface
+            module user(bus.source b); assign b.length = '1; endmodule
+            module t; logic clk; bus #(.A(16)) i(.clk(clk)); user u(.b(i)); endmodule
+            """;
+        var db = ElabOk(package + text, "imports.sv");
+        foreach (var (name, bits) in new[] { ("b.address", 16), ("b.length", width), ("b.answer", 2) })
+            AssertTrue(db.GetFactory(UhdmObjectType.LogicVar).Any(n => n.Name == name && n.GetFieldInt("VpiSize") == bits), $"{header}{body} {name}");
+    }
+});
+
+RunTest("imports_in_generate_blocks", () =>
+{
+    var db = ElabOk("""
+        package p; localparam W = 6; typedef enum logic [2:0] {A, B} op_t; endpackage
+        module t #(parameter F = 32);
+          if (F != 0) begin : m
+            import p::*;
+            typedef struct packed { logic [F-$bits(op_t)-1:0] rest; op_t op; } flit_t;
+            logic [W-1:0] w; flit_t f;
+            for (genvar i = 0; i < 2; i++) begin : c logic [W+i:0] v; end
+          end
+          for (genvar i = 0; i < 2; i++) begin : d import p::W; localparam X = W + i; logic [X-1:0] y; end
+          if (F != 0) begin : e import p::*; localparam W = 4; logic [W-1:0] z; end
+        endmodule
+        """, "blocks.sv");
+    long? Width(string path) => db.GetFactory(UhdmObjectType.LogicVar).Single(n => n.GetFieldString("VpiFullName")?.EndsWith(path) == true).GetFieldInt("VpiSize");
+    foreach (var (path, bits) in new[] { ("t.m.w", 6), ("t.m.c[0].v", 7), ("t.m.c[1].v", 8), ("t.d[0].y", 6), ("t.d[1].y", 7), ("t.e.z", 4) })
+        AssertTrue(Width(path) == bits, $"{path}: {Width(path)}");
+});
+
 RunTest("widths_of_later_signals_and_results", () =>
 {
     var db = ElabOk("""
