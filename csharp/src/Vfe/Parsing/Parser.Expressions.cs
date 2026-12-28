@@ -156,10 +156,12 @@ public sealed partial class Parser
         switch (kind)
         {
             case TokenKind.OpenParenthesis:
-                return new ParenthesizedExpressionSyntax(
+                var group = new ParenthesizedExpressionSyntax(
                     Base.Consume(),
                     ParseSubExpression(new ExprOptions(AllowAssignment: true, AllowMinTypMax: true, DisallowLessThanEquals: true), 0),
                     Base.Expect(TokenKind.CloseParenthesis));
+                // A pattern takes its type from its surroundings, with parentheses too (IEEE 1800-2023 10.9).
+                return group.Expression is AssignmentPatternExpressionSyntax pattern ? new AssignmentPatternExpressionSyntax(pattern.Type, pattern.Pattern) { Group = group } : group;
 
             case TokenKind.OpenBrace:
                 return ParseConcatenationOrStreaming();

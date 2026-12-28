@@ -19221,6 +19221,24 @@ RunTest("local_constants_hide_outer_names", () =>
     AssertTrue(!UhdmElaborator.ElaborateResult([loop], new ElaborationOptions { TopModule = "t" }).TryGetValue(out _, out var error) && error!.Message.Contains("VFE_GENERATE"), "genvar");
 });
 
+RunTest("patterns_in_parentheses", () =>
+{
+    // Without its type, a pattern is a plain concatenation of parts that keep their own sizes.
+    const string text = """
+        module t; typedef struct packed {logic [7:0] a; logic [3:0] b;} s_t; logic [15:0] v; s_t r, w = ('{a:v, b:v});
+          function s_t f(s_t x); return (('{b:x.b, a:v})); endfunction
+          initial begin r = PLAIN; r = GROUPED; r <= #1 GROUPED; end
+        endmodule
+        """;
+    string plain = "'{a:v, b:v}", grouped = "( '{a:v, b:v} /* both */ )", source = text.Replace("PLAIN", plain).Replace("GROUPED", grouped);
+    var tree = SyntaxTree.FromText(source, "grouped.sv");
+    AssertTrue(tree.Root.ToSourceString() == source, "prints as written");
+    var db = ElabOk(source, "grouped.sv");
+    string Shape(UhdmNode n) => n.GetFieldList("Operands") is { Count: > 0 } parts ? $"{n.ObjectType}{n.GetFieldInt("VpiOpType")}({string.Join(",", parts.Select(Shape))})" : $"{n.ObjectType} {n.Name}";
+    var values = db.GetFactory(UhdmObjectType.Assignment).Where(n => n.GetFieldRef("Lhs")?.Name == "r").Select(n => Shape(n.GetFieldRef("Rhs")!)).ToArray();
+    AssertTrue(values.Length == 3 && values.Distinct().Count() == 1, string.Join(" / ", values));
+});
+
 RunTest("widths_of_later_signals_and_results", () =>
 {
     var db = ElabOk("""
