@@ -37,6 +37,11 @@ public sealed partial class UhdmElaborator
             return flatRecords[type] = flat;
         }
 
+        // An argument, a result or a member that is a queue, a dynamic or an associative array. Only its type says so, a variable is an ArrayVar.
+        private static bool HoldsOpenArray(UhdmNode holder) => holder.ObjectType != UhdmObjectType.ArrayVar &&
+            (holder.ObjectType == UhdmObjectType.ArrayTypespec ? holder : UnwrapRefTypespec(holder.GetFieldRef("Typespec"))) is
+                { ObjectType: UhdmObjectType.ArrayTypespec } type && type.GetFieldInt("VpiArrayType") != UhdmVpi.VpiStaticArray;
+
         // The type an assignment gives to a pattern on its right-hand side.
         private UhdmNode? RecordTarget(ExpressionSyntax target, ScopeContext scope)
         {
@@ -52,7 +57,7 @@ public sealed partial class UhdmElaborator
                 MemberRecord(target, scope);
             if (scope.LookupDeclType(name) is not { } type) return null;
             var variable = scope.LookupDecl(name);
-            bool array = variable is not null && (variable.ObjectType == UhdmObjectType.ArrayVar || HoldsFixedArray(variable));
+            bool array = variable is not null && (variable.ObjectType == UhdmObjectType.ArrayVar || HoldsFixedArray(variable) || HoldsOpenArray(variable));
             // A queue, dynamic or associative array has one select for each element.
             if (array && target is IdentifierSelectNameSyntax { Selectors.Count: 1 } one && one.Selectors[0].Selector is BitSelectSyntax &&
                 !IsFixedArray(variable!) && !sequenceAxes.ContainsKey(variable!) && scope.LookupArrayDims(name) is null) return RecordOf(type.Typespec);

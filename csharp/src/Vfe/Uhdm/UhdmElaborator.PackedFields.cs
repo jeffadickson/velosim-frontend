@@ -66,7 +66,7 @@ public sealed partial class UhdmElaborator
                 bin.Left is not IdentifierNameSyntax id ||
                 scope.LookupDecl(id.Identifier.ValueText) is not { } target || target.ObjectType==UhdmObjectType.ArrayVar ||
                 // The items of a formal that is an array are elements, not members.
-                scope.LookupArrayDims(id.Identifier.ValueText)!=null || sequenceFormals.Contains(target) ||
+                scope.LookupArrayDims(id.Identifier.ValueText)!=null || sequenceFormals.Contains(target) || HoldsOpenArray(target) ||
                 scope.LookupDeclType(id.Identifier.ValueText)?.Typespec is not
                     {ObjectType:UhdmObjectType.StructTypespec} layout || constantRecordLayouts.Contains(layout)) return null;
             var members=layout.GetFieldList("Members");
@@ -152,7 +152,7 @@ public sealed partial class UhdmElaborator
             var decl=scope.LookupDecl(name);
             bool unpacked=decl?.ObjectType==UhdmObjectType.ArrayVar;
             // The items of a formal that is an array are elements, not bits.
-            if (!unpacked && (scope.LookupArrayDims(name)!=null || decl is not null && sequenceFormals.Contains(decl))) return null;
+            if (!unpacked && (scope.LookupArrayDims(name)!=null || decl is not null && (sequenceFormals.Contains(decl) || HoldsOpenArray(decl)))) return null;
             (long Left,long Right)[] axes=type.PackedDims ?? [(type.Left,type.Right)];
             int start=bin.Left is IdentifierSelectNameSyntax chosen ? chosen.Selectors.Count : 0;
             long width=type.Width;

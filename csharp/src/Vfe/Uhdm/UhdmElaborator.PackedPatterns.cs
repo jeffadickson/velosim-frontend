@@ -87,7 +87,7 @@ public sealed partial class UhdmElaborator
             var array = target is IdentifierNameSyntax id ? scope.LookupDecl(id.Identifier.ValueText) : LookupContainer(target, scope);
             if (array is null) return null;
             int axes = nestedAxes.TryGetValue(array, out var nested) ? nested.Length : sequenceAxes.ContainsKey(array) || pairedKeys.ContainsKey(array) ? 2 :
-                sequenceFormals.Contains(array) || array.ObjectType == UhdmObjectType.ArrayVar && !IsFixedArray(array) && !stringAxes.ContainsKey(array) ? 1 : 0;
+                sequenceFormals.Contains(array) || HoldsOpenArray(array) || array.ObjectType == UhdmObjectType.ArrayVar && !IsFixedArray(array) && !stringAxes.ContainsKey(array) ? 1 : 0;
             return axes > 0 && selects >= axes && ElementType(array) is { } type ? (type, selects - axes) : null;
         }
 
@@ -120,7 +120,7 @@ public sealed partial class UhdmElaborator
             int unpacked;
             if (name is null) unpacked = UnpackedAxes(target, scope);
             else if (scope.LookupArrayDims(name) is { } shape) unpacked = shape.Dims.Length;
-            else unpacked = scope.LookupDecl(name) is { ObjectType: UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet } ? -1 : 0;
+            else unpacked = scope.LookupDecl(name) is { } held && (held.ObjectType is UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet || HoldsOpenArray(held)) ? -1 : 0;
             if (unpacked < 0 || selects.Count < unpacked) return null;
             // A part select at the end keeps its dimension, with fewer elements.
             var part = selects.Count > unpacked ? selects[^1].Selector as RangeSelectSyntax : null;
