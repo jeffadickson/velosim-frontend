@@ -19239,6 +19239,29 @@ RunTest("patterns_in_parentheses", () =>
     AssertTrue(values.Length == 3 && values.Distinct().Count() == 1, string.Join(" / ", values));
 });
 
+RunTest("array_arguments_and_nested_defaults", () =>
+{
+    // A wrong value here is folded without a message, so the parameters check it.
+    var db = ElabOk("""
+        module t; typedef struct packed {logic [11:0] f0; bit [32:0] f1;} in_t; typedef struct packed {in_t f0; in_t f1; int k;} s_t; typedef logic [1:0][3:0] n_t;
+          typedef struct packed {logic [7:0] a; byte b;} e_t; typedef e_t [2:0] p_t;
+          function automatic int am(input int a [2][1:0]); return a[1][0] * 10 + a[0][1]; endfunction
+          function automatic int ap(input n_t a [1:0], input int s); return a[1][0] * 100 + a[0][1] + s; endfunction
+          function automatic s_t id(input s_t a); return a; endfunction
+          localparam int M = am('{'{1, 2}, '{3, 4}}), P = ap('{'{1, 2}, '{3, 4}}, 5);
+          localparam s_t D = id('{default: 1'b1}), T = '{in_t: '{default: 1}, int: 7};
+          localparam p_t E [2] = '{2{'{7'sh79, 0, '0}}};
+          localparam logic [15:0] X = E[1][2]; localparam logic [44:0] Y = D.f0, Z = T.f1; localparam int K = T.k;
+        endmodule
+        """, "arrays.sv");
+    string Value(string name) => db.GetFactory(UhdmObjectType.ParamAssign).Single(a => a.GetFieldRef("Lhs")?.Name == name).GetFieldRef("Rhs")!.GetFieldString("VpiValue") ?? "";
+    foreach (var (name, expected) in new[] { ("M", 41L), ("P", 208L), ("X", 0xfff9L), ("Y", (1L << 33) + 1), ("Z", (1L << 33) + 1), ("K", 7L) })
+    {
+        string[] parts = Value(name).Split(':');
+        AssertTrue(Convert.ToInt64(parts[^1], parts[0] switch { "HEX" => 16, "BIN" => 2, _ => 10 }) == expected, $"{name} = {Value(name)}, not {expected}");
+    }
+});
+
 RunTest("widths_of_later_signals_and_results", () =>
 {
     var db = ElabOk("""

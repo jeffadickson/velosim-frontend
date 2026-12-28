@@ -274,7 +274,7 @@ public sealed partial class UhdmElaborator
         // Stores a pattern or another array of the same shape into an array local of a
         // constant function. Nothing is stored when any element is not constant.
         private bool FillLocalArray(ExpressionSyntax value,LocalConstArray target,ScopeContext scope,
-            ConstEvalFrame frame,int depth)
+            ConstEvalFrame frame,int depth,PackedShape? shape=null)
         {
             if (StripParens(value) is IdentifierNameSyntax id)
             {
@@ -293,7 +293,7 @@ public sealed partial class UhdmElaborator
                 var pattern=StripParens(item) as AssignmentPatternExpressionSyntax;
                 if (level==target.Dims.Length)
                 {
-                    if (pattern!=null || EvalConstBits(item,scope,frame,depth+1,target.ElemWidth) is not ConstBits bits) return false;
+                    if (pattern!=null && shape==null || EvalElement(item,target.ElemWidth,in shape,scope,frame,depth+1) is not ConstBits bits) return false;
                     next[start]=bits.Resize(target.ElemWidth,target.IsSigned);
                     return true;
                 }

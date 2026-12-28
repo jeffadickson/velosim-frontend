@@ -20,6 +20,7 @@ public sealed partial class UhdmElaborator
             error=null;
             var members=layout.GetFieldList("Members");
             Dictionary<(UhdmObjectType Kind,bool Signed),ExpressionSyntax> types=[];
+            Dictionary<string,ExpressionSyntax> named=new(StringComparer.Ordinal);
             foreach (var item in pattern.Items.Nodes)
             {
                 if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
@@ -42,6 +43,12 @@ public sealed partial class UhdmElaborator
                         is {AliasKind:null} resolved => resolved.Typespec,
                     _=>null
                 };
+                if (UnwrapRefTypespec(type) is { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec or UhdmObjectType.EnumTypespec } own)
+                {
+                    foreach (var member in members)
+                        if (UnwrapRefTypespec(member.GetFieldRef("Typespec")) == own) named[member.Name]=item.Expr;
+                    continue;
+                }
                 if (type==null || type.ObjectType is not (UhdmObjectType.ByteTypespec or
                     UhdmObjectType.ShortIntTypespec or UhdmObjectType.IntTypespec or
                     UhdmObjectType.LongIntTypespec or UhdmObjectType.IntegerTypespec))
@@ -51,6 +58,7 @@ public sealed partial class UhdmElaborator
                 }
                 types[(type.ObjectType,type.GetFieldBool("VpiSigned"))]=item.Expr;
             }
+            foreach (var (name,value) in named) fields.TryAdd(name,value);
             foreach (var member in members)
                 if (UnwrapRefTypespec(member.GetFieldRef("Typespec")) is { } ts &&
                     types.TryGetValue((ts.ObjectType,ts.GetFieldBool("VpiSigned")),out var value))

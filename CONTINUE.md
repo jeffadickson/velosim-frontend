@@ -113,6 +113,17 @@ Patterns with parentheses, and compared ones (2026-12-28, from random design 726
 Tests: `patterns_in_parentheses`; probes in VeloSim: `parenpatterns`, `patterncompare`. 4,038 probes and drivers give the same models (one writes a zero differently).
 Still refused with a message: `u == u_t'{...}` for an unpacked structure, and a parameter whose value compares with a pattern (`localparam K = 1 == s_t'{...}`).
 
+Afternoon of 2026-12-28, four finds of Hunter (1000033111, 1000026771, 1000030083 here, 1000029882 in VeloSim) and their neighbors. All but the refused constant gave a wrong value without a message:
+- `{p.in3[0]}` with an array behind an interface port: `TryInferExprType` took the type of the array for that of the element, so the select looked like one bit, and the concatenation
+  was dropped with its sign left in. `QualifiedElement` finds the array that a dotted name takes one element of.
+- A constant pattern for a structure gave a nested structure the default as a whole. `EvalConstStructByTs` now passes the default and the type keys on to its members (`WithoutFields`, 10.9.2).
+- `localparam u_t P = '{2{'{7'sh79, 0, '0}}}` with packed arrays as elements was refused. `EvalElement` gives an element's pattern the shape of its type; `FillConstArrayPattern`, `PlaceConstantPattern` and `FillLocalArray` use it.
+- `f('{0, 5})` for an argument that is an unpacked array was folded to 0. `ArrayFormal` makes the array. If the elements are structures the call isn't folded, and a constant that needs it is refused.
+- `'{in_t: ..., int: ...}` with a structure, union or enumeration as key took the value as the default (`BindAtomKeys`).
+- `E[1][2]` and `E[1][2].a` of a constant array of packed arrays of structures took one bit. `SimpleAxes` gives such elements the structure's bits as their last dimension.
+Tests: `array_arguments_and_nested_defaults`; probes in VeloSim: `portsigns`, `nesteddefaults`, `arrayconstants`, `inheritedarrays`. Of 4,038 probes and drivers two give other models, because calls with array arguments are folded now, or no longer folded to 0.
+Still refused with a message: overriding a parameter whose type is a typedef of an unpacked array (`parameter a_t Q; sub #(.Q('{2{7}}))`, VFE_UNRESOLVED_PARAMETER), and a constant function with an unpacked array of structures as argument in a constant.
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 
