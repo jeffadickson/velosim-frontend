@@ -2642,7 +2642,17 @@ public sealed partial class UhdmElaborator
             SourceManager? sm = null,
             UhdmNode? owner = null)
         {
-            var ifaceScope = new ScopeContext { Parent = ModuleTypeParent(ifaceDef) };
+            // Imports get a scope of their own around the interface: its own names go first, and what
+            // it imports isn't a member that others could reach through the port.
+            var outer = ModuleTypeParent(ifaceDef);
+            var imports = ifaceDef.Syntax.Header.Imports.Items.Concat(ifaceDef.Syntax.Members.Items.OfType<PackageImportDeclarationSyntax>()).ToArray();
+            if (imports.Length > 0)
+            {
+                outer = new ScopeContext { Parent = outer };
+                foreach (var item in imports.SelectMany(import => import.Items.Nodes))
+                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, outer);
+            }
+            var ifaceScope = new ScopeContext { Parent = outer };
             int paramPos = 0;
             void ProcessNode(SyntaxNode pnode, bool inHeader)
             {

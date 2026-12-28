@@ -2749,6 +2749,8 @@ public sealed partial class UhdmElaborator
 
             if (mem is GenerateBlockSyntax gb)
             {
+                foreach (var item in gb.Members.Items.OfType<PackageImportDeclarationSyntax>().SelectMany(import => import.Items.Nodes))
+                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
                 var genClasses = DeclareScopedClasses(gb.Members.Items, scope, gs, sm);
                 foreach (var method in gb.Members.Items.OfType<FunctionDeclarationSyntax>())
                     if (method.Prototype.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon } mpath)

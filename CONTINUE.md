@@ -26,7 +26,7 @@ turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for fin
 
 ## Tests before a merge
 
-In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (667 pass, about 2 to 5 minutes), and
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (669 pass, about 2 to 5 minutes), and
 `dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
 A change that VeloSim needs merges here first, and VeloSim's right after it.
 
@@ -56,6 +56,16 @@ code had fallen into that hole and works now: `$bits` of an element of a queue o
 (`UhdmElaborator.LaterInstances.cs`: `LaterSignalWidth`, `ResultWidth`). `let`, sequences and properties that use each other stopped after 16 levels, now `CanExpand` allows 128 and then reports
 `VFE_EXPANSION_DEPTH` (recursive properties, 16.12.17, are legal and end there too). Chains of classes and net types may have 100,000 links; a net type at the end of 100
 lost its resolution function before. A new limit has to report an error, unless reaching it only costs time.
+
+Night of 2026-12-28: `VFE_UNRESOLVED_RANGE` stopped Caliptra and BlackParrot in the midnight speed run, because two places never took package imports. Names from the
+package were unknown there, and vectors that used them had been one bit wide before without a message:
+- An interface used through a port (`EvalIfaceScopeParams`). Its imports, in the header or the body, now get a scope of their own around the interface, so that its
+  own names go first and `port.NAME` doesn't reach what it imports.
+- Generate blocks (`ElaborateGenerateMember`). `$bits` of a structure in such a block could be wrong, not only a declaration.
+Tests: `imports_of_interfaces_behind_ports`, `imports_in_generate_blocks`. All 35 designs of VeloSim's speed run elaborate; only the graphs of these two changed.
+STILL OPEN: imports in the body of a function or task and in a named `begin ... end` (26.3 allows them) aren't taken either. They end with
+`VFE_UNRESOLVED_RANGE` when a range uses them. Example: `function int f(); import p::*; logic [W-1:0] v; ...`. The scopes are made in `UhdmElaborator.Modules.cs` (`fnScope`)
+and `UhdmElaborator.Statements.cs` (`blkScope`, `lblScope`). To try all designs with a new front end, elaborate each one as `tools/SpeedBench/speed.py` does.
 
 Hunter's seven of 2026-12-27 (the last two, a wrong value of `T[i][1:2]` and `b_t'{4{'{default: 1}}}`, had the same causes), with their neighbors (probes in VeloSim: `innernets`, `constparts`, `typedrows`, `instancelanes`):
 - Implicit nets inside brackets, concatenations, repetitions and operators of a port connection (`EnsureImplicitNetExpr`).
