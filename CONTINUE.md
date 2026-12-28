@@ -73,6 +73,14 @@ declares (loops, both branches of conditions, cases, unnamed blocks, instances, 
 of a block, so elements and fields of variables there are lowered again at the end as before. Calls `row[1].col[2].f(...)` failed for earlier blocks too: `MethodCall` now keeps the
 path, and arguments of a routine in a later block wait for it (`IsLaterScope`, `lateArguments`), so that defaults and names of arguments work. Probe `laterblocks` in VeloSim.
 
+Two silent wrong values (2026-12-28, Hunter's 1000018395 and 1000017041):
+- `v.y[1][1]` behind a virtual interface, with elements over 64 bits, kept one select for each dimension, which the reader took for bits. `ClassArraySelect` now finds the array with
+  `PropertyHome`, so arrays behind virtual interfaces and in objects reached through selects get one flattened index, as class properties did.
+- `y[0] = '{f0:1, f1:'1}` for an associative array that is an argument or a result: only the type of an `IoDecl` or of a result says that it is an array, so the pattern became a plain
+  concatenation and `'1` one bit. `HoldsOpenArray` recognizes these holders (also queues and dynamic arrays as results), in `RecordTarget`, `ContainerElement`, `ShapeOfTarget` and `PackedFields`.
+- Probes `viewarrays` and `mappatterns` in VeloSim. Still refused with a message: aliases of maps of maps and maps of queues (`typedef s_t t[int][int]`), a map in a structure
+  that is itself an element of an array, `o.m[1][2]` for a map of maps in an object read from outside, maps as results of class methods.
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 

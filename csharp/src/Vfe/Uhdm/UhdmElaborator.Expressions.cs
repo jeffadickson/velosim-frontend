@@ -4221,7 +4221,7 @@ public sealed partial class UhdmElaborator
             return child!=null && child.Decls.ContainsKey(path[^1]) ? (child,path[^1]) : null;
         }
 
-        // An element of a class property with several fixed dimensions of strings, reals, handles,
+        // An element of a class property, or of a variable behind a virtual interface, with several fixed dimensions of strings, reals, handles,
         // virtual interfaces or wide vectors, such as item.names[1][i]. It gets one index, like any other array.
         private UhdmNode? ClassArraySelect(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
             SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
@@ -4229,26 +4229,18 @@ public sealed partial class UhdmElaborator
             if (!options.FlattenMultidimArrays) return null;
             if (PropertyRow(receiver, sels, location, scope, parent, sm) is { } row) return row;
             if (sels.Count < 2) return null;
-            List<string> path = [];
-            if (!CollectDottedParts(receiver, path) || path.Count < 2) return null;
-            var owner = scope;
-            foreach (var part in path.Take(path.Count - 1))
-            {
-                if (UnwrapRefTypespec(owner.LookupDecl(part)?.GetFieldRef("Typespec"))?.GetFieldRef("Class_defn") is not { } type ||
-                    !classEnvironments.TryGetValue(type, out var environment)) return null;
-                owner = environment;
-            }
-            if (owner.LookupArrayDims(path[^1]) is not { Dims.Length: >= 2 } shape || sels.Count < shape.Dims.Length ||
-                owner.LookupDecl(path[^1]) is not { ObjectType: UhdmObjectType.ArrayVar } array || sequenceAxes.ContainsKey(array) ||
+            if (PropertyHome(receiver, scope) is not var (owner, name)) return null;
+            if (owner.LookupArrayDims(name) is not { Dims.Length: >= 2 } shape || sels.Count < shape.Dims.Length ||
+                owner.LookupDecl(name) is not { ObjectType: UhdmObjectType.ArrayVar } array || sequenceAxes.ContainsKey(array) ||
                 sels.Take(shape.Dims.Length).Any(s => s.Selector is not BitSelectSyntax) ||
-                owner.LookupDeclType(path[^1]) is not { } own) return null;
+                owner.LookupDeclType(name) is not { } own) return null;
             // The reader selects whole packed elements of up to 64 bits one dimension at a time.
             if (sels.Count == shape.Dims.Length && own.VarKind is not (UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar) &&
                 UnwrapRefTypespec(own.Typespec)?.ObjectType != UhdmObjectType.InterfaceTypespec && own.Width <= 64) return null;
             var element = db.Create(UhdmObjectType.BitSelect);
             element.Parent = parent;
             SetLoc(element, location, sm);
-            element.SetString("VpiName", path[^1]);
+            element.SetString("VpiName", name);
             element.SetRef("Actual_group", LowerExpr(receiver, scope, element, sm));
             element.SetRef("VpiIndex", LowerFlattenedArrayIndex(shape, sels, scope, element, sm, keepAxes: true));
             var rest = sels.Skip(shape.Dims.Length).ToList();
