@@ -1545,12 +1545,7 @@ public sealed partial class UhdmElaborator
         private double? TryFoldConstRealCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth, Dictionary<string, double>? callerReals)
         {
             if (depth > 64 || constCallDepth >= 64) return null;
-            FunctionDeclarationSyntax? fdecl = null;
-            ScopeContext fnOuter = scope;
-            if (inv.Left is IdentifierNameSyntax id)
-                fdecl = scope.LookupFuncDecl(id.Identifier.ValueText);
-            else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
-                fdecl = PackageFunction(pkgId.Identifier.ValueText, fnId.Identifier.ValueText, ref fnOuter);
+            var fdecl = CalledFunction(inv.Left, scope, out var fnOuter);
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
             var returned = fdecl.Prototype.ReturnType is { } written ? BasicType(written, fnOuter) : null;
             if (returned?.Kind is not (SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType))
@@ -1696,13 +1691,19 @@ public sealed partial class UhdmElaborator
                             }
                         }
                         return ConstFlow.Normal;
-                    case BlockStatementSyntax blk:
-                        foreach (var sub in blk.Items.Items)
-                        {
-                            var fl = ExecReal(sub);
-                            if (fl != ConstFlow.Normal) return fl;
-                        }
+                    case PackageImportDeclarationSyntax import:
+                        fnOuter = new ScopeContext { Parent = fnOuter };
+                        Import(import, fnOuter);
                         return ConstFlow.Normal;
+                    case BlockStatementSyntax blk:
+                    {
+                        var outside = fnOuter;
+                        var flow = ConstFlow.Normal;
+                        foreach (var sub in blk.Items.Items)
+                            if ((flow = ExecReal(sub)) != ConstFlow.Normal) break;
+                        fnOuter = outside;
+                        return flow;
+                    }
                     case ReturnStatementSyntax rs:
                         if (rs.ReturnValue is not null)
                         {
@@ -2481,6 +2482,7 @@ public sealed partial class UhdmElaborator
             var ports=function.Prototype.PortList?.Ports.Nodes.ToArray() ?? [];
             var arguments=call.Arguments.Parameters.Nodes.ToArray();
             if (ports.Length!=arguments.Length) return false;
+            CalledFunction(call.Left,scope,out var home);
             var frame=new ConstEvalFrame {ResultWritten=new bool[result.Elems.Length]};
             string name=ExtractNameText(function.Prototype.Name);
             frame.Arrays[name]=new LocalConstArray(result.ElemWidth,result.IsSigned,
@@ -2493,7 +2495,7 @@ public sealed partial class UhdmElaborator
                     fp.Direction.Kind is TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword ||
                     arguments[i++] is not OrderedArgumentSyntax arg ||
                     UnwrapPropExpr(arg.Expr) is not { } expr) return false;
-                var (width,signed)=ResolveTypeWidthConst(fp.DataType,scope);
+                var (width,signed)=ResolveTypeWidthConst(fp.DataType,home);
                 string key=decl.Name.ValueText;
                 if (decl.Dimensions.Count==0)
                 {
@@ -2507,14 +2509,14 @@ public sealed partial class UhdmElaborator
                 long left=0,right=src.Elems.Length-1;
                 if (decl.Dimensions[0].Specifier!=null)
                 {
-                    if (EvalDimRange(decl.Dimensions[0],scope,false) is not { } range ||
+                    if (EvalDimRange(decl.Dimensions[0],home,false) is not { } range ||
                         Math.Abs((decimal)range.Left-range.Right)+1!=src.Elems.Length) return false;
                     (left,right)=range;
                 }
                 frame.Arrays[key]=new LocalConstArray(width,signed,
                     [new ArrayDim(left,right,Math.Min(left,right),src.Elems.Length,1)],(ConstBits[])src.Elems.Clone());
             }
-            EvalConstFuncBits(function,[],scope,1,frame);
+            EvalConstFuncBits(function,[],home,1,frame);
             return frame.ArrayComplete;
         }
 
@@ -4388,14 +4390,7 @@ public sealed partial class UhdmElaborator
         private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 256 || !CanNestConstCall || constCallSuppression > 0 || inv.Left is SystemNameSyntax) return null;
-            FunctionDeclarationSyntax? fdecl = null;
-            ScopeContext fnOuter = scope;
-            if (inv.Left is IdentifierNameSyntax id)
-            {
-                fdecl = scope.LookupFuncDecl(id.Identifier.ValueText);
-            }
-            else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
-                fdecl = PackageFunction(pkgId.Identifier.ValueText, fnId.Identifier.ValueText, ref fnOuter);
+            var fdecl = CalledFunction(inv.Left, scope, out var fnOuter);
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
             if (capture!=null && fdecl.Prototype.ReturnType?.Kind!=SyntaxKind.StringType) return null;
             var formals = new List<(string Name, ExpressionSyntax? Default)>();
@@ -5935,6 +5930,16 @@ public sealed partial class UhdmElaborator
                         }
                         return ConstFlow.Normal;
                     }
+                    case SyntaxKind.PackageImportDeclaration:
+                    {
+                        if (!hasChildScope)
+                        {
+                            fscope = new ScopeContext { Parent = outerScope };
+                            hasChildScope = true;
+                        }
+                        Import(Unsafe.As<PackageImportDeclarationSyntax>(item), fscope);
+                        return ConstFlow.Normal;
+                    }
                     case SyntaxKind.ReturnStatement:
                     {
                         var rs = Unsafe.As<ReturnStatementSyntax>(item);
@@ -6035,6 +6040,13 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ParallelBlockStatement:
                     {
                         var blk = Unsafe.As<BlockStatementSyntax>(item);
+                        var (outside, ownScope) = (fscope, hasChildScope);
+                        bool ownNames = blk.Items.Items.Any(static sub => sub is PackageImportDeclarationSyntax or ParameterDeclarationStatementSyntax);
+                        if (ownNames)
+                        {
+                            fscope = new ScopeContext { Parent = fscope };
+                            hasChildScope = true;
+                        }
                         List<(string Name, bool HadVar, ConstBits OldVar, bool HasStr, bool HadStr, string? OldStr, ConstBits? Unset)>? shadowed = null;
                         foreach (var sub in blk.Items.Items)
                         {
@@ -6082,6 +6094,7 @@ public sealed partial class UhdmElaborator
                         }
                         finally
                         {
+                            if (ownNames) (fscope, hasChildScope) = (outside, ownScope);
                             if (shadowed is not null)
                             {
                                 for (int idx = shadowed.Count - 1; idx >= 0; idx--)

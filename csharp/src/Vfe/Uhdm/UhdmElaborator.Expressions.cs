@@ -1260,14 +1260,7 @@ public sealed partial class UhdmElaborator
         // The enumeration that a called function returns. A folded call keeps it, so that %p still finds the label.
         private UhdmNode? CalledEnum(InvocationExpressionSyntax call, ScopeContext scope)
         {
-            var home = scope;
-            var function = call.Left switch
-            {
-                IdentifierNameSyntax name => scope.LookupFuncDecl(name.Identifier.ValueText),
-                ScopedNameSyntax { Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax name } =>
-                    PackageFunction(package.Identifier.ValueText, name.Identifier.ValueText, ref home),
-                _ => null,
-            };
+            var function = CalledFunction(call.Left, scope, out var home);
             return function?.Prototype.ReturnType is NamedTypeSyntax type &&
                    home.LookupTypedef(ExtractNameText(type.Name)) is
                        { VarKind: UhdmObjectType.EnumVar, AliasKind: null, PackedDims: null, Typespec: { ObjectType: UhdmObjectType.EnumTypespec } labels }

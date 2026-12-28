@@ -26,7 +26,7 @@ turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for fin
 
 ## Tests before a merge
 
-In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (669 pass, about 2 to 5 minutes), and
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (673 pass, about 2 to 5 minutes), and
 `dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
 A change that VeloSim needs merges here first, and VeloSim's right after it.
 
@@ -63,9 +63,8 @@ package were unknown there, and vectors that used them had been one bit wide bef
   own names go first and `port.NAME` doesn't reach what it imports.
 - Generate blocks (`ElaborateGenerateMember`). `$bits` of a structure in such a block could be wrong, not only a declaration.
 Tests: `imports_of_interfaces_behind_ports`, `imports_in_generate_blocks`. All 35 designs of VeloSim's speed run elaborate; only the graphs of these two changed.
-STILL OPEN: imports in the body of a function or task and in a named `begin ... end` (26.3 allows them) aren't taken either. They end with
-`VFE_UNRESOLVED_RANGE` when a range uses them. Example: `function int f(); import p::*; logic [W-1:0] v; ...`. The scopes are made in `UhdmElaborator.Modules.cs` (`fnScope`)
-and `UhdmElaborator.Statements.cs` (`blkScope`, `lblScope`). To try all designs with a new front end, elaborate each one as `tools/SpeedBench/speed.py` does.
+Imports in the body of a function, task or block, and what turned up beside them, are done since the morning of 2026-12-28 (next paragraph).
+To try all designs with a new front end, elaborate each one as `tools/SpeedBench/speed.py` does.
 
 Hunter's seven of 2026-12-27 (the last two, a wrong value of `T[i][1:2]` and `b_t'{4{'{default: 1}}}`, had the same causes), with their neighbors (probes in VeloSim: `innernets`, `constparts`, `typedrows`, `instancelanes`):
 - Implicit nets inside brackets, concatenations, repetitions and operators of a port connection (`EnsureImplicitNetExpr`).
@@ -93,6 +92,18 @@ Two silent wrong values (2026-12-28, Hunter's 1000018395 and 1000017041):
 
 Items without a size (2026-12-28): `localparam P = 40'hff_0000_0001 ==? 'bx` gave 0. A literal without a size that starts with X or Z fills the whole width (IEEE 1800-2023 5.7.1), one with a size
 doesn't; `TryMatchUnknown` now knows the difference. Constants folded in the front end had the right sizes otherwise. Probe `constantsizes` in VeloSim compares both programs' folding.
+
+Morning of 2026-12-28, names and scopes. Most of these gave a wrong value without a message (tests `imports_in_subroutines_and_blocks`, `constant_functions_see_their_own_scope`,
+`imports_give_only_what_the_package_gives`, `local_constants_hide_outer_names`; probes in VeloSim: `importlocal`, `importbodies`, `importrules`, `hiddennames`, `calledscope`):
+- `import` in the body of a function, a task or a `begin`/`fork` block was dropped, in lowered code and in constant functions. It counts from where it stands to the end of the body.
+- `Import(declaration, scope)` is the one way to import. The names go into scopes around the importing one (`ScopeContext.ImportScope`): own names first, then single
+  names, then `p::*`, then what is outside (26.3). Before, all went into the scope itself, so the last one won, and `import p::*` replaced earlier declarations.
+- `import p::*` gives p's own names and those p exports (26.6, `FinishPackage`), not what p imports itself. `p::name` still finds the latter, although it is illegal.
+- `ScopeContext.Outside(name)`: a variable, constant or enum label hides an outer name of any kind. A `localparam` in a block was ignored when the module had a parameter of that name.
+- `CalledFunction` gives a function with the scope that declares it. Constant functions took their free names from the place of the call.
+- Real parameters in blocks work. A generate loop over a variable instead of a genvar is refused by name (`CountsVariable`).
+Checked: 4,038 probes and Verilator drivers give the same models except `t_package_export` without its define (illegal, refused now), and 24 designs of the speed run the same graphs.
+Still refused with a message: a constant function with a real `localparam`, and `.name()` of an element of a packed enum array (`w[1].name()`). Two `p::*` that give different things for one name use the last one; the standard wants an error.
 
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.

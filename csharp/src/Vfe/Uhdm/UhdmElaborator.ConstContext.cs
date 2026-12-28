@@ -512,10 +512,10 @@ public sealed partial class UhdmElaborator
                     signed = ts && fs;
                     return true;
                 case InvocationExpressionSyntax { Left: IdentifierNameSyntax name } when
-                    scope.LookupFuncDecl(name.Identifier.ValueText) is { Kind: SyntaxKind.FunctionDeclaration } function:
+                    CalledFunction(name, scope, out var home) is { Kind: SyntaxKind.FunctionDeclaration } function:
                     if (function.Prototype.ReturnType is { Kind: SyntaxKind.StringType or SyntaxKind.RealType or
                         SyntaxKind.RealTimeType or SyntaxKind.ShortRealType or SyntaxKind.VoidType }) return false;
-                    (width, signed) = ResolveTypeWidthConst(function.Prototype.ReturnType, scope);
+                    (width, signed) = ResolveTypeWidthConst(function.Prototype.ReturnType, home);
                     return true;
                 default:
                     constCallSuppression++;

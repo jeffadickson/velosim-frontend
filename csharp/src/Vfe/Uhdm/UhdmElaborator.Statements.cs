@@ -218,7 +218,10 @@ public sealed partial class UhdmElaborator
                     {
                         if (item is StatementSyntax sub)
                             PreRegisterNamedBlocks(sub, blkScope, sm);
+                        else if (item is PackageImportDeclarationSyntax import)
+                            Import(import, blkScope);
                     }
+                    blkScope.DropImports();
                     break;
                 }
                 case TimingControlStatementSyntax tcs:
@@ -430,6 +433,8 @@ public sealed partial class UhdmElaborator
                         detachedFork = detaches && item is StatementSyntax ? blk.End.ValueText : outerFork;
                         if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
                             ElaborateLocalDeclaration(item, blkScope, b, sm);
+                        else if (item is PackageImportDeclarationSyntax import)
+                            Import(import, blkScope, sm);
                         else if (item is DataDeclarationSyntax dd)
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);

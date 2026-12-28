@@ -108,10 +108,10 @@ public sealed partial class UhdmElaborator
         // Finds the called function when its result is a one-dimensional unpacked array.
         private (InvocationExpressionSyntax Call,FunctionDeclarationSyntax Function,TypeInfo Result)? ArrayFunction(
             ExpressionSyntax expr,ScopeContext scope) =>
-            expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
-            scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
+            expr is InvocationExpressionSyntax call &&
+            CalledFunction(call.Left,scope,out var home) is { } function &&
             function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
-            scope.LookupTypedef(alias.Identifier.ValueText) is {AliasRange:not null} result ? (call,function,result) : null;
+            home.LookupTypedef(alias.Identifier.ValueText) is {AliasRange:not null} result ? (call,function,result) : null;
 
         // The backing array follows declaration order. Do not sort it by numeric
         // subscript when translating between ranges.
