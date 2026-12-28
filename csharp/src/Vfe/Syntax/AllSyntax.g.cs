@@ -1742,6 +1742,7 @@ public sealed class ConditionalExpressionSyntax : ExpressionSyntax
 
 public sealed class AssignmentPatternExpressionSyntax : PrimaryExpressionSyntax
 {
+    public ParenthesizedExpressionSyntax? Group { get; init; }
     public DataTypeSyntax? Type { get; }
     public AssignmentPatternSyntax Pattern { get; }
 
@@ -1753,6 +1754,7 @@ public sealed class AssignmentPatternExpressionSyntax : PrimaryExpressionSyntax
 
     public override void WriteCstJson(CstJsonVisitor visitor)
     {
+        if (Group is not null) { Group.WriteCstJson(visitor); return; }
         visitor.StartNode(Kind);
         visitor.WriteOptionalNode("type"u8, Type);
         visitor.WriteNode("pattern"u8, Pattern);
@@ -1761,12 +1763,14 @@ public sealed class AssignmentPatternExpressionSyntax : PrimaryExpressionSyntax
 
     public override void Print(SyntaxPrinter printer)
     {
+        if (Group is not null) { Group.Print(printer); return; }
         Type?.Print(printer);
         Pattern.Print(printer);
     }
 
     public override Token? FirstToken()
     {
+        if (Group is not null) return Group.FirstToken();
         if (Type?.FirstToken() is {} t_Type) return t_Type;
         if (Pattern.FirstToken() is {} t_Pattern) return t_Pattern;
         return null;
@@ -1774,6 +1778,7 @@ public sealed class AssignmentPatternExpressionSyntax : PrimaryExpressionSyntax
 
     public override Token? LastToken()
     {
+        if (Group is not null) return Group.LastToken();
         if (Pattern.LastToken() is {} t_Pattern) return t_Pattern;
         if (Type?.LastToken() is {} t_Type) return t_Type;
         return null;

@@ -349,6 +349,8 @@ def generate_syntax():
             out.write("    }\n}\n\n")
         else:
             out.write(f"public sealed class {name} : {t.base}\n{{\n")
+            # A pattern in parentheses stands for itself, and prints as it was written.
+            if name == "AssignmentPatternExpressionSyntax": out.write("    public ParenthesizedExpressionSyntax? Group { get; init; }\n")
             for m in t.own_members:
                 ft = cs_field_type(m)
                 prop = to_pascal(m.orig_name)
@@ -376,6 +378,7 @@ def generate_syntax():
 
             # WriteCstJson
             out.write("    public override void WriteCstJson(CstJsonVisitor visitor)\n    {\n")
+            if name == "AssignmentPatternExpressionSyntax": out.write("        if (Group is not null) { Group.WriteCstJson(visitor); return; }\n")
             out.write("        visitor.StartNode(Kind);\n")
             for m in t.combined_members:
                 prop = to_pascal(m.orig_name)
@@ -395,6 +398,7 @@ def generate_syntax():
 
             # Print
             out.write("    public override void Print(SyntaxPrinter printer)\n    {\n")
+            if name == "AssignmentPatternExpressionSyntax": out.write("        if (Group is not null) { Group.Print(printer); return; }\n")
             for m in t.combined_members:
                 prop = to_pascal(m.orig_name)
                 if m.kind == "token":
@@ -413,6 +417,7 @@ def generate_syntax():
 
             # FirstToken
             out.write("    public override Token? FirstToken()\n    {\n")
+            if name == "AssignmentPatternExpressionSyntax": out.write("        if (Group is not null) return Group.FirstToken();\n")
             for m in t.combined_members:
                 prop = to_pascal(m.orig_name)
                 if m.kind == "token":
@@ -431,6 +436,7 @@ def generate_syntax():
 
             # LastToken
             out.write("    public override Token? LastToken()\n    {\n")
+            if name == "AssignmentPatternExpressionSyntax": out.write("        if (Group is not null) return Group.LastToken();\n")
             for m in reversed(t.combined_members):
                 prop = to_pascal(m.orig_name)
                 if m.kind == "token":

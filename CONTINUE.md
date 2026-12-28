@@ -105,6 +105,14 @@ Morning of 2026-12-28, names and scopes. Most of these gave a wrong value withou
 Checked: 4,038 probes and Verilator drivers give the same models except `t_package_export` without its define (illegal, refused now), and 24 designs of the speed run the same graphs.
 Still refused with a message: a constant function with a real `localparam`, and `.name()` of an element of a packed enum array (`w[1].name()`). Two `p::*` that give different things for one name use the last one; the standard wants an error.
 
+Patterns with parentheses, and compared ones (2026-12-28, from random design 72600319 of the 4 AM run). Both gave a wrong value without a message:
+- `s = ('{a:v, b:1});` in assignments, declarations, parameters, `return`, class members and clocking drives was a plain concatenation of items with their own sizes. The parser now gives an
+  `AssignmentPatternExpressionSyntax` whose `Group` is the group as written; it prints as before, and the elaborator needs no `StripParens` for patterns.
+- `s == s_t'{a:1, b:4}` compared 32 bit items. Comparisons use `RecordPattern` now, as everything else does.
+- scripts/gen_csharp.py knows `Group`, but its output lacks earlier hand edits of AllSyntax.g.cs (`AssertionItemPortSyntax.VarKeyword`, `EventTriggerStatementSyntax.Name`): don't overwrite that file with it.
+Tests: `patterns_in_parentheses`; probes in VeloSim: `parenpatterns`, `patterncompare`. 4,038 probes and drivers give the same models (one writes a zero differently).
+Still refused with a message: `u == u_t'{...}` for an unpacked structure, and a parameter whose value compares with a pattern (`localparam K = 1 == s_t'{...}`).
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 

@@ -2891,74 +2891,6 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private UhdmNode? LowerPackedStructPatternNode(UhdmNode structTs, AssignmentPatternExpressionSyntax ape,
-            ScopeContext scope, UhdmNode parent, SourceManager sm)
-        {
-            var members = structTs.GetFieldList("Members");
-            if (members.Count == 0) return null;
-            if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
-            {
-                if (sp.Items.Count != members.Count) return null;
-                var catPos = db.Create(UhdmObjectType.Operation);
-                catPos.Parent = parent;
-                SetLoc(catPos, ape, sm);
-                catPos.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-                int idx = 0;
-                foreach (var chosen in sp.Items.Nodes)
-                {
-                    var mts = UnwrapRefTypespec(members[idx++].GetFieldRef("Typespec"));
-                    long mw = mts?.GetFieldInt("VpiSize") ?? 0;
-                    if (mw > 0 && EvalConstBits(chosen, scope, null, 0) is ConstBits cb)
-                    {
-                        var sized = MakeBitsConst(cb.Resize((uint)mw, false));
-                        sized.Parent = catPos;
-                        SetLoc(sized, chosen, sm);
-                        catPos.AddListRef("Operands", sized);
-                    }
-                    else
-                    {
-                        catPos.AddListRef("Operands", LowerExpr(chosen, scope, catPos, sm));
-                    }
-                }
-                return catPos;
-            }
-            if (ape.Pattern is not StructuredAssignmentPatternSyntax stp) return null;
-            ExpressionSyntax? defExpr = null;
-            var named = new List<(string Key, ExpressionSyntax Expr)>();
-            foreach (var item in stp.Items.Nodes)
-            {
-                if (item.Key is IdentifierNameSyntax kid)
-                    named.Add((kid.Identifier.ValueText, item.Expr));
-                else if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression)
-                    defExpr = item.Expr;
-            }
-            var cat = db.Create(UhdmObjectType.Operation);
-            cat.Parent = parent;
-            SetLoc(cat, ape, sm);
-            cat.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-            foreach (var mem in members)
-            {
-                ExpressionSyntax? chosen = defExpr;
-                foreach (var (k, e) in named)
-                    if (k == mem.Name) { chosen = e; break; }
-                if (chosen is null) return null;
-                var mts = UnwrapRefTypespec(mem.GetFieldRef("Typespec"));
-                long mw = mts?.GetFieldInt("VpiSize") ?? 0;
-                if (mw > 0 && EvalConstBits(chosen, scope, null, 0) is ConstBits cb)
-                {
-                    var sized = MakeBitsConst(cb.Resize((uint)mw, false));
-                    sized.Parent = cat;
-                    SetLoc(sized, chosen, sm);
-                    cat.AddListRef("Operands", sized);
-                }
-                else
-                {
-                    cat.AddListRef("Operands", LowerExpr(chosen, scope, cat, sm));
-                }
-            }
-            return cat;
-        }
-
         private UhdmNode? TryLowerComparisonWithPattern(BinaryExpressionSyntax b, long bop,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -2970,7 +2902,7 @@ public sealed partial class UhdmElaborator
             UhdmNode LowerStructPatItem(UhdmNode? elemStruct, ExpressionSyntax it, UhdmNode owner)
             {
                 if (elemStruct is not null && it is AssignmentPatternExpressionSyntax innerApe &&
-                    LowerPackedStructPatternNode(elemStruct, innerApe, scope, owner, sm) is { } packedItem)
+                    RecordPattern(new(null, innerApe.Pattern), elemStruct, scope, owner, sm) is { } packedItem)
                     return packedItem;
                 return LowerExpr(it, scope, owner, sm);
             }
@@ -3034,8 +2966,8 @@ public sealed partial class UhdmElaborator
                         op.Parent = parent;
                         SetLoc(op, b, sm);
                         op.SetInt("VpiOpType", bop);
-                        if (LowerPackedStructPatternNode(lSt, lApe, scope, op, sm) is { } lp &&
-                            LowerPackedStructPatternNode(rSt, rApe, scope, op, sm) is { } rp)
+                        if (RecordPattern(new(null, lApe.Pattern), lSt, scope, op, sm) is { } lp &&
+                            RecordPattern(new(null, rApe.Pattern), rSt, scope, op, sm) is { } rp)
                         {
                             op.AddListRef("Operands", lp);
                             op.AddListRef("Operands", rp);
@@ -3118,7 +3050,7 @@ public sealed partial class UhdmElaborator
                     op.Parent = parent;
                     SetLoc(op, b, sm);
                     op.SetInt("VpiOpType", bop);
-                    if (LowerPackedStructPatternNode(structTs, ape, scope, op, sm) is { } packedPat)
+                    if (RecordPattern(new(null, ape.Pattern), structTs, scope, op, sm) is { } packedPat)
                     {
                         var otherNode = LowerExpr(other, scope, op, sm);
                         if (lPat) { op.AddListRef("Operands", packedPat); op.AddListRef("Operands", otherNode); }
