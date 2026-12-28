@@ -67,6 +67,12 @@ Hunter's seven of 2026-12-27 (the last two, a wrong value of `T[i][1:2]` and `b_
 - Still refused: `g == T'{...}` for arrays with two dimensions, `P.e[i].name()` of a constant structure with a variable index. Accepted although illegal: implicit nets
   under `` `default_nettype none ``.
 
+Names in blocks that come later (2026-12-28, Hunter's networks on a chip): `row[y+1].col[x].w` from inside `row[y]`, through two nested loops. `row[1]` has no scope yet,
+so `IsInstanceArrayPath` took `col[x]` for a bit of a signal. `UhdmElaborator.LaterBlocks.cs` now asks the source: `ScopesIn` lists the blocks and instances that a list of members
+declares (loops, both branches of conditions, cases, unnamed blocks, instances, interfaces), and `ScopeContext.Body` says which list belongs to a scope. `SelectedName` stops at an index
+of a block, so elements and fields of variables there are lowered again at the end as before. Calls `row[1].col[2].f(...)` failed for earlier blocks too: `MethodCall` now keeps the
+path, and arguments of a routine in a later block wait for it (`IsLaterScope`, `lateArguments`), so that defaults and names of arguments work. Probe `laterblocks` in VeloSim.
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 

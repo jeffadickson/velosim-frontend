@@ -132,7 +132,7 @@ public sealed partial class UhdmElaborator
                 inst.AddListRef("Attributes", progTag);
             }
 
-            var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
+            var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath, Body = mod.Members.Items,
                 Instance = instName, Definition = defName, Caller = callerScope, Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword,
                 AutomaticUnit = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
             {
@@ -3025,7 +3025,7 @@ public sealed partial class UhdmElaborator
             if (index is long idx) gs.SetRef("VpiIndex", MakeUIntConst(idx));
             gsa.AddListRef("Gen_scopes", gs);
 
-            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname, Body = gb.Members.Items };
             parent.ChildScopes[bname]=child;
             PrepareGenerateDefParams(parentNode, bname, gb, child, gs, sm);
             ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
@@ -3102,6 +3102,7 @@ public sealed partial class UhdmElaborator
                 parent.ChildScopes[scName]=iterScope;
                 iterScope.ScopeNode = gs;
                 iterScope.HierPath = parent.HierPath + "." + scName;
+                iterScope.Body = BlockBody(lg.Block);
 
                 var p = db.Create(UhdmObjectType.Parameter);
                 p.Parent = gs;
@@ -3234,7 +3235,7 @@ public sealed partial class UhdmElaborator
             gs.SetString("VpiFullName", parent.HierPath + "." + bname);
             gsa.AddListRef("Gen_scopes", gs);
 
-            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname, Body = BlockBody(branch) };
             parent.ChildScopes[bname]=child;
             PrepareGenerateDefParams(parentNode, bname, branch, child, gs, sm);
             ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
@@ -3295,7 +3296,7 @@ public sealed partial class UhdmElaborator
             gs.SetString("VpiFullName", parent.HierPath + "." + bname);
             gsa.AddListRef("Gen_scopes", gs);
 
-            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname, Body = BlockBody(branch) };
             parent.ChildScopes[bname]=child;
             PrepareGenerateDefParams(parentNode, bname, branch, child, gs, sm);
             ElaborateGenerateMember(branch, child, gs, sm, depth + 1);

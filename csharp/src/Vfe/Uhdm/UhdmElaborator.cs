@@ -290,6 +290,8 @@ public sealed partial class UhdmElaborator
         /// <summary>Whether this is the given compilation unit or a view of it.</summary>
         public bool Is(ScopeContext unit) => this == unit || this.unit == unit;
         public string HierPath = string.Empty;
+        // The source of a module or a generate block.
+        public IReadOnlyList<MemberSyntax>? Body;
         public int? TimeUnitExp;
         public int? TimePrecExp;
 
