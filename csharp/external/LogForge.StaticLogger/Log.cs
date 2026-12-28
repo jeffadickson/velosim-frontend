@@ -32,6 +32,7 @@ public static class Log
 
     private static readonly Lock Gate = new();
     private static readonly Dictionary<string, object?> GlobalProps = new(StringComparer.OrdinalIgnoreCase);
+    private static PropertySnapshot? _globalSnapshot;
     private static readonly List<SinkEntry> InProcSinks = new();
     private static readonly List<Func<StaticLogRecord, StaticLogRecord>> Patchers = new();
     private static readonly HashSet<string> DisabledPrefixes = new(StringComparer.OrdinalIgnoreCase);
@@ -352,14 +353,12 @@ public static class Log
         StaticLogRecord[] dumped;
         SinkEntry[] sinks;
         BackgroundDispatcher? dispatcher;
-        LogConfig cfg;
         lock (Gate)
         {
             dumped = BacktraceBuffer.ToArray();
             BacktraceBuffer.Clear();
             sinks = InProcSinks.ToArray();
             dispatcher = _dispatcher;
-            cfg = _config;
         }
         foreach (var rec in dumped)
         {
@@ -367,7 +366,7 @@ public static class Log
             {
                 ["Backtrace"] = true
             };
-            Deliver(rec with { Properties = new ReadOnlyDictionary<string, object?>(props) }, sinks, dispatcher, cfg);
+            Deliver(rec with { Properties = new ReadOnlyDictionary<string, object?>(props) }, sinks, dispatcher);
         }
         return dumped.Length;
     }
@@ -402,6 +401,7 @@ public static class Log
                 GlobalProps.Remove(key);
             else
                 GlobalProps[key] = value;
+            _globalSnapshot = null;
         }
     }
 
@@ -958,7 +958,8 @@ public static class Log
         Func<StaticLogRecord, StaticLogRecord>[] patcherSnapshot;
         bool shouldEmit;
         bool shouldBuffer;
-        var merged = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        PropertySnapshot globals;
+        string? cfgRunId;
 
         string resolvedLogger = !string.IsNullOrWhiteSpace(logger)
             ? logger
@@ -998,99 +999,32 @@ public static class Log
                 }
             }
 
-            patcherSnapshot = Patchers.ToArray();
-            foreach (var kv in GlobalProps)
-                merged[kv.Key] = kv.Value;
+            patcherSnapshot = Patchers.Count == 0 ? [] : Patchers.ToArray();
+            globals = _globalSnapshot ??= new PropertySnapshot(GlobalProps);
+            cfgRunId = cfg.RunId;
         }
-
-        // Apply AsyncLocal scopes oldest-to-newest so inner scopes override outer ones
-        var stack = ScopeStack.Value;
-        if (stack is not null && !stack.IsEmpty)
-        {
-            var frames = stack.ToArray();
-            for (int i = frames.Length - 1; i >= 0; i--)
-            {
-                foreach (var kv in frames[i])
-                    merged[kv.Key] = kv.Value;
-            }
-        }
-
-        foreach (var field in fields)
-        {
-            if (!string.IsNullOrWhiteSpace(field.Key))
-                merged[field.Key] = field.ToBoxedValue();
-        }
-
-        if (cfg.IncludeCaller && !merged.ContainsKey("CallerFile"))
-        {
-            var st = new StackTrace(2, fNeedFileInfo: true);
-            for (int f = 0; f < st.FrameCount; f++)
-            {
-                var sf = st.GetFrame(f);
-                var m = sf?.GetMethod();
-                if (m is null || m.DeclaringType == typeof(Log) || m.DeclaringType == typeof(BoundLogger)) continue;
-                var fn = sf?.GetFileName();
-                if (!string.IsNullOrEmpty(fn)) merged["CallerFile"] = Path.GetFileName(fn);
-                merged["CallerFunc"] = m.Name;
-                merged["CallerLine"] = sf?.GetFileLineNumber() ?? 0;
-                break;
-            }
-        }
-
-        string? runId = cfg.RunId;
-        if (merged.TryGetValue("RunId", out var runVal) && runVal is not null)
-            runId = Convert.ToString(runVal);
-
-        string? resolvedStage = stage;
-        if (string.IsNullOrWhiteSpace(resolvedStage) && merged.TryGetValue("Stage", out var stVal) && stVal is not null)
-            resolvedStage = Convert.ToString(stVal);
 
         if (string.IsNullOrWhiteSpace(logger) && string.IsNullOrWhiteSpace(callerFile))
             resolvedLogger = cfg.Application;
 
-        var record = new StaticLogRecord
-        {
-            TimestampUtc = DateTimeOffset.UtcNow,
-            Level = level,
-            Logger = resolvedLogger,
-            Message = message,
-            Exception = exception?.ToString(),
-            RunId = runId,
-            Machine = cfg.Machine,
-            Application = cfg.Application,
-            ProcessId = Environment.ProcessId,
-            ThreadId = Environment.CurrentManagedThreadId,
-            Stage = resolvedStage,
-            ElapsedMs = elapsedMs,
-            Properties = new ReadOnlyDictionary<string, object?>(merged),
-            Artifacts = artifacts ?? Array.Empty<StaticLogArtifact>()
-        };
+        var scopes = ScopeStack.Value;
+        var pending = new PendingRecord(
+            cfg, DateTimeOffset.UtcNow, level, resolvedLogger, message, exception?.ToString(), cfgRunId, stage, elapsedMs,
+            Environment.CurrentManagedThreadId, globals.Values, scopes, fields.ToArray(),
+            artifacts is { Count: > 0 } ? artifacts.ToArray() : null);
 
-        foreach (var patcher in patcherSnapshot)
+        // Usually the writer thread does everything from here on. What has to see the finished record in this
+        // thread (sinks, patchers, the backtrace buffer, the caller's stack) completes it here.
+        if (dispatcher is not null && sinksSnapshot.Length == 0 && patcherSnapshot.Length == 0 && _btCapacity <= 0
+            && !cfg.IncludeCaller && globals.IsStable && AreStable(scopes))
         {
-            try { record = patcher(record) ?? record; } catch { }
+            for (int i = 0; i < pending.Fields.Length; i++)
+                pending.Fields[i] = pending.Fields[i].Freeze();
+            dispatcher.Enqueue(pending);
+            return;
         }
 
-        if (cfg.RedactEnabled && cfg.RedactKeys.Count > 0 && record.Properties.Count > 0)
-        {
-            Dictionary<string, object?>? redactedProps = null;
-            foreach (var kv in record.Properties)
-            {
-                if (cfg.RedactKeys.Contains(kv.Key))
-                {
-                    redactedProps ??= new Dictionary<string, object?>(record.Properties, StringComparer.OrdinalIgnoreCase);
-                    var raw = Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? string.Empty;
-                    redactedProps[kv.Key] = cfg.RedactMode switch
-                    {
-                        StaticRedactionMode.Mask => raw.Length <= 4 ? "****" : "***" + raw[^4..],
-                        StaticRedactionMode.HmacHash => ComputeHmacToken(cfg.RedactHmacKey, raw),
-                        _ => "[REDACTED]"
-                    };
-                }
-            }
-            if (redactedProps is not null)
-                record = record with { Properties = new ReadOnlyDictionary<string, object?>(redactedProps) };
-        }
+        var record = Complete(pending, patcherSnapshot);
 
         if (shouldBuffer)
         {
@@ -1119,18 +1053,115 @@ public static class Log
             }
         }
 
-        Deliver(record, sinksSnapshot, dispatcher, cfg);
+        Deliver(record, sinksSnapshot, dispatcher);
         if (btDump is not null)
         {
             foreach (var bt in btDump)
             {
                 var btProps = new Dictionary<string, object?>(bt.Properties, StringComparer.OrdinalIgnoreCase) { ["Backtrace"] = true };
-                Deliver(bt with { Properties = new ReadOnlyDictionary<string, object?>(btProps) }, sinksSnapshot, dispatcher, cfg);
+                Deliver(bt with { Properties = new ReadOnlyDictionary<string, object?>(btProps) }, sinksSnapshot, dispatcher);
             }
         }
     }
 
-    private static void Deliver(StaticLogRecord record, SinkEntry[] sinksSnapshot, BackgroundDispatcher? dispatcher, LogConfig cfg)
+    /// <summary>Joins properties, resolves run and stage, applies patchers and redacts. Runs in the writer thread or in the caller.</summary>
+    internal static StaticLogRecord Complete(PendingRecord pending, ReadOnlySpan<Func<StaticLogRecord, StaticLogRecord>> patchers)
+    {
+        var cfg = pending.Config;
+        var merged = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in pending.Globals)
+            merged[kv.Key] = kv.Value;
+
+        // Apply AsyncLocal scopes oldest-to-newest so inner scopes override outer ones
+        var stack = pending.Scopes;
+        if (stack is not null && !stack.IsEmpty)
+        {
+            var frames = stack.ToArray();
+            for (int i = frames.Length - 1; i >= 0; i--)
+            {
+                foreach (var kv in frames[i])
+                    merged[kv.Key] = kv.Value;
+            }
+        }
+
+        foreach (var field in pending.Fields)
+        {
+            if (!string.IsNullOrWhiteSpace(field.Key))
+                merged[field.Key] = field.ToBoxedValue();
+        }
+
+        if (cfg.IncludeCaller && !merged.ContainsKey("CallerFile"))
+        {
+            var st = new StackTrace(3, fNeedFileInfo: true);
+            for (int f = 0; f < st.FrameCount; f++)
+            {
+                var sf = st.GetFrame(f);
+                var m = sf?.GetMethod();
+                if (m is null || m.DeclaringType == typeof(Log) || m.DeclaringType == typeof(BoundLogger)) continue;
+                var fn = sf?.GetFileName();
+                if (!string.IsNullOrEmpty(fn)) merged["CallerFile"] = Path.GetFileName(fn);
+                merged["CallerFunc"] = m.Name;
+                merged["CallerLine"] = sf?.GetFileLineNumber() ?? 0;
+                break;
+            }
+        }
+
+        string? runId = pending.RunId;
+        if (merged.TryGetValue("RunId", out var runVal) && runVal is not null)
+            runId = Convert.ToString(runVal);
+
+        string? resolvedStage = pending.Stage;
+        if (string.IsNullOrWhiteSpace(resolvedStage) && merged.TryGetValue("Stage", out var stVal) && stVal is not null)
+            resolvedStage = Convert.ToString(stVal);
+
+        var record = new StaticLogRecord
+        {
+            TimestampUtc = pending.TimestampUtc,
+            Level = pending.Level,
+            Logger = pending.Logger,
+            Message = pending.Message,
+            Exception = pending.Exception,
+            RunId = runId,
+            Machine = cfg.Machine,
+            Application = cfg.Application,
+            ProcessId = Environment.ProcessId,
+            ThreadId = pending.ThreadId,
+            Stage = resolvedStage,
+            ElapsedMs = pending.ElapsedMs,
+            Properties = new ReadOnlyDictionary<string, object?>(merged),
+            Artifacts = pending.Artifacts ?? Array.Empty<StaticLogArtifact>()
+        };
+
+        foreach (var patcher in patchers)
+        {
+            try { record = patcher(record) ?? record; } catch { }
+        }
+
+        if (cfg.RedactEnabled && cfg.RedactKeys.Count > 0 && record.Properties.Count > 0)
+        {
+            Dictionary<string, object?>? redactedProps = null;
+            foreach (var kv in record.Properties)
+            {
+                if (cfg.RedactKeys.Contains(kv.Key))
+                {
+                    redactedProps ??= new Dictionary<string, object?>(record.Properties, StringComparer.OrdinalIgnoreCase);
+                    var raw = Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                    redactedProps[kv.Key] = cfg.RedactMode switch
+                    {
+                        StaticRedactionMode.Mask => raw.Length <= 4 ? "****" : "***" + raw[^4..],
+                        StaticRedactionMode.HmacHash => ComputeHmacToken(cfg.RedactHmacKey, raw),
+                        _ => "[REDACTED]"
+                    };
+                }
+            }
+            if (redactedProps is not null)
+                record = record with { Properties = new ReadOnlyDictionary<string, object?>(redactedProps) };
+        }
+
+        return record;
+    }
+
+    private static void Deliver(StaticLogRecord record, SinkEntry[] sinksSnapshot, BackgroundDispatcher? dispatcher)
     {
         foreach (var entry in sinksSnapshot)
         {
@@ -1144,12 +1175,57 @@ public static class Log
 
         if (dispatcher is not null)
         {
-            var json = Utf8FastJsonWriter.SerializeToNdjsonLine(record);
-            string? pretty = cfg.ConsolePretty ? FormatPretty(record) : null;
-            ConsoleColor? color = cfg.ConsolePretty && cfg.ConsoleColorize ? LevelToConsoleColor(record) : null;
-            dispatcher.Enqueue(json, pretty, color);
+            // The writer thread makes the text, so nothing the caller can still change may reach it.
+            dispatcher.Enqueue(new PendingRecord(Freeze(record)));
         }
     }
+
+    private static bool IsStable(object? value) =>
+        value is null or string or bool or Enum or StaticQuantity or IUtf8SpanFormattable;
+
+    private static bool AreStable(ImmutableStack<IReadOnlyDictionary<string, object?>>? scopes)
+    {
+        if (scopes is null || scopes.IsEmpty) return true;
+        foreach (var frame in scopes)
+        {
+            foreach (var kv in frame)
+            {
+                if (!IsStable(kv.Value)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>An unchanging copy of the global properties, shared by all records until one of them is set.</summary>
+    private sealed class PropertySnapshot(Dictionary<string, object?> source)
+    {
+        public KeyValuePair<string, object?>[] Values { get; } = source.ToArray();
+        public bool IsStable { get; } = source.Values.All(Log.IsStable);
+    }
+
+    private static StaticLogRecord Freeze(StaticLogRecord record)
+    {
+        Dictionary<string, object?>? copy = record.Properties is ReadOnlyDictionary<string, object?>
+            ? null
+            : new Dictionary<string, object?>(record.Properties, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in record.Properties)
+        {
+            var frozen = FreezeValue(kv.Value);
+            if (ReferenceEquals(frozen, kv.Value)) continue;
+            copy ??= new Dictionary<string, object?>(record.Properties, StringComparer.OrdinalIgnoreCase);
+            copy[kv.Key] = frozen;
+        }
+        return copy is null ? record : record with { Properties = new ReadOnlyDictionary<string, object?>(copy) };
+    }
+
+    // Any other object may be changed by the caller after the call, so its content is read here.
+    internal static object? FreezeValue(object? value) => value switch
+    {
+        _ when IsStable(value) => value,
+        JsonElement e => e.Clone(),
+        Array { Rank: 1 } a when a.GetType().GetElementType() is { } t && (t.IsPrimitive || t == typeof(string)) => a.Clone(),
+        _ => JsonSerializer.SerializeToElement(value, SharedJsonOptions)
+    };
 
     private static string ComputeHmacToken(string key, string raw)
     {
@@ -1157,30 +1233,6 @@ public static class Log
         Span<byte> hash = stackalloc byte[32];
         HMACSHA256.HashData(keyBytes, Encoding.UTF8.GetBytes(raw), hash);
         return "hmac:" + Convert.ToHexStringLower(hash[..8]);
-    }
-
-    private static string FormatPretty(StaticLogRecord r)
-    {
-        string lbl = r.Properties.TryGetValue("LogSubLevel", out var sub) && string.Equals(Convert.ToString(sub), "Success", StringComparison.OrdinalIgnoreCase)
-            ? "SUCCESS"
-            : r.Level.ToString().ToUpperInvariant();
-        return $"{r.TimestampUtc:HH:mm:ss.fff} | {lbl,-7} | {r.Logger} - {r.Message}";
-    }
-
-    private static ConsoleColor LevelToConsoleColor(StaticLogRecord r)
-    {
-        if (r.Properties.TryGetValue("LogSubLevel", out var sub) && string.Equals(Convert.ToString(sub), "Success", StringComparison.OrdinalIgnoreCase))
-            return ConsoleColor.Green;
-        return r.Level switch
-        {
-            StaticLogLevel.Trace => ConsoleColor.DarkGray,
-            StaticLogLevel.Debug => ConsoleColor.Cyan,
-            StaticLogLevel.Info => ConsoleColor.Green,
-            StaticLogLevel.Warn => ConsoleColor.Yellow,
-            StaticLogLevel.Error => ConsoleColor.Red,
-            StaticLogLevel.Fatal => ConsoleColor.Magenta,
-            _ => ConsoleColor.Gray
-        };
     }
 
     private static bool NeedsBackgroundDispatcher(LogConfig cfg) =>
