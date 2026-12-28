@@ -143,3 +143,16 @@ the code, file, line and column of a diagnostic (`DiagnosticEngine.Report`). Log
 - Expected failures were already results of RailwayForge here, so nothing was left to change for it.
 
 VeloSim's side, with the rest of the plan, is in its CONTINUE.md under "C++26, LogForge and RailwayForge". The two don't depend on each other.
+
+### LogForge 7a9765f (2026-12-28)
+
+The C# SDK in `csharp/external` is now LogForge PR 8, unchanged except for the existing local build settings.
+Follow the external README to update it. The SDK now runs sinks on its writer thread by default. Keep
+`LogSinkThread.Caller` in `Messages.Open` because `s_ending` is thread-local and stderr must stay synchronous.
+The wrong thread loses the newline. A file or TCP log uses `LogWhenFull.Wait` so a burst does not drop diagnostics
+when the new 4 MiB queue fills. A disconnected viewer can still miss messages.
+
+Build the CLI before running Vfe.Tests. Its `wave268_lint_flag_cli_acceptance` test uses the Release DLL if present,
+checks the exact platform newline on stderr and reads the separate JSON message for an invalid option with VELOSIM_LOG.
+Run the suites above and pair the same branch in VeloSim for native Windows via `/test windows`. No change to UHDM,
+the C++ or Rust ports, or simulator behavior. Deferred frontend work remains in [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).

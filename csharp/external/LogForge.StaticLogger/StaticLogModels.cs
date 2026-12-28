@@ -1,3 +1,5 @@
+using LogForge.StaticLogger.Internal;
+
 namespace LogForge.StaticLogger;
 
 public enum StaticLogLevel
@@ -69,9 +71,41 @@ public readonly struct LogField
         _ => _objVal
     };
 
+    internal object? TextOrObject => _objVal;
+    internal bool MayChange => _kind == FieldKind.Object && !Log.IsStable(_objVal);
+
     /// <summary>The same field with a value that the caller can no longer change.</summary>
     internal LogField Freeze() =>
         _kind == FieldKind.Object ? new LogField(Key, _kind, 0, 0, Log.FreezeValue(_objVal)) : this;
+
+    internal void Pack(ref Packer packer)
+    {
+        packer.Text(Key ?? "");
+        var kind = _objVal is null && _kind == FieldKind.String ? FieldKind.Object : _kind;
+        packer.Number(kind);
+        switch (kind)
+        {
+            case FieldKind.Int64: packer.Number(_intVal); break;
+            case FieldKind.Double: packer.Number(_doubleVal); break;
+            case FieldKind.Bool: packer.Number(_intVal != 0); break;
+            case FieldKind.String: packer.Text((string)_objVal!); break;
+            default: packer.Object(_objVal); break;
+        }
+    }
+
+    internal static LogField Unpack(ref Unpacker unpacker)
+    {
+        var key = unpacker.Name();
+        var kind = unpacker.Number<FieldKind>();
+        return kind switch
+        {
+            FieldKind.Int64 => new LogField(key, kind, unpacker.Number<long>(), 0, null),
+            FieldKind.Double => new LogField(key, kind, 0, unpacker.Number<double>(), null),
+            FieldKind.Bool => new LogField(key, kind, unpacker.Number<bool>() ? 1 : 0, 0, null),
+            FieldKind.String => new LogField(key, kind, 0, 0, unpacker.Text()),
+            _ => new LogField(key, kind, 0, 0, unpacker.Object())
+        };
+    }
 
     public static implicit operator LogField((string Key, int Value) pair) =>
         new(pair.Key, FieldKind.Int64, pair.Value, 0, null);
@@ -127,6 +161,24 @@ public enum LogWriterPriority
     Normal = 2
 }
 
+/// <summary>What a logging call does when the queue is full.</summary>
+public enum LogWhenFull
+{
+    /// <summary>Throws away the oldest record, which <see cref="Log.DroppedCount"/> counts.</summary>
+    DropOldest = 0,
+    /// <summary>Waits for the writer thread, so nothing is lost.</summary>
+    Wait = 1
+}
+
+/// <summary>Where a sink's filter and function run.</summary>
+public enum LogSinkThread
+{
+    /// <summary>On LogForge's thread, after the logging call has returned. <see cref="Log.Flush"/> waits for it.</summary>
+    Writer = 0,
+    /// <summary>In the logging call, which then has to complete the record itself.</summary>
+    Caller = 1
+}
+
 public sealed class LogConfig
 {
     public bool Enabled { get; set; } = true;
@@ -153,12 +205,16 @@ public sealed class LogConfig
     public string? TcpEndpoint { get; set; }
     public string? UdpEndpoint { get; set; }
     public string? HttpEndpoint { get; set; }
+    /// <summary>The queue takes memory only for what waits in it. It is full at the first of these two limits.</summary>
     public int QueueCapacity { get; set; } = 1_048_576;
+    public long QueueMaxBytes { get; set; } = 4 * 1024 * 1024; // Some 25,000 small records
+    public LogWhenFull WhenFull { get; set; } = LogWhenFull.DropOldest;
     public int FileBufferBytes { get; set; } = 64 * 1024;
     public int FlushIntervalMs { get; set; } = 250;
-    public LogWriterPriority WriterThreadPriority { get; set; } = LogWriterPriority.Lowest;
+    /// <summary>A lower priority lets the queue grow while the processors are busy.</summary>
+    public LogWriterPriority WriterThreadPriority { get; set; } = LogWriterPriority.Normal;
 
-    public static LogWriterPriority ParseWriterPriority(string? value, LogWriterPriority fallback = LogWriterPriority.Lowest)
+    public static LogWriterPriority ParseWriterPriority(string? value, LogWriterPriority fallback = LogWriterPriority.Normal)
     {
         if (string.IsNullOrWhiteSpace(value)) return fallback;
         return value.Trim().ToLowerInvariant() switch

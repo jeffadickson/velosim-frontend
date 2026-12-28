@@ -14369,6 +14369,21 @@ RunTest("wave268_lint_flag_cli_acceptance", () =>
             p.WaitForExit();
             return p.ExitCode;
         }
+        // A writer-thread sink loses the thread-local line ending when a log is open.
+        var log = Path.Combine(tmp, "errors.jsonl");
+        var start = new ProcessStartInfo("dotnet") { RedirectStandardError = true };
+        start.ArgumentList.Add(dll);
+        start.ArgumentList.Add("--cst-json-mode=bad-mode");
+        start.Environment["VELOSIM_LOG"] = log;
+        using (var process = Process.Start(start)!)
+        {
+            var error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            const string message = "error: unknown --cst-json-mode 'bad-mode'";
+            AssertTrue(process.ExitCode != 0 && error == message + Environment.NewLine, $"unexpected stderr [{error}]");
+            using var record = JsonDocument.Parse(File.ReadLines(log).Single());
+            AssertTrue(record.RootElement.GetProperty("message").GetString() == message, "expected the diagnostic without its newline");
+        }
         AssertTrue(RunCli(dll, "--no-skip-identical", "-Wall", "-Wno-WIDTH", "--uhdm", outUhdm, sv) == 0,
             "-Wall and -Wno-WIDTH must be accepted");
         AssertTrue(RunCli(dll, "--no-skip-identical", "-Wno-fatal", "--uhdm", outUhdm, sv) != 0,
