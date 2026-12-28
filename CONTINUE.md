@@ -83,8 +83,11 @@ text; new messages go through it. A LogForge sink prints the text unchanged. `VE
 the code, file, line and column of a diagnostic (`DiagnosticEngine.Report`). Logging starts with the first message, because most runs are silent.
 
 - `csharp/external/LogForge.StaticLogger` is an unchanged copy, so no script has to clone another repository. How to update it: `csharp/external/README.md`.
-- The native `vfe-cs` grows from 12.0 to 17.2 MB and a small design takes about 1.2 ms longer. `dotnet publish` prints four trimming warnings (IL2026, IL3050) about
+- The native `vfe-cs` grows from 12.0 to 17.2 MB and a small design takes about 1.2 ms longer. `dotnet publish` prints six trimming warnings (IL2026, IL3050) about
   parts of LogForge that `vfe-cs` doesn't use.
+- Since 2026-12-27 the copy is commit 1304ab9: LogForge's writer thread makes the JSON, and with `VELOSIM_LOG=tcp://...` a viewer that isn't running holds up the end of the program
+  by one attempt (about 2 s on Windows, none on Linux, 3 s at most) instead of up to 12 s.
+  Checked: 1,349 sources give the same exit code, output, graph and log records as with the old copy, 75 of them with messages.
 - Checked: 1,021 sources give the same exit code, stdout, stderr and graph as before, 33 of them with messages.
 - Expected failures were already results of RailwayForge here, so nothing was left to change for it.
 

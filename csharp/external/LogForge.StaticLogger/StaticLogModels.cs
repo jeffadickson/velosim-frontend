@@ -69,6 +69,10 @@ public readonly struct LogField
         _ => _objVal
     };
 
+    /// <summary>The same field with a value that the caller can no longer change.</summary>
+    internal LogField Freeze() =>
+        _kind == FieldKind.Object ? new LogField(Key, _kind, 0, 0, Log.FreezeValue(_objVal)) : this;
+
     public static implicit operator LogField((string Key, int Value) pair) =>
         new(pair.Key, FieldKind.Int64, pair.Value, 0, null);
 
@@ -149,7 +153,7 @@ public sealed class LogConfig
     public string? TcpEndpoint { get; set; }
     public string? UdpEndpoint { get; set; }
     public string? HttpEndpoint { get; set; }
-    public int QueueCapacity { get; set; } = 65536;
+    public int QueueCapacity { get; set; } = 1_048_576;
     public int FileBufferBytes { get; set; } = 64 * 1024;
     public int FlushIntervalMs { get; set; } = 250;
     public LogWriterPriority WriterThreadPriority { get; set; } = LogWriterPriority.Lowest;
