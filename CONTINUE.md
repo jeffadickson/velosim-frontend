@@ -81,6 +81,9 @@ Two silent wrong values (2026-12-28, Hunter's 1000018395 and 1000017041):
 - Probes `viewarrays` and `mappatterns` in VeloSim. Still refused with a message: aliases of maps of maps and maps of queues (`typedef s_t t[int][int]`), a map in a structure
   that is itself an element of an array, `o.m[1][2]` for a map of maps in an object read from outside, maps as results of class methods.
 
+Items without a size (2026-12-28): `localparam P = 40'hff_0000_0001 ==? 'bx` gave 0. A literal without a size that starts with X or Z fills the whole width (IEEE 1800-2023 5.7.1), one with a size
+doesn't; `TryMatchUnknown` now knows the difference. Constants folded in the front end had the right sizes otherwise. Probe `constantsizes` in VeloSim compares both programs' folding.
+
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
 

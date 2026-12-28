@@ -397,10 +397,12 @@ public sealed partial class UhdmElaborator
             }
 
             var digits = pattern.Bin.AsSpan();
+            // IEEE 1800-2023 5.7.1: only a literal without a size fills all of the expression with its first digit.
+            char above = StripConstWrappers(item) is IntegerVectorExpressionSyntax { Size.IsEmpty: true } && digits is ['x' or 'z', ..] ? digits[0] : '0';
             match = true;
             for (uint bit = 0; bit < Math.Max(value.Width, (uint)digits.Length) && match; bit++)
             {
-                char digit = bit < digits.Length ? digits[digits.Length - 1 - (int)bit] : '0';
+                char digit = bit < digits.Length ? digits[digits.Length - 1 - (int)bit] : above;
                 match = digit == 'z' && rule != WildcardRule.None || digit == 'x' && rule == WildcardRule.All ||
                     digit == (bit < value.Width && value.GetBit(bit) ? '1' : '0');
             }
