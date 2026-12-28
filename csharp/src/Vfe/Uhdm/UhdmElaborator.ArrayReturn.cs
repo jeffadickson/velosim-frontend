@@ -68,9 +68,9 @@ public sealed partial class UhdmElaborator
         private UhdmNode? FixedArrayCall(InvocationExpressionSyntax call,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
             if (call.Left is not IdentifierNameSyntax id ||
-                scope.LookupFuncDecl(id.Identifier.ValueText) is not { } function ||
+                CalledFunction(id,scope,out var home) is not { } function ||
                 function.Prototype.ReturnType is not NamedTypeSyntax {Name:IdentifierNameSyntax alias} ||
-                scope.LookupTypedef(alias.Identifier.ValueText) is not TypeInfo {AliasRange:{ } range} type)
+                home.LookupTypedef(alias.Identifier.ValueText) is not TypeInfo {AliasRange:{ } range} type)
                 return null;
             UhdmNode Unsupported(string why)
             {

@@ -1305,8 +1305,8 @@ public sealed partial class UhdmElaborator
 
             // A four-state function that never assigns its result returns X.
             if (expr is InvocationExpressionSyntax { Left: IdentifierNameSyntax callee } &&
-                scope.LookupFuncDecl(callee.Identifier.ValueText) is { Items.Items.Length: 0 } function &&
-                ResolveDataType(function.Prototype.ReturnType, scope, null, new SourceManager()) is
+                CalledFunction(callee, scope, out var home) is { Items.Items.Length: 0 } function &&
+                ResolveDataType(function.Prototype.ReturnType, home, null, new SourceManager()) is
                     { IsTwoState: false, AliasKind: null, Width: > 0 and <= 65536, Typespec: { } returned } result && IsIntegralTypespec(returned))
                 return (new string('x', (int)result.Width), true, result.IsSigned, false);
 
@@ -1964,19 +1964,27 @@ public sealed partial class UhdmElaborator
             return pkgTypedefs.TryGetValue(package,out var types) && types.TryGetValue(name,out var result) ? result : null;
         }
 
+        // The scope of each package's functions. An import copies the function's name, not what its body refers to.
+        private readonly Dictionary<FunctionDeclarationSyntax, ScopeContext> packageFunctionHomes = new(ReferenceEqualityComparer.Instance);
+
         /// <summary>
-        /// The function named <c>package::name</c> with a scope for its body. The package is
-        /// imported into that scope only when there is a function to run in it.
+        /// The function that a call names, as <c>name</c> or <c>package::name</c>, and the scope that its body sees: the one it
+        /// is declared in, whatever the names mean where the call stands.
         /// </summary>
-        private FunctionDeclarationSyntax? PackageFunction(string package,string name,ref ScopeContext body)
+        private FunctionDeclarationSyntax? CalledFunction(ExpressionSyntax callee, ScopeContext scope, out ScopeContext home)
         {
-            EnsurePackageElaborated(package);
-            if (!(pkgFuncDecls.TryGetValue(package,out var functions) && functions.TryGetValue(name,out var result)))
-                result=rootScope.LookupFuncDecl(name);
-            if (result is null) return null;
-            body=new ScopeContext { Parent=rootScope };
-            ImportPackageInto(package,"*",body);
-            return result;
+            home = scope;
+            FunctionDeclarationSyntax? function = null;
+            if (callee is IdentifierNameSyntax id) function = scope.LookupFuncDecl(id.Identifier.ValueText, out home);
+            else if (callee is ScopedNameSyntax { Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax name })
+            {
+                string source = package.Identifier.ValueText;
+                EnsurePackageElaborated(source);
+                if (!pkgFuncDecls.TryGetValue(source, out var functions) || !functions.TryGetValue(name.Identifier.ValueText, out function))
+                    function = rootScope.LookupFuncDecl(name.Identifier.ValueText, out home);
+            }
+            if (function != null && packageFunctionHomes.TryGetValue(function, out var declared)) home = declared;
+            return function;
         }
 
         private ScopeContext ModuleTypeParent(ModuleDef def)
@@ -2030,16 +2038,18 @@ public sealed partial class UhdmElaborator
         /// <summary>Copies what the imports name into the scope, except what the compilation unit declares itself.</summary>
         private void ImportUnit(PackageImportDeclarationSyntax[] imports, ScopeContext unitScope)
         {
-            foreach (var import in imports)
-            foreach (var item in import.Items.Nodes)
+            // Single names come last, so that they replace what a wildcard gave.
+            foreach (var item in imports.SelectMany(import => import.Items.Nodes).OrderBy(item => item.Item.ValueText is not ("" or "*")))
             {
                 string source = item.Package.ValueText, requested = item.Item.ValueText;
                 if (!packages.ContainsKey(source)) continue;
                 bool single = requested.Length != 0 && requested != "*";
                 EnsurePackageElaborated(source);
-                void CopyMap<T>(Dictionary<string, ScopeMap<T>> pkgMap, ScopeMap<T> dst, ScopeMap<T> rootMap)
+                var given = packageExports.GetValueOrDefault(source);
+                void CopyMap<T>(Dictionary<string, ScopeMap<T>> pkgMap, Func<ScopeContext, ScopeMap<T>> table)
                 {
-                    if (!pkgMap.TryGetValue(source, out var src)) return;
+                    if ((given != null ? table(given) : pkgMap.GetValueOrDefault(source)) is not { } src) return;
+                    var (dst, rootMap) = (table(unitScope), table(rootScope));
                     if (single)
                     {
                         if (src.TryGetValue(requested, out var value)) dst[requested] = value;
@@ -2053,27 +2063,27 @@ public sealed partial class UhdmElaborator
                     foreach (var (k, v) in src)
                         if (!rootMap.ContainsKey(k)) dst[k] = v;
                 }
-                CopyMap(pkgParams, unitScope.Params, rootScope.Params);
-                CopyMap(pkgWideParams, unitScope.WideParams, rootScope.WideParams);
-                if (pkgUnboundedParams.TryGetValue(source, out var upm))
+                CopyMap(pkgParams, static scope => scope.Params);
+                CopyMap(pkgWideParams, static scope => scope.WideParams);
+                if ((given?.UnboundedParams ?? pkgUnboundedParams.GetValueOrDefault(source)) is { } upm)
                     foreach (var u in upm)
                         if (single ? u == requested : !rootScope.UnboundedParams.Contains(u))
                             unitScope.UnboundedParams.Add(u);
-                CopyMap(pkgStringParams, unitScope.StringParams, rootScope.StringParams);
-                CopyMap(pkgRealParams, unitScope.RealParams, rootScope.RealParams);
-                CopyMap(pkgParamPackedDims, unitScope.ParamPackedDims, rootScope.ParamPackedDims);
-                CopyMap(pkgConstArrays, unitScope.ConstArrays, rootScope.ConstArrays);
-                CopyMap(pkgStoredConstants, unitScope.StoredConstants, rootScope.StoredConstants);
-                CopyMap(pkgDecls, unitScope.Decls, rootScope.Decls);
-                CopyMap(pkgDeclTypes, unitScope.DeclTypes, rootScope.DeclTypes);
-                CopyMap(pkgArrayDims, unitScope.ArrayDims, rootScope.ArrayDims);
-                CopyMap(pkgEnums, unitScope.Enums, rootScope.Enums);
-                CopyMap(pkgFuncDecls, unitScope.FuncDecls, rootScope.FuncDecls);
-                CopyMap(pkgFunctions, unitScope.Functions, rootScope.Functions);
-                CopyMap(pkgPropDecls, unitScope.PropDecls, rootScope.PropDecls);
-                CopyMap(pkgSeqDecls, unitScope.SeqDecls, rootScope.SeqDecls);
-                CopyMap(pkgLetDecls, unitScope.LetDecls, rootScope.LetDecls);
-                if (pkgCheckers.TryGetValue(source, out var cm))
+                CopyMap(pkgStringParams, static scope => scope.StringParams);
+                CopyMap(pkgRealParams, static scope => scope.RealParams);
+                CopyMap(pkgParamPackedDims, static scope => scope.ParamPackedDims);
+                CopyMap(pkgConstArrays, static scope => scope.ConstArrays);
+                CopyMap(pkgStoredConstants, static scope => scope.StoredConstants);
+                CopyMap(pkgDecls, static scope => scope.Decls);
+                CopyMap(pkgDeclTypes, static scope => scope.DeclTypes);
+                CopyMap(pkgArrayDims, static scope => scope.ArrayDims);
+                CopyMap(pkgEnums, static scope => scope.Enums);
+                CopyMap(pkgFuncDecls, static scope => scope.FuncDecls);
+                CopyMap(pkgFunctions, static scope => scope.Functions);
+                CopyMap(pkgPropDecls, static scope => scope.PropDecls);
+                CopyMap(pkgSeqDecls, static scope => scope.SeqDecls);
+                CopyMap(pkgLetDecls, static scope => scope.LetDecls);
+                if ((given?.Checkers ?? pkgCheckers.GetValueOrDefault(source)) is { } cm)
                     foreach (var c in cm)
                         if (single ? c == requested : !rootScope.Checkers.Contains(c))
                             unitScope.Checkers.Add(c);
@@ -2091,19 +2101,33 @@ public sealed partial class UhdmElaborator
                 string source=item.Package.ValueText, requested=item.Item.ValueText;
                 if (!packages.TryGetValue(source,out var package)) continue;
                 bool single=requested.Length!=0 && requested!="*";
-                foreach (var member in package.Syntax.Members.Items)
+                foreach (var (name,origin) in GivenTypeNames(source,package,[]))
                 {
-                    foreach (var name in DeclaredTypeNames(member))
-                    {
-                        if (single && requested!=name) continue;
-                        if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
-                            candidates[name]=(source,single,false);
-                        else if (prior.Explicit==single && prior.Package!=source)
-                            candidates[name]=(prior.Package,single,true);
-                    }
+                    if (single && requested!=name) continue;
+                    if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
+                        candidates[name]=(origin,single,false);
+                    else if (prior.Explicit==single && prior.Package!=origin)
+                        candidates[name]=(prior.Package,single,true);
                 }
             }
             return unitImportCandidates[imports]=candidates;
+        }
+
+        // The types that an import of the package can name, with the package that declares each: its own and those it exports.
+        private IEnumerable<(string Name,string Origin)> GivenTypeNames(string source,ModuleDef package,HashSet<string> seen)
+        {
+            if (!seen.Add(source)) yield break;
+            var members=package.Syntax.Members.Items;
+            foreach (var member in members)
+            foreach (var name in DeclaredTypeNames(member))
+                yield return (name,source);
+            var exports=members.OfType<PackageExportDeclarationSyntax>().SelectMany(export=>export.Items.Nodes);
+            if (members.Any(member=>member is PackageExportAllDeclarationSyntax))
+                exports=exports.Concat(package.Syntax.Header.Imports.Items.Concat(members.OfType<PackageImportDeclarationSyntax>()).SelectMany(import=>import.Items.Nodes));
+            foreach (var item in exports)
+                if (packages.TryGetValue(item.Package.ValueText,out var other))
+                    foreach (var (name,origin) in GivenTypeNames(item.Package.ValueText,other,[.. seen]))
+                        if (item.Item.ValueText is "" or "*" || item.Item.ValueText==name) yield return (name,origin);
         }
 
         private void EnsurePackageElaborated(string pkgName)
@@ -2159,8 +2183,7 @@ public sealed partial class UhdmElaborator
             pkgUnboundedParams[pkgName] = pscope.UnboundedParams;
 
             foreach (var imp in def.Syntax.Header.Imports.Items)
-                foreach (var item in imp.Items.Nodes)
-                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
+                Import(imp, pscope);
 
             // Make identities visible to qualified aliases inside the
             // package. Populate bodies after binding the package typedefs.
@@ -2173,14 +2196,21 @@ public sealed partial class UhdmElaborator
             // A constant function can be called before its declaration (IEEE 1800-2023 13.4.3).
             foreach (var function in def.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>())
                 if (function.Prototype.Name is not ScopedNameSyntax && ExtractNameText(function.Prototype.Name) is { Length: > 0 } functionName)
+                {
                     pfuncs[functionName] = pscope.FuncDecls[functionName] = function;
+                    packageFunctionHomes[function] = pscope;
+                }
             foreach (var m in def.Syntax.Members.Items)
             {
                 switch (m)
                 {
                     case PackageImportDeclarationSyntax imp:
-                        foreach (var item in imp.Items.Nodes)
-                            ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
+                        Import(imp, pscope);
+                        break;
+                    case PackageExportDeclarationSyntax export:
+                        foreach (var item in export.Items.Nodes)
+                            if (item.Item.ValueText is { Length: > 0 } single && single != "*")
+                                Import(item.Package.ValueText, single, pscope);
                         break;
                     case ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd }:
                     {
@@ -2446,6 +2476,58 @@ public sealed partial class UhdmElaborator
             }
 
             DeclareRemainingParameters(pscope, pnode, def.Syntax.Members.Items, null, def.Sm);
+            FinishPackage(pkgName, def, pscope);
+        }
+
+        // What a package gives to those who import it: its own names and those it exports, not all that it imports (IEEE 1800-2023 26.6).
+        private readonly Dictionary<string, ScopeContext> packageExports = [];
+
+        private void FinishPackage(string name, ModuleDef def, ScopeContext scope)
+        {
+            var imports = def.Syntax.Header.Imports.Items.Concat(def.Syntax.Members.Items.OfType<PackageImportDeclarationSyntax>()).ToArray();
+            var exports = def.Syntax.Members.Items.OfType<PackageExportDeclarationSyntax>().SelectMany(export => export.Items.Nodes);
+            if (def.Syntax.Members.Items.Any(member => member is PackageExportAllDeclarationSyntax))
+                exports = exports.Concat(imports.SelectMany(import => import.Items.Nodes));
+            var items = exports.ToArray();
+            if (imports.Length == 0 && items.Length == 0) return;
+            var given = new ScopeContext();
+            // Single names come last, so that they replace what a wildcard gave.
+            foreach (var item in items.OrderBy(item => item.Item.ValueText is not ("" or "*"))) ImportPackageInto(item.Package.ValueText, item.Item.ValueText, given);
+            // package::name also finds what the package only imports.
+            void Give<T>(Dictionary<string, ScopeMap<T>> tables, Func<ScopeContext, ScopeMap<T>> of)
+            {
+                var own = tables[name];
+                of(given).Import(own);
+                var all = new ScopeMap<T>();
+                foreach (var imported in scope.ImportScopes) all.Import(of(imported));
+                all.Import(own);
+                tables[name] = all;
+            }
+            void GiveNames(Dictionary<string, HashSet<string>> tables, Func<ScopeContext, HashSet<string>> of)
+            {
+                of(given).UnionWith(tables[name]);
+                tables[name] = [.. scope.ImportScopes.SelectMany(of), .. tables[name]];
+            }
+            Give(pkgParams, static scope => scope.Params);
+            Give(pkgWideParams, static scope => scope.WideParams);
+            GiveNames(pkgUnboundedParams, static scope => scope.UnboundedParams);
+            Give(pkgStringParams, static scope => scope.StringParams);
+            Give(pkgRealParams, static scope => scope.RealParams);
+            Give(pkgParamPackedDims, static scope => scope.ParamPackedDims);
+            Give(pkgConstArrays, static scope => scope.ConstArrays);
+            Give(pkgStoredConstants, static scope => scope.StoredConstants);
+            Give(pkgTypedefs, static scope => scope.Typedefs);
+            Give(pkgDecls, static scope => scope.Decls);
+            Give(pkgDeclTypes, static scope => scope.DeclTypes);
+            Give(pkgArrayDims, static scope => scope.ArrayDims);
+            Give(pkgEnums, static scope => scope.Enums);
+            Give(pkgFuncDecls, static scope => scope.FuncDecls);
+            Give(pkgFunctions, static scope => scope.Functions);
+            Give(pkgPropDecls, static scope => scope.PropDecls);
+            Give(pkgSeqDecls, static scope => scope.SeqDecls);
+            Give(pkgLetDecls, static scope => scope.LetDecls);
+            GiveNames(pkgCheckers, static scope => scope.Checkers);
+            packageExports[name] = given;
         }
 
         private void ImportPackageInto(string pkgName, string itemName, ScopeContext target)
@@ -2453,15 +2535,18 @@ public sealed partial class UhdmElaborator
             if (!packages.ContainsKey(pkgName)) return;
             EnsurePackageElaborated(pkgName);
             bool all = string.IsNullOrEmpty(itemName) || itemName == "*";
+            var given = packageExports.GetValueOrDefault(pkgName);
             void Import<T>(Dictionary<string, ScopeMap<T>> source, Func<ScopeContext, ScopeMap<T>> into)
             {
-                if (!source.TryGetValue(pkgName, out var from) || from.Count == 0) return;
+                var from = given != null ? into(given) : source.GetValueOrDefault(pkgName);
+                if (from is null || from.Count == 0) return;
                 if (all) into(target).Import(from);
                 else if (from.TryGetValue(itemName, out var value)) into(target)[itemName] = value;
             }
             void ImportNames(Dictionary<string, HashSet<string>> source, Func<ScopeContext, HashSet<string>> into)
             {
-                if (!source.TryGetValue(pkgName, out var from) || from.Count == 0) return;
+                var from = given != null ? into(given) : source.GetValueOrDefault(pkgName);
+                if (from is null || from.Count == 0) return;
                 if (all) into(target).UnionWith(from);
                 else if (from.Contains(itemName)) into(target).Add(itemName);
             }
@@ -2486,6 +2571,19 @@ public sealed partial class UhdmElaborator
             Import(pkgLetDecls, static scope => scope.LetDecls);
             ImportNames(pkgCheckers, static scope => scope.Checkers);
         }
+
+        private void Import(PackageImportDeclarationSyntax import, ScopeContext scope, SourceManager? sm = null)
+        {
+            foreach (var item in import.Items.Nodes)
+            {
+                if (sm != null && !packages.ContainsKey(item.Package.ValueText))
+                    AddError($"VFE_PACKAGE_IMPORT {sm.GetFileName(item.Package.Location)}:{sm.GetLineNumber(item.Package.Location)} unknown package {item.Package.ValueText}");
+                Import(item.Package.ValueText, item.Item.ValueText, scope);
+            }
+        }
+
+        private void Import(string package, string item, ScopeContext scope) =>
+            ImportPackageInto(package, item, scope.ImportScope(item is not ("" or "*")));
 
         private void EmitTypeParameter(ScopeContext scope, UhdmNode owner, TypeAssignmentSyntax decl,
             string pname, TypeInfo ti, bool isLocal, SourceManager sm)
@@ -2642,17 +2740,9 @@ public sealed partial class UhdmElaborator
             SourceManager? sm = null,
             UhdmNode? owner = null)
         {
-            // Imports get a scope of their own around the interface: its own names go first, and what
-            // it imports isn't a member that others could reach through the port.
-            var outer = ModuleTypeParent(ifaceDef);
-            var imports = ifaceDef.Syntax.Header.Imports.Items.Concat(ifaceDef.Syntax.Members.Items.OfType<PackageImportDeclarationSyntax>()).ToArray();
-            if (imports.Length > 0)
-            {
-                outer = new ScopeContext { Parent = outer };
-                foreach (var item in imports.SelectMany(import => import.Items.Nodes))
-                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, outer);
-            }
-            var ifaceScope = new ScopeContext { Parent = outer };
+            var ifaceScope = new ScopeContext { Parent = ModuleTypeParent(ifaceDef) };
+            foreach (var import in ifaceDef.Syntax.Header.Imports.Items.Concat(ifaceDef.Syntax.Members.Items.OfType<PackageImportDeclarationSyntax>()))
+                Import(import, ifaceScope);
             int paramPos = 0;
             void ProcessNode(SyntaxNode pnode, bool inHeader)
             {

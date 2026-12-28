@@ -19139,6 +19139,88 @@ RunTest("imports_in_generate_blocks", () =>
         AssertTrue(Width(path) == bits, $"{path}: {Width(path)}");
 });
 
+RunTest("imports_in_subroutines_and_blocks", () =>
+{
+    var db = ElabOk("""
+        package p; localparam W = 12; typedef enum logic [2:0] {A = 3, B} op_t; typedef struct packed {op_t o; logic [W-1:0] b;} s_t; endpackage
+        module t #(parameter W = 5);
+          typedef logic s_t;
+          function automatic int f(input logic [W-1:0] x);
+            logic [W-1:0] early; import p::*; logic [W-1:0] after; s_t record;
+            begin : inner localparam W = 2; logic [W-1:0] own; own = '1; end
+            after = '1; return after + $bits(x) + $bits(early) + $bits(s_t);
+          endfunction
+          task k(); import p::W; logic [W-1:0] v; v = '1; endtask
+          localparam F = f(0);
+          logic [F-1:0] folded;
+          initial begin : b import p::*; op_t o; logic [W-1:0] w; o = B; w = '1; end
+          initial begin : c logic [W-1:0] w; w = '1; end
+        endmodule
+        """, "bodies.sv");
+    long? Width(string name, string? parent = null) => new[] { UhdmObjectType.LogicVar, UhdmObjectType.StructVar }.SelectMany(kind => db.GetFactory(kind))
+        .First(n => n.Name == name && (parent == null || n.Parent?.Name == parent)).GetFieldInt("VpiSize");
+    foreach (var (name, parent, bits) in new[] { ("early", null, 5), ("after", null, 12), ("record", null, 15), ("own", null, 2), ("v", "k", 12), ("w", "b", 12), ("w", "c", 5), ("folded", (string?)null, 4095 + 5 + 5 + 15) })
+        AssertTrue(Width(name, parent) == bits, $"{name}: {Width(name, parent)}");
+    var unknown = SyntaxTree.FromText("module t; function int f(); import nowhere::*; return 1; endfunction endmodule", "unknown.sv");
+    AssertTrue(!UhdmElaborator.ElaborateResult([unknown], new ElaborationOptions { TopModule = "t" }).TryGetValue(out _, out var error) && error!.Message.Contains("VFE_PACKAGE_IMPORT"), "unknown package");
+});
+
+RunTest("constant_functions_see_their_own_scope", () =>
+{
+    var db = ElabOk("""
+        package p; localparam W = 12; function automatic int f(int x); return W + x; endfunction endpackage
+        module t #(parameter W = 5); import p::f;
+          function automatic int m(int x = W); return W + x; endfunction
+          localparam A = f(1); logic [A-1:0] a;
+          if (1) begin : g localparam W = 8; logic [m()-1:0] b; end
+          initial begin : i localparam W = 7; logic [m(1)-1:0] c; c = '1; end
+        endmodule
+        """, "scopes.sv");
+    foreach (var (name, bits) in new[] { ("a", 13), ("b", 10), ("c", 6) })
+        AssertTrue(db.GetFactory(UhdmObjectType.LogicVar).First(n => n.Name == name).GetFieldInt("VpiSize") == bits, name);
+});
+
+RunTest("imports_give_only_what_the_package_gives", () =>
+{
+    const string packages = """
+        package c; localparam W = 3; typedef logic [6:0] t_t; endpackage
+        package a; localparam W = 21; typedef logic [1:0] t_t; endpackage
+        package b; import c::*; localparam N = W * 2; endpackage
+        package one; import c::*; export c::W; endpackage
+        package all; import c::*; export *::*; endpackage
+
+        """;
+    foreach (var (imports, own, width, type) in new[]
+    {
+        ("import a::*; import b::*;", "", 21, 2), ("import b::*; import a::*;", "", 21, 2), ("import one::*; import a::t_t;", "", 3, 2), ("import all::*;", "", 3, 7),
+        ("import a::W; import c::*;", "", 21, 7), ("import c::*; import a::W;", "", 21, 7), ("", "localparam W = 8; import c::*;", 8, 7), ("import c::*;", "typedef logic [3:0] t_t;", 3, 4)
+    })
+        foreach (var text in new[] { $"module t; {imports} {own} logic [W-1:0] v; t_t w; endmodule", $"module t {imports}; {own} logic [W-1:0] v; t_t w; endmodule", $"{imports} module t; {own} logic [W-1:0] v; t_t w; endmodule",
+            $"module t; initial begin {imports} {own} begin logic [W-1:0] v; t_t w; v = '1; w = '1; end end endmodule" })
+        {
+            var db = ElabOk(packages + text, "given.sv");
+            long? Width(string name) => db.GetFactory(UhdmObjectType.LogicVar).First(n => n.Name == name).GetFieldInt("VpiSize");
+            AssertTrue(Width("v") == width && Width("w") == type, $"{text}: {Width("v")} {Width("w")}");
+        }
+});
+
+RunTest("local_constants_hide_outer_names", () =>
+{
+    var db = ElabOk("""
+        module t #(parameter W = 5); enum {E = 9} e; int v; int r;
+          initial begin localparam W = 2, E = 3, v = 4; r = W; r = E; r = v; end
+          initial begin int W; r = W; end
+          for (genvar v = 0; v < 1; v++) begin : g assign x = v; end wire [31:0] x;
+        endmodule
+        """, "hidden.sv");
+    var values = db.GetFactory(UhdmObjectType.Assignment).Where(n => n.GetFieldRef("Lhs")?.Name == "r").Select(n => n.GetFieldRef("Rhs")!).ToArray();
+    var constants = values.Take(3).Select(n => n.GetFieldString("VpiValue")?.Split(':')[^1]).ToArray();
+    AssertTrue(constants is ["2", "3", "4"], string.Join(" ", constants));
+    AssertTrue(values[3].GetFieldRef("Actual_group")?.ObjectType == UhdmObjectType.IntVar, "variable");
+    var loop = SyntaxTree.FromText("module t; integer i; for (i = 0; i < 3; i = i + 1) begin end endmodule", "loop.sv");
+    AssertTrue(!UhdmElaborator.ElaborateResult([loop], new ElaborationOptions { TopModule = "t" }).TryGetValue(out _, out var error) && error!.Message.Contains("VFE_GENERATE"), "genvar");
+});
+
 RunTest("widths_of_later_signals_and_results", () =>
 {
     var db = ElabOk("""

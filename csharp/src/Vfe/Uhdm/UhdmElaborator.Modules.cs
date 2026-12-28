@@ -159,8 +159,7 @@ public sealed partial class UhdmElaborator
                 foreach (var (port,binding) in genericBindings) scope.IfaceBindings[port]=binding;
 
             foreach (var imp in mod.Header.Imports.Items)
-                foreach (var item in imp.Items.Nodes)
-                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                Import(imp, scope);
 
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
@@ -170,7 +169,7 @@ public sealed partial class UhdmElaborator
             {
                 if (m is PackageImportDeclarationSyntax imp)
                 {
-                    foreach (var item in imp.Items.Nodes) ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                    Import(imp, scope);
                 }
                 else if (m is FunctionDeclarationSyntax fd)
                 {
@@ -2461,7 +2460,9 @@ public sealed partial class UhdmElaborator
             foreach (var item in fd.Items.Items)
             {
                 if (item is StatementSyntax stPre) PreRegisterNamedBlocks(stPre, fnScope, sm);
+                else if (item is PackageImportDeclarationSyntax import) Import(import, fnScope);
             }
+            fnScope.DropImports();
             bool arrayStores=false;
             foreach (var item in fd.Items.Items)
             {
@@ -2543,6 +2544,8 @@ public sealed partial class UhdmElaborator
                 }
                 else if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
                     ElaborateLocalDeclaration(item, fnScope, tf, sm);
+                else if (item is PackageImportDeclarationSyntax import)
+                    Import(import, fnScope, sm);
                 else if (item is PortDeclarationSyntax)
                 {
                     // Non-ANSI ports were already added in PreElaborateFunctionSignature or above.
@@ -2574,6 +2577,7 @@ public sealed partial class UhdmElaborator
                 return;
             }
             if (item is not ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) return;
+            pd = WithBasicType(pd, scope);
             var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
             (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
             foreach (var decl in pd.Declarators.Nodes)
@@ -2606,6 +2610,10 @@ public sealed partial class UhdmElaborator
                         scope.StringParams[name] = text;
                     }
                 }
+                else if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                    scope.RealParams[name] = pd.Type.Kind == SyntaxKind.ShortRealType ? (float)RealParameterValue(decl, name, scope, sm) : RealParameterValue(decl, name, scope, sm);
+                else if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(value, scope) is double number)
+                    scope.RealParams[name] = number;
                 else if (EvalConstStructParam(pd.Type, value, scope) is { } record)
                 {
                     scope.Params[name] = record.Full.ToI64();
@@ -2625,11 +2633,11 @@ public sealed partial class UhdmElaborator
                     scope.Params[name] = typed.ToI64();
                     scope.WideParams[name] = typed;
                 }
-                else if (EvalParamNumber(value, scope, explicitTypeInfo, pd.Type) is long number)
+                else if (EvalParamNumber(value, scope, explicitTypeInfo, pd.Type) is long whole)
                 {
-                    scope.Params[name] = number;
+                    scope.Params[name] = whole;
                     if (explicitWs is (uint width, bool signed))
-                        scope.WideParams[name] = ConstBits.FromI64(number, width, signed);
+                        scope.WideParams[name] = ConstBits.FromI64(whole, width, signed);
                 }
                 else if (TryLowerFourStateParamConst(value, scope, owner, explicitWs, sm, pd.Type, explicitTypeInfo) is { } raw)
                     EmitParameter(scope, owner, pd.Type, decl, name, 0, true, false, sm, null, raw);
@@ -2749,8 +2757,7 @@ public sealed partial class UhdmElaborator
 
             if (mem is GenerateBlockSyntax gb)
             {
-                foreach (var item in gb.Members.Items.OfType<PackageImportDeclarationSyntax>().SelectMany(import => import.Items.Nodes))
-                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                foreach (var import in gb.Members.Items.OfType<PackageImportDeclarationSyntax>()) Import(import, scope);
                 var genClasses = DeclareScopedClasses(gb.Members.Items, scope, gs, sm);
                 foreach (var method in gb.Members.Items.OfType<FunctionDeclarationSyntax>())
                     if (method.Prototype.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon } mpath)
@@ -3047,10 +3054,27 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Whether the name of a loop's counter means a variable or net of a module or generate block. Genvars aren't in the tables.
+        private static bool CountsVariable(string name, ScopeContext scope)
+        {
+            if (scope.LookupDecl(name) is null or { ObjectType: UhdmObjectType.Parameter }) return false;
+            for (ScopeContext? at = scope; at != null; at = at.Parent)
+            {
+                if (at.Body?.OfType<GenvarDeclarationSyntax>().Any(list => list.Identifiers.Nodes.Any(id => id.Identifier.ValueText == name)) == true) return false;
+                if (at.Decls.ContainsKey(name)) return at.Body != null;
+            }
+            return false;
+        }
+
         private void ElaborateLoopGenerate(LoopGenerateSyntax lg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
         {
             ulong genNum = ++parent.GenBlockCounter;
             string varName = lg.Identifier.ValueText;
+            if (lg.Genvar.IsEmpty && CountsVariable(varName, parent))
+            {
+                GenerateError(lg, $"{varName} is a variable, but a generate loop counts a genvar (IEEE 1800-2023 27.4)", parentNode, sm);
+                return;
+            }
             if (EvalConst(lg.InitialExpr, parent) is not long initV)
             {
                 GenerateError(lg.InitialExpr, "the first value of a generate loop isn't a constant", parentNode, sm);
@@ -4494,9 +4518,9 @@ public sealed partial class UhdmElaborator
             (uint? Width, bool IsSigned)? explicitWs, SourceManager sm)
         {
             if (StripParens(expr) is not InvocationExpressionSyntax { Left: IdentifierNameSyntax name } ||
-                scope.LookupFuncDecl(name.Identifier.ValueText) is not { Prototype.ReturnType: { } type } function ||
+                CalledFunction(name, scope, out var home) is not { Prototype.ReturnType: { } type } function ||
                 !function.Items.Items.All(i => i is DataDeclarationSyntax or PortDeclarationSyntax or EmptyStatementSyntax) ||
-                ResolveDataType(type, scope, parent, sm) is not { IsTwoState: false, VarKind: UhdmObjectType.LogicVar or UhdmObjectType.IntegerVar } result) return null;
+                ResolveDataType(type, home, parent, sm) is not { IsTwoState: false, VarKind: UhdmObjectType.LogicVar or UhdmObjectType.IntegerVar } result) return null;
             long width = explicitWs?.Width ?? result.Width;
             if (width is < 1 or > 65536) return null;
             var value = db.Create(UhdmObjectType.Constant);

@@ -238,7 +238,36 @@ public sealed partial class UhdmElaborator
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         private ScopeContext? parent;
-        public ScopeContext? Parent { get => parent ?? imports?.Invoke(); set => parent = value; }
+        public ScopeContext? Parent
+        {
+            get => parent ?? imports?.Invoke();
+            set
+            {
+                if ((wildcards ?? singles) is { } outermost) outermost.parent = value;
+                else parent = value;
+            }
+        }
+        // What this scope imports by name and with package::*. These scopes lie around it, in this order, because its own names go
+        // before single imports, those before wildcards, and those before the names outside (IEEE 1800-2023 26.3).
+        private ScopeContext? singles;
+        private ScopeContext? wildcards;
+
+        /// <summary>The scope that takes the names of an import, a single one or package::*.</summary>
+        public ScopeContext ImportScope(bool single)
+        {
+            ScopeContext Around(ScopeContext inner) => inner.parent = new ScopeContext { Parent = inner.parent, HierPath = HierPath, AutomaticLocals = AutomaticLocals };
+            return single ? singles ??= Around(this) : wildcards ??= Around(singles ?? this);
+        }
+
+        public IEnumerable<ScopeContext> ImportScopes => new[] { wildcards, singles }.OfType<ScopeContext>();
+
+        /// <summary>Forgets what the scope imported itself.</summary>
+        public void DropImports()
+        {
+            var outside = (wildcards ?? singles)?.parent ?? parent;
+            singles = wildcards = null;
+            parent = outside;
+        }
         // Set on a view of the compilation unit: the unit, and what gives the scope of its imports.
         private readonly ScopeContext? unit;
         private readonly Func<ScopeContext?>? imports;
@@ -440,11 +469,19 @@ public sealed partial class UhdmElaborator
         public (ExpressionSyntax Expr, ScopeContext Scope)? LookupDefaultDisable() =>
             DefaultDisableExpr is not null ? (DefaultDisableExpr, DefaultDisableScope ?? this) : Parent?.LookupDefaultDisable();
 
+        /// <summary>
+        /// The scope around this one, unless this one has a variable, a constant or a label of the name. That hides whatever the
+        /// name means outside, even of another kind (IEEE 1800-2023 23.9).
+        /// </summary>
+        private ScopeContext? Outside(string name) =>
+            _decls.Has(name) || _params.Has(name) || _wideParams.Has(name) || _stringParams.Has(name) || RealParams.ContainsKey(name) ||
+            _constArrays.Has(name) || _enums.Has(name) ? null : Parent;
+
         public long? LookupParam(string name)
         {
             if (_params.Find(name, out long v)) return v;
             if (_enums.Find(name, out var ec)) return ec.Value;
-            return Parent?.LookupParam(name);
+            return Outside(name)?.LookupParam(name);
         }
 
         public bool TryLookupWideParam(string name, out ConstBits val)
@@ -452,7 +489,7 @@ public sealed partial class UhdmElaborator
             if (_wideParams.Find(name, out val)) return true;
             if (_enums.Find(name, out var ec)) { val = ec.Bits; return true; }
             if (_params.Find(name, out long v)) { val = ConstBits.FromI64(v, 32, true); return true; }
-            if (Parent is not null) return Parent.TryLookupWideParam(name, out val);
+            if (Outside(name) is { } outside) return outside.TryLookupWideParam(name, out val);
             val = default;
             return false;
         }
@@ -460,13 +497,13 @@ public sealed partial class UhdmElaborator
         public ConstBits? LookupWideParam(string name) => TryLookupWideParam(name, out var v) ? v : null;
 
         public string? LookupStringParam(string name) =>
-            _stringParams.Find(name, out var s) ? s : Parent?.LookupStringParam(name);
+            _stringParams.Find(name, out var s) ? s : Outside(name)?.LookupStringParam(name);
 
         public LocalConstArray? LookupConstArray(string name) =>
-            _constArrays.Find(name, out var a) ? a : Parent?.LookupConstArray(name);
+            _constArrays.Find(name, out var a) ? a : Outside(name)?.LookupConstArray(name);
 
         public (long Left, long Right)[]? LookupParamPackedDims(string name) =>
-            _paramPackedDims.Find(name, out var d) ? d : Parent?.LookupParamPackedDims(name);
+            _paramPackedDims.Find(name, out var d) ? d : Outside(name)?.LookupParamPackedDims(name);
 
         private ScopeMap<ScopeContext>? _namedBlockScopes;
         public ScopeMap<ScopeContext> NamedBlockScopes => _namedBlockScopes ??= new();
@@ -474,10 +511,10 @@ public sealed partial class UhdmElaborator
         public ScopeMap<UhdmNode> NamedBlocks => _namedBlocks ??= new();
 
         public UhdmNode? LookupDecl(string name) =>
-            _decls.Find(name, out var d) ? d : Parent?.LookupDecl(name);
+            _decls.Find(name, out var d) ? d : Outside(name)?.LookupDecl(name);
 
         public TypeInfo? LookupDeclType(string name) =>
-            _declTypes.Find(name, out var t) ? t : Parent?.LookupDeclType(name);
+            _declTypes.Find(name, out var t) ? t : Outside(name)?.LookupDeclType(name);
 
         public ScopeContext? LookupNamedBlockScope(string name) =>
             _namedBlockScopes.Find(name, out var s) ? s : Parent?.LookupNamedBlockScope(name);
@@ -553,14 +590,30 @@ public sealed partial class UhdmElaborator
             _typedefs.Find(name, out var t) ? t : UnitType?.Invoke(name) ?? Parent?.LookupTypedef(name);
 
         public EnumConstInfo? LookupEnum(string name) =>
-            _enums.Find(name, out var e) ? e : Parent?.LookupEnum(name);
+            _enums.Find(name, out var e) ? e : Outside(name)?.LookupEnum(name);
 
         public UhdmNode? LookupFunction(string name) =>
             _functions.Find(name, out var f) ? f : Parent?.LookupFunction(name);
 
         // A method or DPI import has no declaration here. It still hides an outer function of the same name.
         public FunctionDeclarationSyntax? LookupFuncDecl(string name) =>
-            _funcDecls.Find(name, out var f) ? f : _functions.Has(name) ? null : Parent?.LookupFuncDecl(name);
+            LookupFuncDecl(name, out _);
+
+        /// <summary>The function and the scope that declares or imports it.</summary>
+        public FunctionDeclarationSyntax? LookupFuncDecl(string name, out ScopeContext home)
+        {
+            home = this;
+            for (ScopeContext? at = this; at != null; at = at.Parent)
+            {
+                if (at._funcDecls.Find(name, out var function))
+                {
+                    home = at;
+                    return function;
+                }
+                if (at._functions.Has(name)) return null;
+            }
+            return null;
+        }
 
         public PropertyDeclarationSyntax? LookupPropDecl(string name) =>
             _propDecls.Find(name, out var p) ? p : Parent?.LookupPropDecl(name);
@@ -572,7 +625,7 @@ public sealed partial class UhdmElaborator
             _letDecls.Find(name, out var l) ? l : Parent?.LookupLetDecl(name);
 
         public ArrayDimInfo? LookupArrayDims(string name) =>
-            _arrayDims.Find(name, out var a) ? a : Parent?.LookupArrayDims(name);
+            _arrayDims.Find(name, out var a) ? a : Outside(name)?.LookupArrayDims(name);
 
         public bool HasChecker(string name) =>
             _checkers?.Contains(name) == true || (Parent?.HasChecker(name) ?? false);
@@ -592,9 +645,7 @@ public sealed partial class UhdmElaborator
         {
             // A variable hides a constant that an import brought in.
             if (RealParams.TryGetValue(name, out var rv) && !(_decls.Find(name, out var hiding) && hiding.ObjectType != UhdmObjectType.Parameter)) return rv;
-            if (_params.Has(name) || _wideParams.Has(name) || _stringParams.Has(name) || _decls.Has(name))
-                return null;
-            return Parent?.LookupRealParam(name);
+            return Outside(name)?.LookupRealParam(name);
         }
 
         public bool LookupUnboundedParam(string name) =>
@@ -2077,8 +2128,7 @@ public sealed partial class UhdmElaborator
             scope.HierPath = ifcName;
 
             foreach (var imp in mod.Header.Imports.Items)
-                foreach (var item in imp.Items.Nodes)
-                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                Import(imp, scope);
 
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
@@ -2088,8 +2138,7 @@ public sealed partial class UhdmElaborator
             {
                 if (m is PackageImportDeclarationSyntax imp)
                 {
-                    foreach (var item in imp.Items.Nodes)
-                        ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                    Import(imp, scope);
                 }
                 else if (m is DPIImportSyntax dpiImp)
                 {
