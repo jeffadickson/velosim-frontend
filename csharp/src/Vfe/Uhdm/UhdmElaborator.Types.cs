@@ -1715,6 +1715,8 @@ public sealed partial class UhdmElaborator
 
                 case ElementSelectExpressionSyntax esel:
                 {
+                    if (QualifiedElement(esel, scope) is var (home, name))
+                        return home.LookupDeclType(name) is { Typespec: not null, AliasKind: null, AliasDims: null, AliasRange: null } element ? element : null;
                     if (TryInferExprType(esel.Left, scope, owner, sm, depth + 1) is not { } cur) return null;
                     return ApplyElementSelectType(cur, esel.Select, scope, owner);
                 }
@@ -1939,6 +1941,22 @@ public sealed partial class UhdmElaborator
                             yield return td.Name.ValueText;
                     break;
             }
+        }
+
+        // The array that a dotted name such as port.values[1][2] takes one element of. Its declared type is that of the elements.
+        private (ScopeContext Home, string Name)? QualifiedElement(ElementSelectExpressionSyntax select, ScopeContext scope)
+        {
+            int selects = 0;
+            ExpressionSyntax array = select;
+            for (; array is ElementSelectExpressionSyntax element; selects++)
+            {
+                if (element.Select.Selector is not BitSelectSyntax) return null;
+                array = StripParens(element.Left);
+            }
+            if (MemberHome(array, scope) is not var (home, name)) return null;
+            int rank = home.LookupArrayDims(name)?.Dims.Length ??
+                (home.LookupDecl(name) is { ObjectType: UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet } signal ? Math.Max(1, signal.GetFieldList("Ranges").Count) : 0);
+            return rank > 0 && selects == rank ? (home, name) : null;
         }
 
         private TypeInfo? QualifiedType(ScopedNameSyntax path)

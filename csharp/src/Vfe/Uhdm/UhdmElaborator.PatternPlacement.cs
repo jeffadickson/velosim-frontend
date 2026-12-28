@@ -38,7 +38,7 @@ public sealed partial class UhdmElaborator
         // for a source array inside a pattern enumerates numeric indices from
         // low to high instead. Do not change normal array assignment order.
         private bool PlaceConstantPattern(AssignmentPatternSyntax pattern,LocalConstArray target,
-            ScopeContext scope,out string? reason)
+            PackedShape? shape,ScopeContext scope,out string? reason)
         {
             var occupied=new bool[target.Elems.Length];
             int cursor=0;
@@ -72,7 +72,7 @@ public sealed partial class UhdmElaborator
                     return true;
                 }
                 if (cursor>=occupied.Length || occupied[cursor] ||
-                    EvalConstBits(value,scope,null,0,target.ElemWidth) is not ConstBits bits) return false;
+                    EvalElement(value,target.ElemWidth,shape,scope) is not ConstBits bits) return false;
                 target.Elems[cursor]=CoerceParamBits(value,bits,(target.ElemWidth,target.IsSigned));
                 occupied[cursor++]=true;
                 return true;
@@ -107,7 +107,7 @@ public sealed partial class UhdmElaborator
             else return false;
             if (occupied.Contains(false))
             {
-                if (fallback==null || EvalConstBits(fallback,scope,null,0,target.ElemWidth) is not ConstBits fill)
+                if (fallback==null || EvalElement(fallback,target.ElemWidth,shape,scope) is not ConstBits fill)
                 {
                     reason="missing elements or invalid default";
                     return false;

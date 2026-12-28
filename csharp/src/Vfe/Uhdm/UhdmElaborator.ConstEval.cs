@@ -2123,9 +2123,15 @@ public sealed partial class UhdmElaborator
                 }
                 return axes;
             }
-            if (type is NamedTypeSyntax && ResolveDataType(type, scope, null, null) is { AliasKind: null, AliasRange: null, ElemStructTs: null } alias &&
+            if (type is NamedTypeSyntax && ResolveDataType(type, scope, null, null) is { AliasKind: null, AliasRange: null } alias &&
                 (alias.HasExplicitRange || alias.PackedDims is not null))
-                return alias.PackedDims ?? [(alias.Left, alias.Right)];
+            {
+                var axes = alias.PackedDims ?? [(alias.Left, alias.Right)];
+                if (alias.ElemStructTs is not { } record) return axes;
+                // The bits of a structure follow the dimensions of the packed array that holds it.
+                if (PackedRecordAxes(new TypeInfo { ElemStructTs = record, PackedDims = axes, Width = alias.Width }) is > 0 and var count)
+                    return [.. axes[..count], (TypespecWidth(record) - 1, 0L)];
+            }
             var (width, _) = ResolveTypeWidthConst(type, scope);
             return type is IntegerTypeSyntax && width > 0 ? [(width - 1L, 0)] : null;
         }
@@ -2324,8 +2330,14 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // An element of a constant array. Only its type gives a pattern a value.
+        private ConstBits? EvalElement(ExpressionSyntax value, uint width, in PackedShape? shape, ScopeContext scope, ConstEvalFrame? frame = null, int depth = 0) =>
+            shape is { } packed && StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern
+                ? TryEvalPackedPattern(pattern, width, packed.Axes, 0, scope, frame, depth, out var bits, packed.Record, packed.Record is null ? 0 : packed.Axes.Length, quiet: true) ? bits : null
+                : EvalConstBits(value, scope, frame, depth, width);
+
         private bool FillConstArrayPattern(ExpressionSyntax expr, uint elemW, bool elemS, UhdmNode? elemStructTs, ArrayDim[] dims,
-            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope, bool exact=false, ConstEvalFrame? frame=null, int depth=0)
+            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope, bool exact=false, ConstEvalFrame? frame=null, int depth=0, PackedShape? shape=null)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (dimIdx >= dims.Length)
@@ -2336,7 +2348,7 @@ public sealed partial class UhdmElaborator
                         elems[baseOff] = stVal.Full.Resize(elemW, elemS);
                     return true;
                 }
-                if (EvalConstBits(expr, scope, frame, depth, elemW) is ConstBits bv)
+                if (EvalElement(expr, elemW, shape, scope, frame, depth) is ConstBits bv)
                 {
                     if (baseOff >= 0 && baseOff < elems.Length)
                         elems[baseOff] = CoerceParamBits(expr,bv,(elemW,elemS));
@@ -2356,7 +2368,7 @@ public sealed partial class UhdmElaborator
                     foreach (var item in sap.Items.Nodes)
                     {
                         if (i >= dimLen) return !exact && ok;
-                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope,exact,frame,depth))
+                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact, frame, depth, shape))
                             ok = false;
                         i++;
                     }
@@ -2375,7 +2387,7 @@ public sealed partial class UhdmElaborator
                         foreach (var item in items)
                         {
                             if (idx >= dimLen) break;
-                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope,exact,frame,depth))
+                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope, exact, frame, depth, shape))
                                 ok = false;
                             idx++;
                         }
@@ -2398,7 +2410,7 @@ public sealed partial class UhdmElaborator
                     {
                         // A default reaches every element below it, whatever the rank.
                         if (slots[i] is { } value
-                            ? !FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact, frame, depth)
+                            ? !FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact, frame, depth, shape)
                             : fallback is null || !Broadcast(fallback, dimIdx + 1, baseOff + i * stride)) return false;
                     }
                     return true;
@@ -2409,7 +2421,7 @@ public sealed partial class UhdmElaborator
             bool Broadcast(ExpressionSyntax value, int level, int offset)
             {
                 if (level >= dims.Length || value is AssignmentPatternExpressionSyntax)
-                    return FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, level, offset, elems, scope, exact, frame, depth);
+                    return FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, level, offset, elems, scope, exact, frame, depth, shape);
                 for (int i = 0; i < dims[level].Length; i++)
                     if (!Broadcast(value, level + 1, offset + i * (int)dims[level].Stride)) return false;
                 return true;
@@ -2630,11 +2642,14 @@ public sealed partial class UhdmElaborator
             UhdmNode? elemStructTs;
             List<(long L, long R)> rngs;
             (long Left, long Right)[]? rowAxes = null;
+            UhdmNode? elementType = null;
             bool unpacked = decl.Dimensions.Count > 0;
             if (unpacked)
             {
                 (ew, es) = ResolveTypeWidthConst(effType, scope);
                 elemStructTs = ResolveStructTypespecNode(effType, scope);
+                // Each element can be a packed array of structures.
+                if (elemStructTs is not null && TypespecWidth(elemStructTs) is { } fields && fields != ew) elemStructTs = null;
                 rngs = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 foreach (var dim in decl.Dimensions.Items)
                 {
@@ -2653,6 +2668,7 @@ public sealed partial class UhdmElaborator
                 elemStructTs=null;
                 rngs=[axis];
                 rowAxes=RowAxes(arrayType);
+                elementType=arrayType.Typespec;
             }
             else if (effType is NamedTypeSyntax named && NamedType(named, scope) is { AliasKind: null or UhdmVpi.VpiStaticArray, InnerAxes: null, MapAlias: null } records &&
                 (records.AliasDims ?? (records.AliasRange is { } only ? [only] : null)) is { Length: > 0 } extents &&
@@ -2660,6 +2676,7 @@ public sealed partial class UhdmElaborator
                 TypespecWidth(record) is > 0 and <= 65536 and var recordWidth)
             {
                 elemStructTs = record.ObjectType == UhdmObjectType.StructTypespec ? record : null;
+                elementType = record;
                 ew = (uint)recordWidth;
                 es = records.IsSigned;
                 rngs = [.. extents];
@@ -2697,6 +2714,7 @@ public sealed partial class UhdmElaborator
                 IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType},
                 ElemDims=elemStructTs==null ? rowAxes ?? SelectAxes(effType,scope) : null
             };
+            PackedShape? shape = elemStructTs is null && initExpr is AssignmentPatternExpressionSyntax ? ShapeOf(elementType ?? ResolveDataType(effType, scope, null, source ?? new SourceManager()).Typespec) : null;
             var input = PatternSource(initExpr, scope, out var slice);
             if (input is not null && slice is null && unpacked)
             {
@@ -2727,7 +2745,7 @@ public sealed partial class UhdmElaborator
                  pattern.Pattern is SimpleAssignmentPatternSyntax list &&
                  list.Items.Nodes.Any(item=>PatternSource(item,scope,out _)!=null)))
             {
-                if (PlaceConstantPattern(pattern.Pattern,arr,scope,out var reason)) return arr;
+                if (PlaceConstantPattern(pattern.Pattern,arr,shape,scope,out var reason)) return arr;
                 long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
                 AddError($"VFE_CONST_ARRAY_PATTERN {scope.ScopeNode?.File}:{line} {decl.Name.ValueText}: {reason}");
                 return null;
@@ -2736,7 +2754,7 @@ public sealed partial class UhdmElaborator
             if (dims.Length==1 && elemStructTs==null &&
                 initExpr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax})
             {
-                if (FillConstArrayPattern(initExpr,ew,es,null,dims,0,0,arr.Elems,scope,exact:true)) return arr;
+                if (FillConstArrayPattern(initExpr,ew,es,null,dims,0,0,arr.Elems,scope,exact:true,shape:shape)) return arr;
                 AddError($"VFE_CONST_ARRAY_PATTERN {source?.GetFileName(decl.Name.Location)}:{source?.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}: expected {stride} constant elements");
                 return null;
             }
@@ -2770,7 +2788,7 @@ public sealed partial class UhdmElaborator
                     return true;
                 }
             }
-            return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
+            return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope, shape: shape) ? arr : null;
         }
 
         private (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? ResolveExplicitParamType(DataTypeSyntax? dt, ScopeContext scope)
@@ -3077,10 +3095,15 @@ public sealed partial class UhdmElaborator
                     else if (idx < posList.Count) exprOpt = posList[idx];
                     else exprOpt = defExpr;
 
+                    bool fromDefault = ReferenceEquals(exprOpt, defExpr) && !(mname.Length > 0 && namedMap.ContainsKey(mname)) && idx >= posList.Count;
                     // A packed array of structures is indexed first. Its elements have the fields.
                     var elementTs = mts is not null && packedDimsByTs.ContainsKey(mts) ? elemStructTsByTs.GetValueOrDefault(mts) : null;
                     var subTs = elementTs is null ? UnwrapToStructTypespec(mts) : null;
                     ConstBits mbits;
+                    // A default and the types of a pattern reach the members of a structure inside it (10.9.2).
+                    if (fromDefault && !isUnion && subTs is { ObjectType: UhdmObjectType.StructTypespec } && ap.Pattern is StructuredAssignmentPatternSyntax whole &&
+                        (typedKeys || exprOpt is not null && StripParens(exprOpt) is not AssignmentPatternExpressionSyntax && !HasRecordType(exprOpt, subTs, scope)))
+                        exprOpt = WithoutFields(whole, tsNode, scope);
                     if (subTs is not null && exprOpt is not null && EvalConstStructByTs(subTs, exprOpt, scope, depth + 1, exact, frame, quiet) is { } subRes)
                     {
                         foreach (var (sf, sfb) in subRes.Fields)
@@ -3262,7 +3285,7 @@ public sealed partial class UhdmElaborator
             if (ShapeOf(type) is { } shape)
                 return TryEvalPackedPattern(pattern, width, shape.Axes, 0, scope, frame, depth, out var lanes, shape.Record,
                     shape.Record is null ? 0 : shape.Axes.Length, quiet: true) ? lanes : null;
-            return type.PackedDims is null && UnwrapToStructTypespec(type.Typespec) is { } record &&
+            return type is { PackedDims: null, AliasKind: null, AliasDims: null } && UnwrapToStructTypespec(type.Typespec) is { } record &&
                 EvalConstStructByTs(record, pattern, scope, 0, exact: true, frame, quiet: true) is { } fields && fields.Full.Width == width ? fields.Full : null;
         }
 
@@ -4482,7 +4505,16 @@ public sealed partial class UhdmElaborator
                             continue;
                         }
                     }
-                    var formalType = GetFormalDeclarator(fdecl, i)?.DataType;
+                    var declared = GetFormalDeclarator(fdecl, i);
+                    // The items of a pattern for an array are its elements, not members of the element type.
+                    if (declared is var (elementType, array) && StripParens(ae) is AssignmentPatternExpressionSyntax && ArrayFormal(elementType, array, fnOuter, out var formal, out var shape))
+                    {
+                        if (formal is null || !FillLocalArray(ae, formal, scope, frame ?? new ConstEvalFrame(), depth, shape)) return null;
+                        (arrayArgs ??= new(StringComparer.Ordinal))[formals[i].Name] = formal;
+                        args.Add(ConstBits.Zero(1, false));
+                        continue;
+                    }
+                    var formalType = declared?.DataType;
                     uint formalW = formalType is not null ? ResolveTypeWidthConst(formalType, fnOuter).Width : 0;
                     if (runtimeOpportunisticFold > 0 && frame is null && HasUnknownBits(ae, scope)) return null;
                     var written = formalType is not null && StripParens(ae) is AssignmentPatternExpressionSyntax { Type: null }
@@ -4510,6 +4542,40 @@ public sealed partial class UhdmElaborator
             {
                 constCallDepth--;
             }
+        }
+
+        // Whether an argument is an unpacked array, and an empty array of its shape. There is none for elements that are structures.
+        private bool ArrayFormal(DataTypeSyntax? type, DeclaratorSyntax declarator, ScopeContext scope, out LocalConstArray? formal, out PackedShape? shape)
+        {
+            formal = null;
+            shape = null;
+            List<(long L, long R)> ranges = [];
+            var alias = type is null ? default : ResolveDataType(type, scope, null, scope.ParameterSource ?? new SourceManager());
+            var inherited = alias.AliasDims ?? (alias.AliasRange is { } only ? [only] : alias.AliasKind is null ? null : []);
+            if (declarator.Dimensions.Count == 0 && inherited is null) return false;
+            foreach (var dimension in declarator.Dimensions.Items)
+            {
+                if (EvalDimRange(dimension, scope, false) is not { } range) return true;
+                ranges.Add((range.Left, range.Right));
+            }
+            if (inherited is { Length: 0 } || type is null || ResolveStructTypespecNode(type, scope) is not null) return true;
+            if (inherited is not null) ranges.AddRange(inherited);
+            var (width, signed) = ResolveTypeWidthConst(type, scope);
+            var dims = new ArrayDim[ranges.Count];
+            decimal stride = 1;
+            for (int i = dims.Length - 1; i >= 0; i--)
+            {
+                var (left, right) = ranges[i];
+                decimal length = Math.Abs((decimal)left - right) + 1;
+                if (length * stride > 65536) return true;
+                dims[i] = new ArrayDim(left, right, Math.Min(left, right), (long)length, (long)stride);
+                stride *= length;
+            }
+            var elements = new ConstBits[(int)stride];
+            Array.Fill(elements, ConstBits.Zero(width, signed));
+            shape = ShapeOf(alias.Typespec);
+            formal = new LocalConstArray(width, signed, dims, elements) { ElemDims = inherited is null ? SelectAxes(type, scope) : null };
+            return true;
         }
 
         private static (DataTypeSyntax? DataType, DeclaratorSyntax Declarator)? GetFormalDeclarator(FunctionDeclarationSyntax fdecl, int index)
@@ -5843,7 +5909,7 @@ public sealed partial class UhdmElaborator
                                 }
                                 var cells = new LocalConstArray(vw, vs, dims, elems,record) { ElemDims = record==null ? SelectAxes(dd.Type,fscope) : null };
                                 // Losing an initial value would fold the call to a wrong result.
-                                if (d.Initializer?.Expr is { } initial && !(record==null ? FillLocalArray(initial,cells,fscope,frame,depth) :
+                                if (d.Initializer?.Expr is { } initial && !(record!=null && TypespecWidth(record)!=vw ? false : record==null ? FillLocalArray(initial,cells,fscope,frame,depth,ShapeOf(ResolveDataType(dd.Type,fscope,null,fscope.ParameterSource ?? new SourceManager()).Typespec)) :
                                         FillConstArrayPattern(initial,vw,vs,record,dims,0,0,elems,fscope,exact:true,frame,depth+1)))
                                 {
                                     aborted = true;

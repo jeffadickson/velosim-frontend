@@ -440,6 +440,11 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // The types and the default of a pattern, for a structure inside the given one.
+        private static AssignmentPatternExpressionSyntax WithoutFields(StructuredAssignmentPatternSyntax whole, UhdmNode record, ScopeContext scope) =>
+            new(null, new StructuredAssignmentPatternSyntax(whole.OpenBrace, new SeparatedSyntaxList<AssignmentPatternItemSyntax>(
+                [.. whole.Items.Nodes.Where(i => i.Key.Kind == SyntaxKind.DefaultPatternKeyExpression || IsTypeKey(i.Key, record, scope))]), whole.CloseBrace));
+
         // The default of a pattern alone, for a row or structure inside it.
         private static AssignmentPatternExpressionSyntax DefaultOnly(StructuredAssignmentPatternSyntax whole)
         {
