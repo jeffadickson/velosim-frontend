@@ -3260,7 +3260,10 @@ public sealed partial class UhdmElaborator
             call.Parent=owner;
             SetLoc(call,expression,sm);
             call.SetString("VpiName",method?.Name.ValueText ?? "randomize");
-            call.SetRef("Prefix",method==null ? MakeRefObj("this",null,call) : LowerExpr(method.Left,scope,call,sm));
+            call.SetRef("Prefix",method==null ? MakeRefObj("this",null,call) :
+                // `row[1].col[2].f()`: the last index chooses a block or an instance, not an element of a variable.
+                method.Left is ElementSelectExpressionSyntax && ScopePath(method.Left,scope) is { Count: >1 } path ? BuildHierPath(path,method.Left,scope,call,sm) :
+                LowerExpr(method.Left,scope,call,sm));
             // The result is a queue of receiver values, never keys. Share
             // the element declaration's actual type through a new reference.
             if (!task && call.Name is "min" or "max" &&
@@ -3291,6 +3294,11 @@ public sealed partial class UhdmElaborator
                 if (targetMethod == null && !interfacesKnown && VirtualInterface(method.Left, scope) is { } later && !interfaceScopes.ContainsKey(later))
                 {
                     lateArguments.Add(() => PassArguments(RoutineBehind(later, call.Name)));
+                    return call;
+                }
+                if (targetMethod == null && !interfacesKnown && IsLaterScope(method.Left, scope))
+                {
+                    lateArguments.Add(() => PassArguments(FindHierarchicalScopeFn(method.Left, call.Name, scope)));
                     return call;
                 }
             }

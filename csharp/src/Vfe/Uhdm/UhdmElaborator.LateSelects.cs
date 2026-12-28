@@ -21,14 +21,14 @@ public sealed partial class UhdmElaborator
             (scope.LookupDecl(name) is null
                 ? topScopes.GetValueOrDefault(name.StartsWith("$root.", StringComparison.Ordinal) ? name["$root.".Length..] : name) : null);
 
-        // `a.b.c` of `a.b.c[1][2].field[3]`, or null when nothing is selected from a name.
-        private static ExpressionSyntax? SelectedName(ExpressionSyntax? expr)
+        // `a.b[4].c` of `a.b[4].c[1][2].field[3]` where b is an array of blocks or instances. Null when nothing is selected from a name.
+        private ExpressionSyntax? SelectedName(ExpressionSyntax? expr, ScopeContext scope)
         {
             ExpressionSyntax? selected = null;
             while (true)
                 switch (expr)
                 {
-                    case ElementSelectExpressionSyntax element: selected = expr = element.Left; break;
+                    case ElementSelectExpressionSyntax element when !CollectDottedPartsEval(element, scope, []): selected = expr = element.Left; break;
                     case MemberAccessExpressionSyntax member: expr = member.Left; break;
                     default: return selected;
                 }
@@ -37,7 +37,7 @@ public sealed partial class UhdmElaborator
         // Whether an expression selects from a name that no elaborated scope declares yet.
         private bool AwaitsInstance(ExpressionSyntax expr, ScopeContext scope)
         {
-            return registering != expr && SelectedName(expr) is { } receiver && NamesLaterVariable(receiver, scope);
+            return registering != expr && SelectedName(expr, scope) is { } receiver && NamesLaterVariable(receiver, scope);
         }
 
         // Whether a dotted name is a variable of an interface or an instance that hasn't been elaborated yet.
@@ -126,7 +126,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 // The name may go on into a record, as in `dut2.record.table[1]`.
-                var name = SelectedName(syntax);
+                var name = SelectedName(syntax, scope);
                 while (MemberTypeInfo(name, scope, arrays: true) is null && name is MemberAccessExpressionSyntax member) name = member.Left;
                 if (MemberTypeInfo(name, scope, arrays: true) is null) continue;
                 replaced[early] = LowerExpr(syntax, scope, parent, sm);

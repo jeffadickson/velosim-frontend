@@ -2223,16 +2223,18 @@ public sealed partial class UhdmElaborator
 
         // Dotted instance selections use the receiver's declaration, but
         // the subscripts themselves are constant expressions in the caller.
-        private static bool IsInstanceArrayPath(ScopeContext scope,List<string> parts,int prefixLength,string name)
+        private bool IsInstanceArrayPath(ScopeContext scope,List<string> parts,int prefixLength,string name)
         {
             int bracket=name.IndexOf('[');
             if (bracket>=0) name=name[..bracket];
-            if (prefixLength==0) return scope.LookupIfaceArray(name)!=null || scope.HasModuleArray(name);
+            if (prefixLength==0) return scope.LookupIfaceArray(name)!=null || scope.HasModuleArray(name) ||
+                scope.LookupDecl(name)==null && IsLaterArray(scope,[],name);
             var receiver=scope.LookupChildScope(parts[0]) ?? scope.LookupBinding(parts[0])?.Instance ?? scope.LookupInstanceScope(parts[0]);
             for (int i=1;receiver!=null && i<prefixLength;i++)
                 receiver=receiver.ChildScopes.GetValueOrDefault(parts[i]);
             return receiver!=null && (receiver.IfaceArrays.ContainsKey(name) || receiver.ModuleArrays.Contains(name) ||
-                receiver.WrappedLoops?.GetValueOrDefault(name)!=null);
+                receiver.WrappedLoops?.GetValueOrDefault(name)!=null) ||
+                receiver?.Decls.ContainsKey(name)!=true && IsLaterArray(scope,parts.Take(prefixLength),name);
         }
 
         // `$root.top` is one part, which LookupInstanceScope() knows.
