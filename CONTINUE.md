@@ -8,6 +8,27 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Shared numeric lookup tables
+
+Pair this with the VeloSim branch codex/compact-constant-lookups. Its native
+changes initialize tables before dependent variables and return zero for invalid
+two-state reads in four-state mode. In TryLowerConstArraySelect, after constant
+folding, a dynamic full element read of an explicitly dimensioned one-dimensional
+module int or bit array (including signed packed bit vectors) uses DeclareWholeConstant
+and LowerSelectorOn. References share one read-only ArrayVar and evaluate the index
+once. A[i++] used to increment i fifteen times on a 16-element array starting at 1.
+This path also bypasses the 1024-element mux limit. Check Vfe.Tests
+dynamic_constant_table_reads_share_one_array, and arrayconstants and fourarrays
+in VeloSim. The paused C++ and Rust elaborators still need this work under
+[#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+The 100-read test below now allocates 269,496 bytes during elaboration versus
+6,990,768 on 4cea51b. Packed output fell from 574,669 bytes to 18,450. The
+tradeoff is one fixed array per module instance. Constant indices still fold.
+Package-qualified tables, typedefs, four-state element types, records, trailing
+selects and multiple axes retain their existing lowering. Check the last-element
+fallback for invalid indices and repeated side effects before extending those paths.
+
 ## C# allocation audit
 
 UhdmGraph.AddSlot used to allocate three slots then resize to six on the fourth
@@ -28,7 +49,7 @@ threads matter). Median of five after four warmups, top t, bytes before and afte
 
 CLI packed output compared byte for byte equal for all three. These measurements
 exclude parsing and serialization and say nothing about simulation speed.
-The lookup case still constructs a chain of equality and conditional operations.
+Before the shared-table change the lookup case constructed a chain of equality and conditional operations.
 Check semantics for out-of-range indices and X values before changing that shape.
 This storage optimization is specific to C#.
 
@@ -50,7 +71,7 @@ The paused C++ and Rust ports stay on [#58](https://github.com/jeffadickson/velo
 - `ConstEval.cs` calculates constants: `EvalConstBits`, `EvalConstString`, `FormatConstText` for `$sformatf` with constant arguments. Its text must be the same as
   what the model prints at run time.
 - `StoredConstants.cs`: constant arrays of text, reals and records, queues and maps are variables that nothing can write (`VpiConstantVariable`).
-  Constant arrays of numbers are folded into their uses, and get such a variable only when they are used as a whole (`DeclareWholeConstant`).
+  Constant arrays of numbers are folded into their uses, and get such a variable for eligible indexed reads or when used as a whole (`DeclareWholeConstant`).
 - A folded value has lost its type. Where the label or the fields matter (system tasks, `name()`), the constant gets a `Typespec`: `KeepReturnedEnum`, `FieldType`.
 
 ## Rules
