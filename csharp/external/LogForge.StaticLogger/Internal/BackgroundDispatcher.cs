@@ -1,78 +1,56 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO.Compression;
-using System.Net;
-using System.Net.Http;
-using System.Net.Sockets;
 using System.Text;
-using System.Threading.Channels;
 
 namespace LogForge.StaticLogger.Internal;
 
-/// <summary>
-/// What a logging call leaves for the writer thread, which completes it and turns it into text. Nothing in it changes
-/// after the call. <see cref="Done"/> is set for a record that was already completed in the caller.
-/// </summary>
+/// <summary>What a logging call left, on its way to become a record.</summary>
 internal sealed record PendingRecord(
-    LogConfig Config,
+    RecordContext Context,
     DateTimeOffset TimestampUtc,
     StaticLogLevel Level,
     string Logger,
     string Message,
-    string? Exception,
-    string? RunId,
+    bool IsTemplate,
+    Exception? Exception,
     string? Stage,
     double? ElapsedMs,
     int ThreadId,
-    KeyValuePair<string, object?>[] Globals,
     ImmutableStack<IReadOnlyDictionary<string, object?>>? Scopes,
     LogField[] Fields,
-    IReadOnlyList<StaticLogArtifact>? Artifacts)
+    IReadOnlyList<StaticLogArtifact>? Artifacts);
+
+internal sealed record SinkEntry(
+    int Id, Action<StaticLogRecord> Callback, StaticLogLevel MinLevel, Func<StaticLogRecord, bool>? Filter, LogSinkThread Thread)
 {
-    public StaticLogRecord? Done { get; }
+    private volatile bool _removed;
 
-    public PendingRecord(StaticLogRecord done)
-        : this(null!, done.TimestampUtc, done.Level, done.Logger, done.Message, null, null, null, null, done.ThreadId, [], null, [], null) =>
-        Done = done;
-}
+    public void Remove() => _removed = true;
 
-internal readonly record struct DispatcherItem(PendingRecord? Record, ManualResetEventSlim? FlushSignal = null);
-
-/// <summary>
-/// Leaves a viewer alone for a while after a failed attempt that took long. Windows needs two seconds to report a refused connection,
-/// and one attempt per record would hold up the file and the shutdown.
-/// </summary>
-internal struct ConnectPause
-{
-    private const long SlowMs = 100;
-    private const long PauseMs = 5_000;
-    private long _until;
-
-    public readonly bool IsOver => Environment.TickCount64 >= _until;
-
-    public void AttemptFailed(long startedAt)
+    public void Call(StaticLogRecord record)
     {
-        long now = Environment.TickCount64;
-        if (now - startedAt >= SlowMs) _until = now + PauseMs;
+        if (_removed || record.Level < MinLevel) return;
+        try
+        {
+            if (Filter is null || Filter(record)) Callback(record);
+        }
+        catch { }
     }
 }
 
 internal sealed class BackgroundDispatcher : IDisposable
 {
-    private static readonly TimeSpan ConnectLimit = TimeSpan.FromSeconds(3);
-
-    private const int CollectMs = 10;
-
     private readonly LogConfig _config;
-    private readonly Channel<DispatcherItem> _channel;
+    private readonly RecordQueue _queue;
+    private readonly bool _hasOutputs;
     // Ends waiting for the network, never the writing to the file.
     private readonly CancellationTokenSource _leaveNetwork = new();
     private readonly Thread _worker;
-    private readonly HttpClient? _httpClient;
+    private readonly List<NetworkSender> _senders = [];
     private readonly object _fileGate = new();
-    private readonly object _spoolGate = new();
     private int _rotateSeq;
     private long _lastFileBucket;
-    private long _droppedCount;
     private FileStream? _fileStream;
     private StreamWriter? _fileWriter;
     private long _currentFileBytes;
@@ -81,48 +59,22 @@ internal sealed class BackgroundDispatcher : IDisposable
     private int _disposed;
     private readonly Lock _priorityGate = new();
     private int _waitingFlushes;
-    private readonly ManualResetEventSlim _hurry = new(false);
 
-    private TcpClient? _tcpClient;
-    private StreamWriter? _tcpWriter;
-    private ConnectPause _tcpPause;
-    private ConnectPause _httpPause;
-    private UdpClient? _udpClient;
-    private IPEndPoint? _udpEndPoint;
-
-    public long DroppedCount => Interlocked.Read(ref _droppedCount);
+    public long DroppedCount => _queue.DroppedCount + _senders.Sum(sender => sender.DroppedCount);
     internal int WorkerManagedThreadId => _worker.ManagedThreadId;
     internal ThreadPriority WorkerThreadPriority { get; }
 
     public BackgroundDispatcher(LogConfig config)
     {
         _config = config;
+        _hasOutputs = Log.HasOutputs(config);
         _lastFileBucket = RollBucket(DateTime.UtcNow, config.RollInterval);
         _lastFlushTicks = Environment.TickCount64;
-        int capacity = Math.Max(64, config.QueueCapacity);
-        _channel = Channel.CreateBounded<DispatcherItem>(
-            new BoundedChannelOptions(capacity)
-            {
-                FullMode = BoundedChannelFullMode.DropOldest,
-                SingleReader = true,
-                SingleWriter = false
-            },
-            itemDropped: dropped =>
-            {
-                if (dropped.FlushSignal is null)
-                    Interlocked.Increment(ref _droppedCount);
-            });
+        _queue = new RecordQueue(Math.Max(64, config.QueueCapacity), config.QueueMaxBytes, config.WhenFull);
 
-        if (!string.IsNullOrWhiteSpace(config.HttpEndpoint))
-        {
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        }
-
-        if (!string.IsNullOrWhiteSpace(config.UdpEndpoint) && TryParseHostPort(config.UdpEndpoint, out var uHost, out var uPort))
-        {
-            _udpClient = new UdpClient();
-            _udpEndPoint = ResolveEndPoint(uHost, uPort);
-        }
+        if (!string.IsNullOrWhiteSpace(config.TcpEndpoint)) _senders.Add(new TcpSender(config, _leaveNetwork.Token));
+        if (!string.IsNullOrWhiteSpace(config.UdpEndpoint)) _senders.Add(new UdpSender(config, _leaveNetwork.Token));
+        if (!string.IsNullOrWhiteSpace(config.HttpEndpoint)) _senders.Add(new HttpSender(config, _leaveNetwork.Token));
 
         WorkerThreadPriority = MapPriority(config.WriterThreadPriority);
         _worker = new Thread(WorkerEntry)
@@ -141,28 +93,28 @@ internal sealed class BackgroundDispatcher : IDisposable
         _ => ThreadPriority.BelowNormal
     };
 
-    /// <summary>Hands a record to the writer thread. Nothing in it may change afterwards.</summary>
-    public bool Enqueue(PendingRecord record)
-    {
-        bool taken = _channel.Writer.TryWrite(new DispatcherItem(record));
-        if (record.Level >= StaticLogLevel.Error && !_hurry.IsSet) _hurry.Set();
-        return taken;
-    }
+    // The writer thread itself can log, in a sink or through a replaced Console.Out. It must not wait for itself.
+    public bool IsWriter => Thread.CurrentThread == _worker;
+
+    public bool Enqueue(in LogCall call, string? runId, KeyValuePair<string, object?>[] globals, SinkEntry[] sinks) =>
+        _queue.Add(call, _config, runId, globals, sinks, mayWait: !IsWriter);
+
+    /// <summary>Hands over a completed record. Nothing in it may change afterwards.</summary>
+    public bool Enqueue(StaticLogRecord done, SinkEntry[] sinks) =>
+        _queue.Add(done, _config, null, [], sinks, mayWait: !IsWriter);
 
     public bool Flush(TimeSpan? timeout = null)
     {
-        using var signal = new ManualResetEventSlim(false);
+        if (IsWriter) return false;
+        var signal = new ManualResetEventSlim(false); // Not disposed, because the writer may set it after the time is over
         var waitTime = timeout ?? TimeSpan.FromSeconds(5);
+        var elapsed = Stopwatch.StartNew();
         ChangeWaitingFlushes(+1);
         try
         {
-            if (!_channel.Writer.TryWrite(new DispatcherItem(null, signal)))
-            {
-                // Channel completed (shutting down); wait for worker to exit and flush.
-                return _worker.Join(waitTime);
-            }
-            _hurry.Set();
-            return signal.Wait(waitTime);
+            // Queue closed (shutting down); wait for worker to exit and flush.
+            if (!(_queue.AddFlush(signal) ? signal.Wait(waitTime) : _worker.Join(waitTime))) return false;
+            return _senders.TrueForAll(sender => sender.Flush(waitTime - elapsed.Elapsed));
         }
         finally
         {
@@ -186,70 +138,66 @@ internal sealed class BackgroundDispatcher : IDisposable
     {
         try
         {
-            Process(_leaveNetwork.Token);
+            Process();
         }
         finally
         {
             // Only this thread closes what it writes to: Dispose may give up waiting while it is still busy.
             FlushFileWriterLocked();
             CloseFileWriterLocked();
-            ResetTcp();
-            _udpClient?.Dispose();
-            _httpClient?.Dispose();
+            foreach (var sender in _senders) sender.Close();
         }
     }
 
-    // Blocks instead of awaiting: a continuation would leave this thread, and its priority, for the thread pool.
-    // Ends when Dispose has closed the channel and it is empty.
-    private void Process(CancellationToken ct)
+    // Ends when Dispose has closed the queue and it is empty.
+    private void Process()
     {
         int flushIntervalMs = Math.Max(10, _config.FlushIntervalMs);
         while (true)
         {
-            if (!_channel.Reader.TryRead(out var item))
+            if (_queue.TryTake() is not { } slab)
             {
                 // Flush buffered writes when idle before blocking.
                 FlushFileWriterIfNeeded(force: true);
-                if (!_channel.Reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+                if (!_queue.WaitForItems())
                     break;
-                // Collect what follows, so that a burst doesn't wake this thread for every record.
-                _hurry.Wait(CollectMs);
-                _hurry.Reset();
                 continue;
             }
 
-            // Batch-drain queued items to amortize disk/network syscalls.
-            int batch = 0;
-            do
+            while (slab.Value.Left > 0)
             {
-                HandleItemAsync(item, ct).GetAwaiter().GetResult();
+                HandleRecord(slab.Value);
                 if (Environment.TickCount64 - _lastFlushTicks >= flushIntervalMs)
                     FlushFileWriterIfNeeded(force: true);
             }
-            while (++batch <= 1024 && _channel.Reader.TryRead(out item));
+            if (slab.Value.Flushes.Count > 0)
+            {
+                FlushFileWriterIfNeeded(force: true);
+                foreach (var signal in slab.Value.Flushes) signal.Set();
+            }
+            _queue.GiveBack(slab);
         }
     }
 
-    private async Task HandleItemAsync(DispatcherItem item, CancellationToken ct)
+    private void HandleRecord(Slab slab)
     {
-        if (item.FlushSignal is not null)
-        {
-            FlushFileWriterIfNeeded(force: true);
-            item.FlushSignal.Set();
-            return;
-        }
-
         StaticLogRecord record;
         string ndjson;
         try
         {
-            record = item.Record!.Done ?? Log.Complete(item.Record, []);
+            var (context, done, pending) = slab.Take();
+            record = done ?? Log.Complete(pending!, []);
+            foreach (var sink in context.Sinks)
+            {
+                if (sink.Thread == LogSinkThread.Writer) sink.Call(record);
+            }
+            if (!_hasOutputs) return;
             ndjson = Utf8FastJsonWriter.SerializeToNdjsonLine(record);
         }
         catch
         {
             // A value that can't be written costs its own record, not the writer thread.
-            Interlocked.Increment(ref _droppedCount);
+            _queue.CountDropped();
             return;
         }
 
@@ -288,43 +236,7 @@ internal sealed class BackgroundDispatcher : IDisposable
             WriteToFile(ndjson);
         }
 
-        if (!string.IsNullOrWhiteSpace(_config.TcpEndpoint))
-        {
-            await WriteToTcpAsync(ndjson, ct).ConfigureAwait(false);
-        }
-
-        if (_udpClient is not null && _udpEndPoint is not null)
-        {
-            try
-            {
-                var bytes = Encoding.UTF8.GetBytes(ndjson + "\n");
-                await _udpClient.SendAsync(bytes, bytes.Length, _udpEndPoint).ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
-
-        if (_httpClient is not null && !string.IsNullOrWhiteSpace(_config.HttpEndpoint))
-        {
-            bool sent = false;
-            long startedAt = Environment.TickCount64;
-            if (_httpPause.IsOver) try
-            {
-                using var content = new StringContent(ndjson + "\n", Encoding.UTF8, "application/x-ndjson");
-                using var resp = await _httpClient.PostAsync(_config.HttpEndpoint, content, ct).ConfigureAwait(false);
-                sent = resp.IsSuccessStatusCode;
-            }
-            catch
-            {
-                _httpPause.AttemptFailed(startedAt);
-            }
-
-            if (sent)
-                await DrainSpoolToHttpAsync(ct).ConfigureAwait(false);
-            else
-                EnqueueSpool("http", ndjson);
-        }
+        foreach (var sender in _senders) sender.Add(ndjson);
     }
 
     private static string FormatPretty(StaticLogRecord r)
@@ -535,162 +447,6 @@ internal sealed class BackgroundDispatcher : IDisposable
         _ => 0
     };
 
-    private void EnqueueSpool(string kind, string line)
-    {
-        var dir = _config.SpoolDirectory;
-        if (string.IsNullOrWhiteSpace(dir)) return;
-        try
-        {
-            lock (_spoolGate)
-            {
-                Directory.CreateDirectory(dir);
-                var spoolPath = Path.Combine(dir, $"logforge-spool-{kind}.ndjson");
-                var payload = line + "\n";
-                long payloadBytes = Encoding.UTF8.GetByteCount(payload);
-                long maxBytes = _config.MaxSpoolBytes > 0 ? _config.MaxSpoolBytes : 16 * 1024 * 1024;
-                long existing = File.Exists(spoolPath) ? new FileInfo(spoolPath).Length : 0;
-                if (existing + payloadBytes > maxBytes)
-                    return;
-                File.AppendAllText(spoolPath, payload, Encoding.UTF8);
-            }
-        }
-        catch { }
-    }
-
-    private async Task DrainSpoolToTcpAsync(CancellationToken ct)
-    {
-        var dir = _config.SpoolDirectory;
-        if (string.IsNullOrWhiteSpace(dir) || _tcpWriter is null) return;
-        string[] lines;
-        string spoolPath = Path.Combine(dir, "logforge-spool-tcp.ndjson");
-        lock (_spoolGate)
-        {
-            if (!File.Exists(spoolPath)) return;
-            lines = File.ReadAllLines(spoolPath, Encoding.UTF8);
-            try { File.Delete(spoolPath); } catch { }
-        }
-        int sent = 0;
-        try
-        {
-            for (; sent < lines.Length; sent++)
-            {
-                if (string.IsNullOrWhiteSpace(lines[sent])) continue;
-                await _tcpWriter.WriteLineAsync(lines[sent].AsMemory(), ct).ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-            for (int i = sent; i < lines.Length; i++)
-            {
-                if (!string.IsNullOrWhiteSpace(lines[i]))
-                    EnqueueSpool("tcp", lines[i]);
-            }
-        }
-    }
-
-    private async Task DrainSpoolToHttpAsync(CancellationToken ct)
-    {
-        var dir = _config.SpoolDirectory;
-        if (string.IsNullOrWhiteSpace(dir) || _httpClient is null || string.IsNullOrWhiteSpace(_config.HttpEndpoint)) return;
-        string[] lines;
-        string spoolPath = Path.Combine(dir, "logforge-spool-http.ndjson");
-        lock (_spoolGate)
-        {
-            if (!File.Exists(spoolPath)) return;
-            lines = File.ReadAllLines(spoolPath, Encoding.UTF8);
-            try { File.Delete(spoolPath); } catch { }
-        }
-        int sent = 0;
-        try
-        {
-            for (; sent < lines.Length; sent++)
-            {
-                if (string.IsNullOrWhiteSpace(lines[sent])) continue;
-                using var content = new StringContent(lines[sent] + "\n", Encoding.UTF8, "application/x-ndjson");
-                using var resp = await _httpClient.PostAsync(_config.HttpEndpoint, content, ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"Spool drain HTTP {(int)resp.StatusCode}");
-            }
-        }
-        catch
-        {
-            for (int i = sent; i < lines.Length; i++)
-            {
-                if (!string.IsNullOrWhiteSpace(lines[i]))
-                    EnqueueSpool("http", lines[i]);
-            }
-        }
-    }
-
-    private async Task WriteToTcpAsync(string line, CancellationToken ct)
-    {
-        for (int attempt = 0; attempt < 2 && !ct.IsCancellationRequested; attempt++)
-        {
-            try
-            {
-                if (_tcpClient is null || !_tcpClient.Connected || _tcpWriter is null)
-                {
-                    ResetTcp();
-                    if (!_tcpPause.IsOver) break;
-                    if (!TryParseHostPort(_config.TcpEndpoint!, out var host, out var port))
-                        return;
-                    _tcpClient = new TcpClient();
-                    long startedAt = Environment.TickCount64;
-                    try
-                    {
-                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        limit.CancelAfter(ConnectLimit);
-                        await _tcpClient.ConnectAsync(host, port, limit.Token).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        _tcpPause.AttemptFailed(startedAt);
-                        throw;
-                    }
-                    _tcpWriter = new StreamWriter(_tcpClient.GetStream(), new UTF8Encoding(false), 4096, leaveOpen: true)
-                    {
-                        AutoFlush = true
-                    };
-                }
-
-                await _tcpWriter.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
-                await DrainSpoolToTcpAsync(ct).ConfigureAwait(false);
-                return;
-            }
-            catch
-            {
-                ResetTcp();
-            }
-        }
-        EnqueueSpool("tcp", line);
-    }
-
-    private void ResetTcp()
-    {
-        try { _tcpWriter?.Dispose(); } catch { }
-        try { _tcpClient?.Dispose(); } catch { }
-        _tcpWriter = null;
-        _tcpClient = null;
-    }
-
-    private static bool TryParseHostPort(string endpoint, out string host, out int port)
-    {
-        host = "127.0.0.1";
-        port = 0;
-        int idx = endpoint.LastIndexOf(':');
-        if (idx <= 0 || idx >= endpoint.Length - 1) return false;
-        host = endpoint[..idx].Trim();
-        return int.TryParse(endpoint[(idx + 1)..], out port) && port > 0;
-    }
-
-    private static IPEndPoint ResolveEndPoint(string host, int port)
-    {
-        if (IPAddress.TryParse(host, out var ip))
-            return new IPEndPoint(ip, port);
-        var addrs = Dns.GetHostAddresses(host);
-        var ipv4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addrs[0];
-        return new IPEndPoint(ipv4, port);
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -698,30 +454,34 @@ internal sealed class BackgroundDispatcher : IDisposable
 
         // Boost priority temporarily so a busy system cannot starve final log draining on exit.
         try { _worker.Priority = ThreadPriority.Normal; } catch { }
-        _channel.Writer.TryComplete();
-        _hurry.Set();
+        _queue.Close();
+        if (IsWriter) return; // A sink ends the logging. The writer goes on until the queue is empty.
         try
         {
-            // The buffer can hold more than three seconds of work: go on while it shrinks, up to 30 seconds.
-            if (JoinWorker(whileItShrinks: true)) return;
+            // The buffers can hold more than three seconds of work: go on while they shrink, up to 30 seconds.
+            if (Join(whileTheyShrink: true)) return;
 
             // The network may be what holds it up. What waits still goes to the file, and to the spool if there is one.
             _leaveNetwork.Cancel();
-            JoinWorker(whileItShrinks: false);
+            Join(whileTheyShrink: false);
         }
         catch { }
     }
 
-    private bool JoinWorker(bool whileItShrinks)
+    private bool Join(bool whileTheyShrink)
     {
         long giveUpAt = Environment.TickCount64 + 30_000;
-        int left = int.MaxValue;
-        while (!_worker.Join(TimeSpan.FromSeconds(3)))
+        Thread[] threads = [_worker, .. _senders.Select(sender => sender.Thread)];
+        foreach (var thread in threads)
         {
-            int now = _channel.Reader.Count;
-            if ((whileItShrinks && now >= left) || Environment.TickCount64 >= giveUpAt)
-                return false;
-            left = now;
+            long left = long.MaxValue;
+            while (!thread.Join(TimeSpan.FromSeconds(3)))
+            {
+                long now = _queue.Count + _senders.Sum(sender => (long)sender.Count);
+                if ((whileTheyShrink && now >= left) || Environment.TickCount64 >= giveUpAt)
+                    return false;
+                left = now;
+            }
         }
         return true;
     }

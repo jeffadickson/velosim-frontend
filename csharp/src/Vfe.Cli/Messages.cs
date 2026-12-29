@@ -23,6 +23,7 @@ internal static class Messages
             Log.Configure(config =>
             {
                 config.Application = "vfe-cs";
+                config.WhenFull = LogWhenFull.Wait; // Keep every diagnostic, even during a burst.
                 config.MinimumLevel = StaticLogLevel.Info;
                 if (target.StartsWith("tcp://", StringComparison.Ordinal)) config.TcpEndpoint = target["tcp://".Length..];
                 else config.FilePath = target;
@@ -30,7 +31,7 @@ internal static class Messages
                 config.MaxFileBytes = long.MaxValue;
                 config.FileRetentionCount = 0;
             });
-        Log.AddSink(static record => Console.Error.Write(record.Message + s_ending));
+        Log.AddSink(static record => Console.Error.Write(record.Message + s_ending), LogSinkThread.Caller);
     }
 
     /// <summary>Writes what is still on its way to VELOSIM_LOG.</summary>
