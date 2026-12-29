@@ -8,6 +8,41 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## C# allocation audit
+
+UhdmGraph.AddSlot used to allocate three slots then resize to six on the fourth
+field. Constants usually set four fields and a fifth for a type. Reserve five
+on the first write to a constant, leaving sparse nodes of other classes alone.
+MakeBitsConst and MakeUIntConst reuse the decimal spelling for VpiValue and
+VpiDecompile. No caching of nodes or source strings across elaborations.
+
+On Linux x64 .NET 11 Release, compare against b9dfc1f. Parse with SyntaxTree.FromText,
+then measure GC.GetTotalAllocatedBytes(true) around ElaborateResult alone (worker
+threads matter). Median of five after four warmups, top t, bytes before and after:
+
+- 100 $display(A[i]) reads of a 64-entry localparam int array containing 0..63,
+  int i, in one initial block, 7,905,168 to 6,990,768.
+- 2,000 repetitions of i = (i+3) ^ (i-1) in an initial block, int i,
+  7,791,216 to 7,503,216.
+- VeloSim #321 csharp_recordelements.sv, 200,784 to 195,160.
+
+CLI packed output compared byte for byte equal for all three. These measurements
+exclude parsing and serialization and say nothing about simulation speed.
+The lookup case still constructs a chain of equality and conditional operations.
+Check semantics for out-of-range indices and X values before changing that shape.
+This storage optimization is specific to C#.
+
+## Conditional record formatting
+
+The C# front end used to print 120 for `$display("%p", i ? B[1] : B[0])` with i=1
+and B[1] an unpacked pair of nibbles 7 and 8. WithElementType now follows enclosing
+conditional operations to the system call. ConditionalDomain carries the common
+unpacked record or enum declaration to the result, using reference identity.
+Packed structs retain vector semantics. Check the serialized type with Vfe.Tests
+`constant_record_elements_keep_their_type_for_display` and the actual output with
+VeloSim's `recordelements` probe, including nested $sformatf and a 66-bit record.
+The paused C++ and Rust ports stay on [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
 ## Where things are in `csharp/src/Vfe/Uhdm`
 
 - `UhdmElaborator.*.cs` is one class in parts. `Modules.cs` declares instances, variables and parameters. `Expressions.cs` lowers expressions (`LowerExpr`),

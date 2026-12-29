@@ -217,8 +217,12 @@ public sealed partial class UhdmElaborator
         /// <summary>Keep the element type for %p, even when an indexed read became a conditional expression.</summary>
         private UhdmNode WithElementType(UhdmNode element, LocalConstArray array, IReadOnlyList<ElementSelectSyntax> selects, UhdmNode user)
         {
-            if (user.ObjectType is not (UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall) ||
-                !array.Unpacked || selects.Count != array.Dims.Length) return element;
+            if (!array.Unpacked || selects.Count != array.Dims.Length) return element;
+            // A conditional can pass either arm through to a formatter, including nested choices.
+            while (user.ObjectType == UhdmObjectType.Operation &&
+                   user.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp && user.Parent is { } outer)
+                user = outer;
+            if (user.ObjectType is not (UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall)) return element;
             if (array.ElemStructTs is { ObjectType: UhdmObjectType.StructTypespec } record && !record.GetFieldBool("VpiPacked"))
                 element.SetRef("Typespec", WrapRefTypespec(record, element));
             else if (array.Declared is { } source && source.Type is NamedTypeSyntax or EnumTypeSyntax &&

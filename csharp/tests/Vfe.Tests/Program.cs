@@ -16609,16 +16609,20 @@ RunTest("constant_record_elements_keep_their_type_for_display", () =>
         module t;
           localparam p::pair_t B[2] = '{'{5,6}, '{7,8}};
           int i = 1;
-          initial $display("%p %p %p %p", B[0], B[i], p::A[0], p::A[i]);
+          initial $display("%p %p %p %p %p %p %p %p", B[0], B[i], p::A[0], p::A[i],
+                           i ? B[1] : B[0], i ? p::A[1] : p::A[0],
+                           i ? (i ? B[i] : B[0]) : B[1], 1 ? B[0] : B[1]);
         endmodule
         """;
     var result = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "pairs.sv")], new ElaborationOptions { TopModule = "t" });
     AssertTrue(result.TryGetValue(out var db, out var err), err?.Message ?? "pairs");
     var args = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args");
-    AssertEq(args.Count, 5);
+    AssertEq(args.Count, 9);
+    var record = args[1].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(record?.ObjectType == UhdmObjectType.StructTypespec, "missing pair_t");
     foreach (var arg in args.Skip(1))
-        AssertTrue(arg.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.StructTypespec,
-            $"missing record type on {arg.ObjectType}");
+        AssertTrue(ReferenceEquals(record, arg.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")),
+            $"lost pair_t on {arg.ObjectType}");
 });
 
 RunTest("real_function_call_keeps_its_type", () =>
