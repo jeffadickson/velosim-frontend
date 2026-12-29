@@ -4041,6 +4041,20 @@ public sealed partial class UhdmElaborator
                 return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm,
                     valueAxes: consumed == nd ? carr.ElemDims : null, baseSigns: consumed == nd ? ElementSigns(carr.ElemDims) : null);
             }
+            // Store a module's two-state table once. The native array read evaluates
+            // the index once and supplies zero for an invalid element.
+            if (nd == 1 && selectors.Count == 1 && carr.Unpacked && carr.Elems.Length != 0 &&
+                carr.Declared is { Owner.ObjectType: UhdmObjectType.ModuleInst, Name.Dimensions.Count: 1,
+                    Type.Kind: SyntaxKind.IntType or SyntaxKind.BitType } source &&
+                locSyn is IdentifierSelectNameSyntax name &&
+                ReferenceEquals(scope.LookupConstArray(name.Identifier.ValueText), carr))
+            {
+                DeclareWholeConstant(name, scope);
+                string key = name.Identifier.ValueText;
+                if (source.Scope.Decls.TryGetValue(key, out var table) &&
+                    table.ObjectType == UhdmObjectType.ArrayVar && table.GetFieldBool("VpiConstantVariable"))
+                    return LowerSelectorOn(key, table, selectors[0], locSyn, scope, parent, sm);
+            }
             if (carr.Elems.Length == 0 || carr.Elems.Length > 1024) return null;
             var idxExprs = new UhdmNode[nd];
             for (int d = 0; d < nd; d++)

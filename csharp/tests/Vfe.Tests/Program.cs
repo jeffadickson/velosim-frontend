@@ -16599,6 +16599,27 @@ RunTest("constant_operands_keep_their_syntax_and_scope", () => AssertParams("""
     """, "const_operands.sv",
     ("OUTER", "INT:42/32"), ("LOW", "INT:2/32"), ("HIGH", "INT:7/32"), ("CAT", "HEX:1234/16"), ("PAR", "HEX:1/1")));
 
+RunTest("dynamic_constant_table_reads_share_one_array", () =>
+{
+    const string src = """
+        module t;
+          localparam int A[64] = '{0: -1, 63: 23, default: 7};
+          int i;
+          initial $display("%0d %0d %0d", A[i], A[i+1], A[63]);
+        endmodule
+        """;
+    var result = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "lookup.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.TryGetValue(out var db, out var err), err?.Message ?? "lookup");
+    var graph = UhdmDatabase.Load(db!.ToPackedBytes());
+    var table = graph.GetFactory(UhdmObjectType.ArrayVar).Single(a => a.Name == "A");
+    AssertTrue(table.GetFieldBool("VpiConstantVariable"), "mutable lookup table");
+    var args = graph.GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args");
+    foreach (var arg in args.Skip(1).Take(2))
+        AssertTrue(arg.ObjectType == UhdmObjectType.BitSelect && ReferenceEquals(table, arg.GetFieldRef("Actual_group")),
+            "expected a direct read of the shared table");
+    AssertEq(args[3].ObjectType, UhdmObjectType.Constant);
+});
+
 RunTest("constant_record_elements_keep_their_type_for_display", () =>
 {
     const string src = """
