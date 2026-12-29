@@ -1283,13 +1283,14 @@ public sealed partial class UhdmElaborator
                 constant.SetRef("Typespec", WrapRefTypespec(labels, constant));
         }
 
-        // A common enum requires declaration identity, not just equal widths
-        // and encodings. A plain numeric arm removes the nominal domain.
-        private static UhdmNode? EnumDomain(UhdmNode value)
+        // Both arms must share the declaration. Equal widths alone cannot
+        // establish enum labels or the fields of an unpacked record.
+        private static UhdmNode? ConditionalDomain(UhdmNode value)
         {
             var typed=value.ObjectType==UhdmObjectType.RefObj ? value.GetFieldRef("Actual_group") : value;
             var type=UnwrapRefTypespec(typed?.GetFieldRef("Typespec"));
-            return type?.ObjectType==UhdmObjectType.EnumTypespec ? type : null;
+            return type?.ObjectType == UhdmObjectType.EnumTypespec ||
+                (type?.ObjectType == UhdmObjectType.StructTypespec && !type.GetFieldBool("VpiPacked")) ? type : null;
         }
 
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
@@ -2195,7 +2196,7 @@ public sealed partial class UhdmElaborator
                     var right=LowerExpr(ce.Right,scope,op,sm);
                     op.AddListRef("Operands",left);
                     op.AddListRef("Operands",right);
-                    if (EnumDomain(left) is { } domain && ReferenceEquals(domain,EnumDomain(right)))
+                    if (ConditionalDomain(left) is { } domain && ReferenceEquals(domain, ConditionalDomain(right)))
                         op.SetRef("Typespec",WrapRefTypespec(domain,op));
                     return op;
                 }

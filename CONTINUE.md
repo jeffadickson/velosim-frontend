@@ -8,6 +8,17 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Conditional record formatting
+
+The C# front end used to print 120 for `$display("%p", i ? B[1] : B[0])` with i=1
+and B[1] an unpacked pair of nibbles 7 and 8. WithElementType now follows enclosing
+conditional operations to the system call. ConditionalDomain carries the common
+unpacked record or enum declaration to the result, using reference identity.
+Packed structs retain vector semantics. Check the serialized type with Vfe.Tests
+`constant_record_elements_keep_their_type_for_display` and the actual output with
+VeloSim's `recordelements` probe, including nested $sformatf and a 66-bit record.
+The paused C++ and Rust ports stay on [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
 ## Where things are in `csharp/src/Vfe/Uhdm`
 
 - `UhdmElaborator.*.cs` is one class in parts. `Modules.cs` declares instances, variables and parameters. `Expressions.cs` lowers expressions (`LowerExpr`),
