@@ -116,7 +116,13 @@ public sealed class UhdmNode
         if ((present & bit) != UInt128.Zero) return ref slots[at];
         int count = (int)UInt128.PopCount(present);
         if (count == slots.Length)
-            Array.Resize(ref slots, Math.Min(count + Math.Max(count / 2, 3), spec.TotalFieldCount));
+        {
+            // Constants normally set size, kind, value, spelling and optionally a typespec.
+            // Start with room for all five to avoid allocating and copying a three-slot array.
+            int capacity = count == 0 && ObjectType == UhdmObjectType.Constant
+                ? 5 : count + Math.Max(count / 2, 3);
+            Array.Resize(ref slots, Math.Min(capacity, spec.TotalFieldCount));
+        }
         Array.Copy(slots, at, slots, at + 1, count - at);
         slots[at] = default;
         present |= bit;

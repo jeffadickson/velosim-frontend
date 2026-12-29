@@ -6295,8 +6295,9 @@ public sealed partial class UhdmElaborator
             {
                 long v = bv.ToI64();
                 c.SetInt("VpiConstType", UhdmVpi.VpiIntConst);
-                c.SetString("VpiValue", "INT:" + v.ToString(CultureInfo.InvariantCulture));
-                c.SetString("VpiDecompile", v.ToString(CultureInfo.InvariantCulture));
+                string digits = v.ToString(CultureInfo.InvariantCulture);
+                c.SetString("VpiValue", "INT:" + digits);
+                c.SetString("VpiDecompile", digits);
             }
             else
             {
@@ -6356,8 +6357,9 @@ public sealed partial class UhdmElaborator
             var c = db.Create(UhdmObjectType.Constant);
             c.SetInt("VpiSize", sizeBits);
             c.SetInt("VpiConstType", isSigned ? UhdmVpi.VpiIntConst : 9 /* vpiUIntConst */);
-            c.SetString("VpiValue", (isSigned ? "INT:" : "UINT:") + value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            c.SetString("VpiDecompile", value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            string digits = value.ToString(CultureInfo.InvariantCulture);
+            c.SetString("VpiValue", (isSigned ? "INT:" : "UINT:") + digits);
+            c.SetString("VpiDecompile", digits);
             return c;
         }
 
