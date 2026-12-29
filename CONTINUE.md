@@ -156,3 +156,13 @@ Build the CLI before running Vfe.Tests. Its `wave268_lint_flag_cli_acceptance` t
 checks the exact platform newline on stderr and reads the separate JSON message for an invalid option with VELOSIM_LOG.
 Run the suites above and pair the same branch in VeloSim for native Windows via `/test windows`. No change to UHDM,
 the C++ or Rust ports, or simulator behavior. Deferred frontend work remains in [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+### Variable indexes into constant arrays of unpacked structures (2026-12-28)
+
+`localparam pair_t B[2] = '{'{5,6}, '{7,8}};` with two four-bit fields and `int i=1;` gave 120 for `$display("%p", B[i])`,
+although `B[1]` printed both field names. `TryLowerConstArraySelect` builds a choice of bit patterns for a variable index.
+`WithElementType` now keeps the unpacked structure type on that choice for system calls. Only a complete element gets its type.
+No change to packed records or the storage of arrays. Test `constant_record_elements_keep_their_type_for_display` reloads the
+serialized graph for a module and a package, each with literal and variable indexes. All 676 Release unit tests passed on Linux.
+Pair with VeloSim branch `codex/constant-record-print`, where `gen_fmt_list` reads this type and the probe is `recordelements`.
+The C++ and Rust elaborators remain paused under [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).

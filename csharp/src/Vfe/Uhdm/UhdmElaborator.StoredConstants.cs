@@ -214,11 +214,14 @@ public sealed partial class UhdmElaborator
             return name is IdentifierSelectNameSyntax selected && selected.Selectors.Items.Take(array.Dims.Length).Any(s => s.Selector is RangeSelectSyntax);
         }
 
-        /// <summary>A system task prints the name of an enumeration's value, so an element that it reads keeps its type.</summary>
+        /// <summary>Keep the element type for %p, even when an indexed read became a conditional expression.</summary>
         private UhdmNode WithElementType(UhdmNode element, LocalConstArray array, IReadOnlyList<ElementSelectSyntax> selects, UhdmNode user)
         {
-            if (user.ObjectType is UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall && array is { Declared: { } source, Unpacked: true } &&
-                source.Type is NamedTypeSyntax or EnumTypeSyntax && selects.Count == array.Dims.Length &&
+            if (user.ObjectType is not (UhdmObjectType.SysFuncCall or UhdmObjectType.SysTaskCall) ||
+                !array.Unpacked || selects.Count != array.Dims.Length) return element;
+            if (array.ElemStructTs is { ObjectType: UhdmObjectType.StructTypespec } record && !record.GetFieldBool("VpiPacked"))
+                element.SetRef("Typespec", WrapRefTypespec(record, element));
+            else if (array.Declared is { } source && source.Type is NamedTypeSyntax or EnumTypeSyntax &&
                 UnwrapRefTypespec(ResolveDataType(source.Type, source.Scope, source.Owner, source.Sm).Typespec) is { ObjectType: UhdmObjectType.EnumTypespec } type)
                 element.SetRef("Typespec", WrapRefTypespec(type, element));
             return element;
