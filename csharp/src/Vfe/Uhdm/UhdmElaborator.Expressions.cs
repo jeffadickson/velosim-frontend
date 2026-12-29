@@ -4041,19 +4041,31 @@ public sealed partial class UhdmElaborator
                 return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm,
                     valueAxes: consumed == nd ? carr.ElemDims : null, baseSigns: consumed == nd ? ElementSigns(carr.ElemDims) : null);
             }
-            // Store a module's two-state table once. The native array read evaluates
-            // the index once and supplies zero for an invalid element.
-            if (nd == 1 && selectors.Count == 1 && carr.Unpacked && carr.Elems.Length != 0 &&
-                carr.Declared is { Owner.ObjectType: UhdmObjectType.ModuleInst, Name.Dimensions.Count: 1,
-                    Type.Kind: SyntaxKind.IntType or SyntaxKind.BitType } source &&
-                locSyn is IdentifierSelectNameSyntax name &&
-                ReferenceEquals(scope.LookupConstArray(name.Identifier.ValueText), carr))
+            // Share the declaration across reads. Keep each subscript separate so
+            // that an invalid column cannot wrap into the next row.
+            if (selectors.Count == nd && carr.Unpacked && carr.Elems.Length != 0 &&
+                (nd == 1 || options.FlattenMultidimArrays) &&
+                carr.Declared is { Owner.ObjectType: UhdmObjectType.ModuleInst or UhdmObjectType.Package } source &&
+                source.Name.Dimensions.Count == nd &&
+                (source.Type.Kind is SyntaxKind.IntType or SyntaxKind.BitType ||
+                 carr.ElemStructTs?.ObjectType == UhdmObjectType.StructTypespec) &&
+                locSyn is ExpressionSyntax use && ReferenceEquals(ConstantArray(use, scope, out _), carr))
             {
-                DeclareWholeConstant(name, scope);
-                string key = name.Identifier.ValueText;
+                DeclareWholeConstant(use, scope);
+                string key = source.Name.Name.ValueText;
                 if (source.Scope.Decls.TryGetValue(key, out var table) &&
                     table.ObjectType == UhdmObjectType.ArrayVar && table.GetFieldBool("VpiConstantVariable"))
-                    return LowerSelectorOn(key, table, selectors[0], locSyn, scope, parent, sm);
+                {
+                    if (nd == 1) return LowerSelectorOn(key, table, selectors[0], locSyn, scope, parent, sm);
+                    var read = db.Create(UhdmObjectType.BitSelect);
+                    read.Parent = parent;
+                    SetLoc(read, locSyn, sm);
+                    read.SetString("VpiName", key);
+                    read.SetRef("Actual_group", table);
+                    read.SetRef("VpiIndex", LowerFlattenedArrayIndex(new ArrayDimInfo(carr.Dims, carr.Elems.Length),
+                        selectors, scope, read, sm, keepAxes: true));
+                    return read;
+                }
             }
             if (carr.Elems.Length == 0 || carr.Elems.Length > 1024) return null;
             var idxExprs = new UhdmNode[nd];

@@ -8,6 +8,30 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Shared record and multidimensional lookups
+
+Pair with VeloSim branch codex/shared-record-tables for nested initializers.
+TryLowerConstArraySelect handles a complete, variable-indexed element of an
+explicitly dimensioned module or package constant table of int, bit vectors,
+packed structs or flat unpacked structs. It checks the declaration identity,
+uses DeclareWholeConstant once per table, and points each BitSelect at that
+ArrayVar. LowerFlattenedArrayIndex preserves the subscripts as vfe.md_index
+operands. The native reader checks each axis and evaluates each operand once.
+Constant subscripts still fold. The ordinary path remains for partial rows,
+additional selects, dimensions supplied only by a typedef, non-flattened
+multidimensional mode and other element types. Non-flat unpacked records
+with separate storage already have their own lowering.
+
+Recheck Vfe.Tests multidimensional_constant_tables_share_storage_and_keep_each_index
+and constant_record_elements_keep_their_type_for_display after packing. In VeloSim
+run recordelements and fourarrays. The C++ and Rust front ends remain paused
+under [#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+With the GC measurement below and VeloSim's benchmark setup, 100 assignments
+reading 64 entries (each assignment reads one variable-selected element)
+allocate 753,048 bytes for a 16x4 int table, 769,192 for 64 packed records,
+and 1,003,416 for 16x4 records. On 2c674f5 these were 12,813,464, 8,084,056
+and 13,442,328 bytes. The field read is the 16-bit hi member.
+
 ## Shared numeric lookup tables
 
 Pair this with the VeloSim branch codex/compact-constant-lookups. Its native
@@ -25,8 +49,7 @@ in VeloSim. The paused C++ and Rust elaborators still need this work under
 The 100-read test below now allocates 269,496 bytes during elaboration versus
 6,990,768 on 4cea51b. Packed output fell from 574,669 bytes to 18,450. The
 tradeoff is one fixed array per module instance. Constant indices still fold.
-Package-qualified tables, typedefs, four-state element types, records, trailing
-selects and multiple axes retain their existing lowering. Check the last-element
+The next change above extends this to records, package tables and multiple axes. Check the last-element
 fallback for invalid indices and repeated side effects before extending those paths.
 
 ## C# allocation audit

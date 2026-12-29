@@ -16620,6 +16620,40 @@ RunTest("dynamic_constant_table_reads_share_one_array", () =>
     AssertEq(args[3].ObjectType, UhdmObjectType.Constant);
 });
 
+RunTest("multidimensional_constant_tables_share_storage_and_keep_each_index", () =>
+{
+    const string src = """
+        module t;
+          typedef struct { bit [3:0] hi; bit [3:0] lo; } pair_t;
+          localparam pair_t M[2][2] = '{'{'{1,2},'{3,4}},'{'{5,6},'{7,8}}};
+          localparam int N[3:2][-1:1][2] = '{default: '{default: '{9,10}}};
+          int i, j;
+          initial $display("%p %p %p %0d %0d", M[i][j], M[0][j], M[1][1], N[i][j][1], N[2][0][j]);
+        endmodule
+        """;
+    var result = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "matrix.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.TryGetValue(out var db, out var err), err?.Message ?? "matrix");
+    var graph = UhdmDatabase.Load(db!.ToPackedBytes());
+    var args = graph.GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args");
+    foreach (var (name, rank, start) in new[] { ("M", 2, 1), ("N", 3, 4) })
+    {
+        var table = graph.GetFactory(UhdmObjectType.ArrayVar).Single(a => a.Name == name);
+        AssertTrue(table.GetFieldBool("VpiConstantVariable"), name);
+        foreach (var read in args.Skip(start).Take(2))
+        {
+            AssertTrue(read.ObjectType == UhdmObjectType.BitSelect && ReferenceEquals(table, read.GetFieldRef("Actual_group")),
+                $"expected direct read of {name}");
+            var index = read.GetFieldRef("VpiIndex")!;
+            AssertEq(index.GetFieldString("VpiDecompile"), "vfe.md_index");
+            AssertEq(index.GetFieldList("Operands").Count, rank);
+        }
+    }
+    AssertEq(args[3].ObjectType, UhdmObjectType.Constant);
+    foreach (var arg in args.Skip(1).Take(3))
+        AssertTrue(arg.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.StructTypespec,
+            "lost pair_t");
+});
+
 RunTest("constant_record_elements_keep_their_type_for_display", () =>
 {
     const string src = """
@@ -16639,6 +16673,8 @@ RunTest("constant_record_elements_keep_their_type_for_display", () =>
     AssertTrue(result.TryGetValue(out var db, out var err), err?.Message ?? "pairs");
     var args = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args");
     AssertEq(args.Count, 9);
+    AssertEq(args[2].ObjectType, UhdmObjectType.BitSelect);
+    AssertEq(args[4].ObjectType, UhdmObjectType.BitSelect);
     var record = args[1].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
     AssertTrue(record?.ObjectType == UhdmObjectType.StructTypespec, "missing pair_t");
     foreach (var arg in args.Skip(1))
