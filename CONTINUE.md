@@ -8,6 +8,25 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Single evaluation of ordinary function and method inputs
+
+Use VeloSim codex/call-defaults or its merge before updating the C# CLI.
+AddNamedFormals in UhdmElaborator.Modules.cs reuses the earlier actual
+already lowered in the call. Each marker carries formal and value pairs.
+For an effectful function or method input the marker is vfe.call_default.1.
+This requires the reader to bind the converted value once, including when
+the result is discarded. Preserve vfe.constructor_default.1 on constructors
+and vfe.default_argument.1 on ordinary pure bindings. Task restrictions
+and the rejection of forward references remain.
+
+Run the Release solution build, Vfe.Tests and Vfe.FuzzTests. The function
+and method default regression checks graph identity after round trip.
+VeloSim xvalues_4state and the Hunter mixed-records seeds check the runtime
+counts and results. Reproduce with f(next()) or obj.m(i++) and a second
+input defaulting to the first plus a field or constant. Each expression
+must run once. Track equivalent lowering and tests for paused C++ and Rust
+in [issue #58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
 ## Single evaluation of constructor inputs
 
 Pair with VeloSim codex/ctor-eval-once. Update the reader before using the
@@ -17,7 +36,7 @@ When a referenced input is a call or has side effects the marker name is
 vfe.constructor_default.1. Its pairs still identify earlier formals and
 values. The simulator must bind the converted input once and use it in
 each default. Never lower or evaluate a second copy of the input.
-Ordinary functions still reject side effects in referenced actuals.
+Ordinary function defaults are covered above.
 A default that reads the object being constructed is still refused.
 
 Run the Release solution build, Vfe.Tests and Vfe.FuzzTests. The new
