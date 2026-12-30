@@ -5714,7 +5714,7 @@ public sealed partial class UhdmElaborator
                 {
                     if (target.Name == "new" && target.Parent?.ObjectType == UhdmObjectType.ClassDefn)
                         marker.SetString("VpiName", "vfe.constructor_default.1");
-                    else if (target.ObjectType == UhdmObjectType.Function)
+                    else if (target.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task)
                         marker.SetString("VpiName", "vfe.call_default.1");
                     else
                     {
