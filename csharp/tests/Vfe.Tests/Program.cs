@@ -19151,6 +19151,26 @@ RunTest("concatenations_as_items_of_patterns", () =>
     }
 });
 
+RunTest("task_defaults_share_inputs_and_keep_destinations", () =>
+{
+    var graph = ElabOk("""
+        module t;
+          int counter, dest, acc;
+          task automatic update(input int x, output int y = dest, inout int z = acc,
+                                input int step = x + z);
+            y = step; z += x;
+          endtask
+          initial update(counter++);
+        endmodule
+        """, "task_defaults.sv");
+    var args = graph.GetFactory(UhdmObjectType.TaskCall).Single(c => c.Name == "update").GetFieldList("Tf_call_args");
+    AssertEq(args[1].Name, "dest", "output destination");
+    AssertEq(args[2].Name, "acc", "inout destination");
+    AssertEq(args[3].Name, "vfe.call_default.1", "single evaluation");
+    var pairs = args[3].GetFieldList("Tf_call_args");
+    AssertTrue(ReferenceEquals(pairs[1], args[0]) && ReferenceEquals(pairs[3], args[2]), "share input and inout actuals");
+});
+
 RunTest("constructor_defaults_share_one_call_input", () =>
 {
     var graph = ElabOk("""

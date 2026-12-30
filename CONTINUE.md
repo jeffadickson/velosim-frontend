@@ -8,6 +8,24 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Task defaults and single evaluation
+
+Pair with VeloSim codex/task-defaults. Update the reader before using
+the new C# CLI. UhdmElaborator.Modules.cs AddNamedFormals now permits
+a task default to reference an earlier input supplied by a function
+call or postincrement. Use the existing vfe.call_default.1 marker and
+reuse the already lowered graph node. Output and inout default variables
+must remain writable destinations. The reader captures the original
+inout value and copies modified formals back when the task returns.
+
+Build Vfe.slnx in Release and run Vfe.Tests and Vfe.FuzzTests. See
+task_defaults_share_inputs_and_keep_destinations for graph identity and
+VeloSim xvalues_4state and Hunter mixed-records for runtime checks.
+For update(i++) with input x, output y = dest, inout z = acc, input d =
+x + z and body y = d + x; z = z + d; starting i = 3 and acc = 10, check
+i = 4, dest = 16 and acc = 23. Retain this case for the paused C++ and
+Rust ports under [issue #58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
 ## Single evaluation of ordinary function and method inputs
 
 Use VeloSim codex/call-defaults or its merge before updating the C# CLI.
@@ -16,8 +34,7 @@ already lowered in the call. Each marker carries formal and value pairs.
 For an effectful function or method input the marker is vfe.call_default.1.
 This requires the reader to bind the converted value once, including when
 the result is discarded. Preserve vfe.constructor_default.1 on constructors
-and vfe.default_argument.1 on ordinary pure bindings. Task restrictions
-and the rejection of forward references remain.
+and vfe.default_argument.1 on ordinary pure bindings. Forward references remain invalid.
 
 Run the Release solution build, Vfe.Tests and Vfe.FuzzTests. The function
 and method default regression checks graph identity after round trip.
