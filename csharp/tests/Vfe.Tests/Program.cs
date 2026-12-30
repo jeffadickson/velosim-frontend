@@ -18272,10 +18272,19 @@ RunTest("default_argument_carries_the_formals_it_names", () =>
         : a.ObjectType == UhdmObjectType.RefObj ? a.Name : a.ObjectType.ToString();
     AssertEq(string.Join(" | ", rt.GetFactory(UhdmObjectType.FuncCall).Where(c => c.Name == "f").Select(c => string.Join(' ', c.GetFieldList("Tf_call_args").Select(Show)))),
         "Constant [a Constant] [b [a Constant]] Constant | y Constant [b Constant] Constant");
-    AssertTrue(Errors("""
-        module t; int x; function int g(); return 1; endfunction function automatic int f(int a, int b = a + 1); return b; endfunction
-          initial x = f(g()); endmodule
-        """).Any(e => e.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT", StringComparison.Ordinal)), "an actual with a call is not evaluated twice");
+    var calls = ElabOk("""
+        module t;
+          int x, count;
+          function automatic int g(); return count++; endfunction
+          function automatic int f(int a, int b = a + 1); return b; endfunction
+          class C; int bias; function int m(int a, int b = a + bias); return b; endfunction endclass
+          C c; initial begin c = new; x = f(g()); x = c.m(count++); end
+        endmodule
+        """, "calls.sv");
+    var markers = calls.GetFactory(UhdmObjectType.SysFuncCall).Where(c => c.Name == "vfe.call_default.1").ToArray();
+    AssertEq(markers.Length, 2, "function and method bindings");
+    foreach (var marker in markers)
+        AssertTrue(ReferenceEquals(marker.GetFieldList("Tf_call_args")[1], marker.Parent!.GetFieldList("Tf_call_args")[0]), "share the original expression");
     AssertTrue(Errors("""
         module t; int x; function automatic int f(int a = b, int b = 2); return a + b; endfunction initial x = f(); endmodule
         """).Any(e => e.Contains("does not come before it", StringComparison.Ordinal)), "a default cannot use a later formal");
