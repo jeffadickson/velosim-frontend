@@ -8,6 +8,27 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Single evaluation of constructor inputs
+
+Pair with VeloSim codex/ctor-eval-once. Update the reader before using the
+new C# CLI. In UhdmElaborator.Modules.cs AddNamedFormals now points to the
+already lowered actual for constructors, including super.new and extends.
+When a referenced input is a call or has side effects the marker name is
+vfe.constructor_default.1. Its pairs still identify earlier formals and
+values. The simulator must bind the converted input once and use it in
+each default. Never lower or evaluate a second copy of the input.
+Ordinary functions still reject side effects in referenced actuals.
+A default that reads the object being constructed is still refused.
+
+Run the Release solution build, Vfe.Tests and Vfe.FuzzTests. The new
+constructor_defaults_share_one_call_input test checks graph identity.
+VeloSim xvalues_4state and Hunter mixed-records verify runtime counts.
+For example new(take()) with new(int v, int n = v + 5, int sum = v + n)
+must call take once. C++ and Rust ports remain paused under
+[issue #58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+When resumed, check this example and new(counter++) against C# for the
+same argument bindings, side-effect count and computed fields.
+
 ## Shared record and multidimensional lookups
 
 Pair with VeloSim branch codex/shared-record-tables for nested initializers.

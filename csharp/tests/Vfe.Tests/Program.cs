@@ -19142,6 +19142,22 @@ RunTest("concatenations_as_items_of_patterns", () =>
     }
 });
 
+RunTest("constructor_defaults_share_one_call_input", () =>
+{
+    var graph = ElabOk("""
+        module t;
+          int calls; function automatic int g(); return calls++; endfunction
+          class C; function new(int v, int n = v + 5, int sum = v + n); endfunction endclass
+          C c; initial c = new(g());
+        endmodule
+        """, "once.sv");
+    var input = graph.GetFactory(UhdmObjectType.FuncCall).Single(c => c.Name == "g");
+    var markers = graph.GetFactory(UhdmObjectType.SysFuncCall).Where(c => c.Name == "vfe.constructor_default.1").ToArray();
+    AssertEq(markers.Length, 2, "two defaults read v");
+    foreach (var marker in markers)
+        AssertTrue(ReferenceEquals(marker.GetFieldList("Tf_call_args")[1], input), "reuse the first actual");
+});
+
 RunTest("defaults_of_constructor_arguments", () =>
 {
     static string? Refused(string body, string call)
@@ -19152,7 +19168,8 @@ RunTest("defaults_of_constructor_arguments", () =>
     }
     const string later = "function new(int n = N * 2, m = n + 1); x = n * 100 + m; endfunction";
     foreach (var call in new[] { "h = new;", "h = new();", "h = new(1);", "h = new(.m(3));", "h = new(v > 2 ? v : 3);", "h = new((v != 0) ? {v[3:0], 2'd1} : v);" }) AssertEq(Refused(later, call), null, call);
-    AssertTrue(Refused(later, "h = new(g());")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a call would run twice");
+    AssertEq(Refused(later, "h = new(g());"), null, "constructor call input");
+    AssertEq(Refused(later, "h = new(v++);"), null, "constructor postincrement input");
     AssertTrue(Refused("function new(int n = y); x = n; endfunction", "h = new;")?.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT") == true, "a default that reads the new object");
 });
 

@@ -5660,7 +5660,7 @@ public sealed partial class UhdmElaborator
                         loweredDefault.Parent = call;
                         loweredDefault.SetString("VpiName", "vfe.default_argument.1");
                     }
-                    if (AddNamedFormals(call, ioDecls, i, boundExpr, loweredDefault, scope, sm, customActual) is not { } boundDefault) return;
+                    if (AddNamedFormals(call, ioDecls, i, boundExpr, loweredDefault, scope, sm, customActual, targetTf.Name == "new" && targetTf.Parent?.ObjectType == UhdmObjectType.ClassDefn) is not { } boundDefault) return;
                     call.AddListRef(list, boundDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))
@@ -5684,7 +5684,7 @@ public sealed partial class UhdmElaborator
         // A default argument may name formals before its own, as UVM's uvm_report does. The caller has
         // no such names, so the marker carries each of those formals followed by its value in this call.
         private UhdmNode? AddNamedFormals(UhdmNode call, IReadOnlyList<UhdmNode> formals, int index, ExpressionSyntax?[] actuals,
-            UhdmNode lowered, ScopeContext scope, SourceManager sm, Func<ExpressionSyntax, UhdmNode>? customActual)
+            UhdmNode lowered, ScopeContext scope, SourceManager sm, Func<ExpressionSyntax, UhdmNode>? customActual, bool constructor)
         {
             var named = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
             // The marker for a default that reads the object no longer holds its expression, and the
@@ -5709,7 +5709,15 @@ public sealed partial class UhdmElaborator
                     return null;
                 }
                 UhdmNode value;
-                if (actuals[k] is { } actual)
+                if (constructor)
+                {
+                    // Reuse the already lowered argument. Require a reader that binds
+                    // constructor temporaries when replaying the expression is unsafe.
+                    if (actuals[k] is { } input && !IsPureReadExpr(input))
+                        marker.SetString("VpiName", "vfe.constructor_default.1");
+                    value = call.GetFieldList(call.ObjectType == UhdmObjectType.Extends ? "Arguments" : "Tf_call_args")[k];
+                }
+                else if (actuals[k] is { } actual)
                 {
                     // The value is computed for the formal and again for the default.
                     if (!IsPureReadExpr(actual))
