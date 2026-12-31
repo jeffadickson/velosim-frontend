@@ -1452,6 +1452,7 @@ public sealed partial class UhdmElaborator
                                 double pair = sfn switch { "$pow" => Math.Pow(x, y), "$atan2" => Math.Atan2(x, y), _ => Hypotenuse(x, y) };
                                 return double.IsFinite(pair) ? pair : null;
                             }
+                            if (sfn == "$abs" && inv.Arguments!.Parameters.Nodes.Count() != 1) return null;
                             if (RealFunction(sfn) is { } apply && Argument(inner0) is double operand)
                             {
                                 double folded = apply(operand);
@@ -1476,7 +1477,7 @@ public sealed partial class UhdmElaborator
 
         private static Func<double, double>? RealFunction(string name) => name switch
         {
-            "$floor" => Math.Floor, "$ceil" => Math.Ceiling, "$sqrt" => Math.Sqrt,
+            "$abs" => Math.Abs, "$floor" => Math.Floor, "$ceil" => Math.Ceiling, "$sqrt" => Math.Sqrt,
             "$ln" => Math.Log, "$log10" => Math.Log10, "$exp" => Math.Exp,
             "$sin" => Math.Sin, "$cos" => Math.Cos, "$tan" => Math.Tan,
             "$asin" => Math.Asin, "$acos" => Math.Acos, "$atan" => Math.Atan,

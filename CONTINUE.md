@@ -8,6 +8,22 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## Real-valued $abs extension
+
+Icarus accepts $abs(-3) / 2 and produces 1.5. Verilator 5.050 rejects
+$abs. This is a compatibility extension, with no assumption about Questa.
+The C# elaborator infers a signed 64-bit real and folds a single constant
+operand through Math.Abs, converting integers to real first. Preserve
+nonconstant calls for the VeloSim generator, including their side effects.
+Use the matching VeloSim change for runtime evaluation.
+
+Run Vfe.Tests (abs_extension_converts_to_real_before_folding checks
+fractions, integer division and a packed width) and the 256-iteration
+fuzz suite. Linux Release passed 682 unit tests and 236 fuzz tests. Also
+run VeloSim mathformats and the original Verilog-IP devices/fractions.sv
+and devices/thermal_tb.sv with ditherdac.v. Both benches passed without
+replacing $abs. No change to the graph format or paused frontends.
+
 ## C# graph allocation profile
 
 Use .NET 11 Release and VeloSim e8cb63de or newer. See
