@@ -1856,7 +1856,7 @@ public sealed partial class UhdmElaborator
                         if (sn is "$bits" or "$clog2" or "$size" or "$left" or "$right" or "$low" or "$high" or
                             "$increment" or "$dimensions" or "$unpacked_dimensions" or "$rtoi" or "$urandom" or "$random")
                             return MakeVecType(32, sn != "$urandom", true, owner);
-                        if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
+                        if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$abs" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
                             or "$asin" or "$asinh" or "$atan" or "$atan2" or "$atanh" or "$cosh" or "$hypot" or "$pow" or "$sinh" or "$tanh")
                         {
                             var rts = db.Create(UhdmObjectType.RealTypespec);

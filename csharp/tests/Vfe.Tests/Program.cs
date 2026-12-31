@@ -18171,6 +18171,19 @@ RunTest("inline_constraint_of_literals_restricts_nothing", () =>
         AssertEq(string.Join(' ', Errors(good)), "", good);
 });
 
+RunTest("abs_extension_converts_to_real_before_folding", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          localparam int A = $rtoi($abs(-3.75) * 4), B = $rtoi(($abs(-3) / 2) * 10);
+          logic [int'($abs(-8.0))-1:0] v;
+        endmodule
+        """, "abs.sv");
+    foreach (string name in new[] { "A", "B" })
+        AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue"), "INT:15", name);
+    AssertEq(rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "v").GetFieldInt("VpiSize"), 8);
+});
+
 RunTest("constant_real_functions_and_casts_in_dimensions", () =>
 {
     var rt = ElabOk("""
