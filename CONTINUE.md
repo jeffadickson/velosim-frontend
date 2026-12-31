@@ -8,6 +8,30 @@ The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on;
 (see `AGENTS.md`). `vfe-cs` parses and elaborates a design and writes a UHDM graph. VeloSim's reader (`native/compiler` in the VeloSim repository)
 turns the graph into C++. VeloSim has a CONTINUE.md too, with the method for finding wrong results, the set-up and the state of the generator.
 
+## C# graph allocation profile
+
+Use .NET 11 Release and VeloSim e8cb63de or newer. See
+csharp/tools/GraphBench/README.md for replay commands, samples and
+occupancy data. UhdmGraph.cs AddSlot chooses the initial capacity by
+node kind. RefTypespec and Begin start with one, RefObj and Operation
+two, Constant five, LogicVar seven, Port eight, others three. The
+schema cap and later growth rule still apply. Operation operand lists
+start at two. No field order, graph encoding or runtime changes.
+
+Linux allocated bytes fell 1.18–4.67% across five designs compared
+with 7f97ca3. Compare the packed graphs byte for byte as well as running
+Vfe.Tests and the 256-iteration fuzz suite. The regression
+operation_keeps_operand_order_across_slot_and_list_growth adds 17
+operands and outgrows both arrays before saving and reloading.
+Timing was noisy. Repeat on native Windows and profile other workloads
+before extending these choices. For traversal costs compare concrete
+List iteration and spans on read-only paths. Never hold a span across
+structural changes. No ECS dependency was added.
+
+This is a C# storage optimization. C++ uses its own slot array and Rust
+uses a vector of field pairs. Both ports remain paused under
+[#58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
 ## Task defaults and single evaluation
 
 Pair with VeloSim codex/task-defaults. Update the reader before using

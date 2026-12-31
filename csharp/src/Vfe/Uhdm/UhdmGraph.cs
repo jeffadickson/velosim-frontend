@@ -117,10 +117,18 @@ public sealed class UhdmNode
         int count = (int)UInt128.PopCount(present);
         if (count == slots.Length)
         {
-            // Constants normally set size, kind, value, spelling and optionally a typespec.
-            // Start with room for all five to avoid allocating and copying a three-slot array.
-            int capacity = count == 0 && ObjectType == UhdmObjectType.Constant
-                ? 5 : count + Math.Max(count / 2, 3);
+            // Reserve the common field count on first use. References and
+            // operations dominate sparse graphs, while ports and logic
+            // variables usually outgrow both the three and six slot arrays.
+            int capacity = count != 0 ? count + Math.Max(count / 2, 3) : ObjectType switch
+            {
+                UhdmObjectType.RefTypespec or UhdmObjectType.Begin => 1,
+                UhdmObjectType.RefObj or UhdmObjectType.Operation => 2,
+                UhdmObjectType.Constant => 5,
+                UhdmObjectType.LogicVar => 7,
+                UhdmObjectType.Port => 8,
+                _ => 3,
+            };
             Array.Resize(ref slots, Math.Min(capacity, spec.TotalFieldCount));
         }
         Array.Copy(slots, at, slots, at + 1, count - at);
@@ -330,7 +338,10 @@ public sealed class UhdmNode
             ref var s = ref AddSlot(slotIdx);
             if (s.Ref is not List<UhdmNode> list)
             {
-                list = [];
+                // Most operations are unary or binary. Larger operand lists
+                // grow normally, including concatenations and ternaries.
+                list = ObjectType == UhdmObjectType.Operation && fieldName == "Operands"
+                    ? new List<UhdmNode>(2) : [];
                 s.Ref = list;
                 s.Scalar = 0;
                 s.Tag = UhdmSlot.ListTag;

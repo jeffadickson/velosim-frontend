@@ -17254,6 +17254,25 @@ RunTest("wildcard_import_does_not_copy_the_package_per_instance", () =>
     AssertTrue(each < 40_000, $"{each} bytes for each instance");
 });
 
+RunTest("operation_keeps_operand_order_across_slot_and_list_growth", () =>
+{
+    var db = new UhdmDatabase();
+    var op = db.Create(UhdmObjectType.Operation);
+    for (int i = 0; i < 17; ++i)
+    {
+        var arg = db.Create(UhdmObjectType.Constant);
+        arg.SetInt("VpiSize", i + 1);
+        op.AddListRef("Operands", arg);
+        if (i == 1) op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
+        if (i == 2) op.SetInt("VpiSize", 153);
+    }
+    var saved = UhdmDatabase.Load(db.ToPackedBytes()).GetFactory(UhdmObjectType.Operation).Single();
+    AssertEq(saved.GetFieldInt("VpiSize"), 153L, "total width");
+    AssertEq(saved.GetFieldInt("VpiOpType"), (long)UhdmVpi.VpiConcatOp, "operator");
+    AssertTrue(saved.GetFieldList("Operands").Select(x => (int)x.GetFieldInt("VpiSize"))
+        .SequenceEqual(Enumerable.Range(1, 17)), "operand order");
+});
+
 RunTest("node_fields_set_in_any_order_survive_a_save", () =>
 {
     string[] ints = ["VpiSize", "VpiDirection", "VpiConstType", "VpiOpType", "VpiArrayType"];
