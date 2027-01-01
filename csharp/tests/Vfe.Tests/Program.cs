@@ -18171,6 +18171,22 @@ RunTest("inline_constraint_of_literals_restricts_nothing", () =>
         AssertEq(string.Join(' ', Errors(good)), "", good);
 });
 
+RunTest("icarus_real_pairs_and_type_queries", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          localparam int A = $rtoi($min(-3, 5) / 2 * -10), B = $rtoi($max(-9,3.75) * 4);
+          localparam int C = $sizeof(14'h1) + $is_signed(-1);
+          logic signed [12:0] word;
+          localparam int D = $sizeof(word) + $is_signed(word) + $is_signed(1.0);
+          logic [$bits($simtime)-1:0] v;
+        endmodule
+        """, "pairs.sv");
+    foreach (string name in new[] { "A", "B", "C", "D" })
+        AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue"), "INT:15", name);
+    AssertEq(rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "v").GetFieldInt("VpiSize"), 64);
+});
+
 RunTest("abs_extension_converts_to_real_before_folding", () =>
 {
     var rt = ElabOk("""

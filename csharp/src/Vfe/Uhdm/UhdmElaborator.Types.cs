@@ -1853,10 +1853,17 @@ public sealed partial class UhdmElaborator
                     if (inv.Left is SystemNameSyntax sys)
                     {
                         string sn = sys.SystemIdentifier.ValueText;
+                        if (sn == "$is_signed") return MakeVecType(1, false, true, owner);
+                        if (sn == "$simtime") return MakeVecType(64, false, true, owner);
+                        if (sn == "$simparam$str") return MakeVecType(1024, false, true, owner);
+                        if (sn == "$sizeof") return MakeVecType(32, false, true, owner);
+                        if (sn is "$mti_random" or "$mti_dist_uniform" or "$fopenr" or "$fopenw" or "$fopena" or "$fputc")
+                            return MakeVecType(32, true, true, owner);
                         if (sn is "$bits" or "$clog2" or "$size" or "$left" or "$right" or "$low" or "$high" or
                             "$increment" or "$dimensions" or "$unpacked_dimensions" or "$rtoi" or "$urandom" or "$random")
                             return MakeVecType(32, sn != "$urandom", true, owner);
-                        if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$abs" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
+                        if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$min" or "$max" or "$abstime" or "$simparam"
+                            or "$abs" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
                             or "$asin" or "$asinh" or "$atan" or "$atan2" or "$atanh" or "$cosh" or "$hypot" or "$pow" or "$sinh" or "$tanh")
                         {
                             var rts = db.Create(UhdmObjectType.RealTypespec);

@@ -268,7 +268,10 @@ public sealed partial class UhdmElaborator
                     if (fn == "$clog2" && inner0 is not null)
                         return TryEvalConstBits(inner0, scope, null, 0, out var logOf) ? logOf.Clog2() :
                             EvalConst(inner0, scope) is long cv2 ? EvalClog2(cv2) : null;
-                    if (fn == "$bits" && inner0 is not null)
+                    if (fn is "$is_signed" or "$sizeof" && inv.Arguments?.Parameters.Count != 1) return null;
+                    if (fn == "$is_signed" && inner0 is not null && QuerySigned(inner0, scope, null, 0) is bool argSigned)
+                        return argSigned ? 1 : 0;
+                    if (fn is "$bits" or "$sizeof" && inner0 is not null)
                         return EvalBitsOfExpr(inner0, scope);
                     if (fn is "$left" or "$right" or "$high" or "$low" or "$size" or "$increment" or "$dimensions" or "$unpacked_dimensions"
                         && inner0 is not null)
@@ -406,16 +409,30 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Query the declared type without executing a function or reading the variable.
+        private bool? QuerySigned(ExpressionSyntax expr, ScopeContext scope, ConstEvalFrame? frame, int depth)
+        {
+            var operand = StripConstWrappers(expr);
+            if (operand is IdentifierNameSyntax id)
+            {
+                string name = id.Identifier.ValueText;
+                if (frame != null && frame.Vars.TryGetValue(name, out var local)) return local.IsSigned;
+                if (scope.LookupDeclType(name) is TypeInfo decl) return decl.IsSigned;
+            }
+            if (operand is LiteralExpressionSyntax { Kind: SyntaxKind.RealLiteralExpression }) return true;
+            return TryGetConstOperandType(operand, scope, frame, depth, out _, out bool signed) ? signed : null;
+        }
+
         // $bits or a dimension query (20.6.2, 20.7) of a variable or formal of the constant function that runs.
         private long? LocalQuery(string fn, string name, InvocationExpressionSyntax query, ScopeContext scope, ConstEvalFrame frame, int depth)
         {
-            if (fn is not ("$bits" or "$left" or "$right" or "$high" or "$low" or "$size" or "$increment" or "$dimensions" or "$unpacked_dimensions")) return null;
+            if (fn is not ("$sizeof" or "$bits" or "$left" or "$right" or "$high" or "$low" or "$size" or "$increment" or "$dimensions" or "$unpacked_dimensions")) return null;
             var array = frame.Arrays.GetValueOrDefault(name);
             uint width;
             if (array is not null) width = array.ElemWidth;
             else if (frame.Vars.TryGetValue(name, out var value)) width = value.Width;
             else return null;
-            if (fn == "$bits") return width * (array?.Elems.LongLength ?? 1);
+            if (fn is "$bits" or "$sizeof") return width * (array?.Elems.LongLength ?? 1);
             List<(long Left, long Right)> axes = [.. (array?.Dims ?? []).Select(d => (d.Left, d.Right))];
             if (fn == "$unpacked_dimensions") return axes.Count;
             if (array?.ElemDims is { } known) axes.AddRange(known);
@@ -1445,11 +1462,13 @@ public sealed partial class UhdmElaborator
                             double? Argument(ExpressionSyntax? value) => value is null ? null :
                                 EvalConstReal(value, scope, depth + 1, realLocals, frame)
                                     ?? (EvalConstBits(value, scope, frame, depth + 1) is ConstBits ab ? ab.ToDouble() : null);
-                            if (sfn is "$pow" or "$atan2" or "$hypot")
+                            if (sfn is "$min" or "$max" or "$pow" or "$atan2" or "$hypot")
                             {
+                                if (inv.Arguments!.Parameters.Nodes.Count() != 2) return null;
                                 var arg1 = inv.Arguments!.Parameters.Nodes.ElementAtOrDefault(1) is OrderedArgumentSyntax second ? UnwrapPropExpr(second.Expr) : null;
                                 if (Argument(inner0) is not double x || Argument(arg1) is not double y) return null;
-                                double pair = sfn switch { "$pow" => Math.Pow(x, y), "$atan2" => Math.Atan2(x, y), _ => Hypotenuse(x, y) };
+                                double pair = sfn switch { "$min" => x < y ? x : y, "$max" => x > y ? x : y,
+                                    "$pow" => Math.Pow(x, y), "$atan2" => Math.Atan2(x, y), _ => Hypotenuse(x, y) };
                                 return double.IsFinite(pair) ? pair : null;
                             }
                             if (sfn == "$abs" && inv.Arguments!.Parameters.Nodes.Count() != 1) return null;
@@ -4305,7 +4324,7 @@ public sealed partial class UhdmElaborator
                         {
                             if (frame is not null && inner0 is IdentifierNameSyntax local && LocalQuery(sfn, local.Identifier.ValueText, inv, scope, frame, depth) is long answer)
                             {
-                                result = ConstBits.FromI64(answer, 32, true);
+                                result = ConstBits.FromI64(answer, 32, sfn != "$sizeof");
                                 return true;
                             }
                             if (sfn is "$signed" or "$unsigned" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var sv))
@@ -4354,23 +4373,29 @@ public sealed partial class UhdmElaborator
                                 result = ConstBits.FromU64(isUnb ? 1UL : 0UL, 1, false);
                                 return true;
                             }
-                            if (sfn == "$bits")
+                            if (sfn is "$is_signed" or "$sizeof" && inv.Arguments?.Parameters.Count != 1) return false;
+                            if (sfn == "$is_signed" && QuerySigned(inner0, scope, frame, depth + 1) is bool argSigned)
+                            {
+                                result = ConstBits.FromU64(argSigned ? 1UL : 0UL, 1, false);
+                                return true;
+                            }
+                            if (sfn is "$bits" or "$sizeof")
                             {
                                 // The scope doesn't know the variables of the function that is being evaluated.
                                 if (frame is not null && inner0 is not DataTypeSyntax &&
                                     TryGetConstOperandType(inner0, scope, frame, depth + 1, out uint operandWidth, out _))
                                 {
-                                    result = ConstBits.FromI64(operandWidth, 32, true);
+                                    result = ConstBits.FromI64(operandWidth, 32, sfn == "$bits");
                                     return true;
                                 }
                                 if (EvalBitsOfExpr(inner0, scope) is long bw)
                                 {
-                                    result = ConstBits.FromI64(bw, 32, true);
+                                    result = ConstBits.FromI64(bw, 32, sfn == "$bits");
                                     return true;
                                 }
                                 if (TryEvalConstBits(inner0, scope, frame, depth + 1, out var bvBits))
                                 {
-                                    result = ConstBits.FromI64(bvBits.Width, 32, true);
+                                    result = ConstBits.FromI64(bvBits.Width, 32, sfn == "$bits");
                                     return true;
                                 }
                                 return false;

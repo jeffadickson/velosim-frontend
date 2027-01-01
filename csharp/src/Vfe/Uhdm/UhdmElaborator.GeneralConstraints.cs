@@ -424,12 +424,13 @@ public sealed partial class UhdmElaborator
         // Other system functions print, read files or draw values, which a constraint cannot do.
         private static bool PureSystemFunction(string name,int arguments) => name switch
         {
-            "$countones" or "$onehot" or "$onehot0" or "$isunknown" or "$clog2" or "$bits" or "$signed" or "$unsigned" or
+            "$countones" or "$onehot" or "$onehot0" or "$isunknown" or "$clog2" or "$sizeof" or "$is_signed" or "$bits" or "$signed" or "$unsigned" or
                 "$rtoi" or "$itor" or "$typename" or "$test$plusargs"=>arguments==1,
+            "$min" or "$max"=>arguments==2,
             "$countbits"=>arguments>=2,
             "$size" or "$high" or "$low" or "$left" or "$right" or "$increment"=>arguments is 1 or 2,
             "$dimensions" or "$unpacked_dimensions"=>arguments==1,
-            "$time" or "$stime" or "$realtime"=>arguments==0,
+            "$simtime" or "$abstime" or "$time" or "$stime" or "$realtime"=>arguments==0,
             _=>false
         };
 

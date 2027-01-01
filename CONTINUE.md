@@ -2,6 +2,25 @@
 
 For whoever goes on with this work without having seen it. Each commit brings its part up to date. Keep the parts of others that still hold.
 
+## Icarus system functions in C#
+
+Pair this change with VeloSim's codex/icarus-functions generator and rebuild
+the C# CLI before regenerating UHDM. No schema change. ConstEval folds
+two-argument `$min` and `$max` as real even with integral arguments. It
+handles the unsigned 32-bit `$sizeof` width alias and the one-bit
+`$is_signed` query, including constant-function locals. Types and
+LaterInstances describe the new math, time, file, simulation parameter
+and legacy MT calls. `$simparam$str` returns 1024 packed bits. The file
+and MT results are signed 32-bit values. VeloSim handles runtime calls.
+
+From csharp build Vfe.slnx in Release, run Vfe.Tests.dll directly and
+run Vfe.FuzzTests with VFE_FUZZ_ITER=256. Linux passed 683 unit and 236
+fuzz tests, including icarus_real_pairs_and_type_queries. The paired
+mathformats and files_4state native probes passed. Windows untested.
+C++ and Rust remain paused under [issue #58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+When resumed, port the pairs test including the signed variable and
+real literal queries, then compare the packed result types against C#.
+
 ## What this repository is
 
 The SystemVerilog front end of VeloSim. `csharp/` is the port that is worked on; `cpp/` and `rust/` are paused, and what they miss is collected in issue #58
