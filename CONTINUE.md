@@ -2,6 +2,24 @@
 
 For whoever goes on with this work without having seen it. Each commit brings its part up to date. Keep the parts of others that still hold.
 
+## Net driver queries
+
+Use this C# front end with VeloSim's codex/countdrivers branch or its merge.
+Rebuild Vfe.slnx in Release and regenerate UHDM. Old graphs lose empty
+output slots, so the active count in `$countdrivers(net, , active)` can be
+mistaken for the force flag. Expressions now retains VpiNullOp placeholders.
+Types and LaterInstances describe the one-bit unsigned return value, including
+`$bits($countdrivers(...))` without executing the query. The native compiler
+snapshots inputs during resolution and implements the five optional outputs.
+Select four-state simulation for X values.
+
+On Linux the direct Vfe.Tests.dll run passed 684 tests including
+countdrivers_has_scalar_result_without_running_query. Vfe.FuzzTests passed
+236 with VFE_FUZZ_ITER=256. Paired native tristate and netdrivers_4state
+probes passed. Windows and ARM untested. The paused C++ and Rust ports
+remain tracked in [issue #58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+When resumed, port the omitted force slot and scalar width regression.
+
 ## Icarus system functions in C#
 
 Pair this change with VeloSim's codex/icarus-functions generator and rebuild

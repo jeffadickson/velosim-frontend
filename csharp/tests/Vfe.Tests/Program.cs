@@ -18171,6 +18171,21 @@ RunTest("inline_constraint_of_literals_restricts_nothing", () =>
         AssertEq(string.Join(' ', Errors(good)), "", good);
 });
 
+RunTest("countdrivers_has_scalar_result_without_running_query", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          tri [7:0] nets;
+          integer forced, active;
+          logic [$bits($countdrivers(nets[5], forced, active))-1:0] result;
+          initial result = $countdrivers(nets[2], , active);
+        endmodule
+        """, "drivers.sv");
+    var args = rt.GetFactory(UhdmObjectType.SysFuncCall).Single(c => c.Name == "$countdrivers").GetFieldList("Tf_call_args");
+    AssertTrue(args.Count == 3 && args[1].GetFieldInt("VpiOpType") == UhdmVpi.VpiNullOp, "missing force slot");
+    AssertEq(rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "result").GetFieldInt("VpiSize"), 1);
+});
+
 RunTest("icarus_real_pairs_and_type_queries", () =>
 {
     var rt = ElabOk("""

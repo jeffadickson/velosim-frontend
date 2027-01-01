@@ -1853,7 +1853,7 @@ public sealed partial class UhdmElaborator
                     if (inv.Left is SystemNameSyntax sys)
                     {
                         string sn = sys.SystemIdentifier.ValueText;
-                        if (sn == "$is_signed") return MakeVecType(1, false, true, owner);
+                        if (sn is "$countdrivers" or "$is_signed") return MakeVecType(1, false, true, owner);
                         if (sn == "$simtime") return MakeVecType(64, false, true, owner);
                         if (sn == "$simparam$str") return MakeVecType(1024, false, true, owner);
                         if (sn == "$sizeof") return MakeVecType(32, false, true, owner);
