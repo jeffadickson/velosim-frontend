@@ -4900,7 +4900,7 @@ public sealed partial class UhdmElaborator
         };
 
         private static bool IsPositionalOptionalSysCall(string fn) =>
-            fn is "$past" or "$fread" or "$readmemh" or "$readmemb" or "$writememh" or "$writememb";
+            fn is "$countdrivers" or "$past" or "$fread" or "$readmemh" or "$readmemb" or "$writememh" or "$writememb";
 
         private static bool IsDisplayTask(string fn) =>
             fn.TrimEnd('b', 'o', 'h') is "$display" or "$write" or "$fdisplay" or "$fwrite" or "$strobe" or "$fstrobe" or "$monitor" or "$fmonitor" or "$swrite";

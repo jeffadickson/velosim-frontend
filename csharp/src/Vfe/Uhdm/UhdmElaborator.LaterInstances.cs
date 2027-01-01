@@ -48,7 +48,7 @@ public sealed partial class UhdmElaborator
                         "$stime" or "$shortrealtobits" or "$countones" or "$countbits" or "$fopen" or "$fgetc" or "$ungetc" or "$fgets" or "$fread" or
                         "$fscanf" or "$sscanf" or "$feof" or "$ferror" or "$ftell" or "$fseek" or "$rewind" or "$test$plusargs" or "$value$plusargs" or
                         "$system" or "$urandom_range" or "$urandom" or "$random" or "$unpacked_dimensions": return 32;
-                    case "$is_signed" or "$isunknown" or "$rose" or "$fell" or "$stable" or "$changed": return 1;
+                    case "$countdrivers" or "$is_signed" or "$isunknown" or "$rose" or "$fell" or "$stable" or "$changed": return 1;
                     case "$past" or "$sampled" when call?.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax sampled:
                         return EvalBitsOfExpr(UnwrapPropExpr(sampled.Expr), scope);
                 }
