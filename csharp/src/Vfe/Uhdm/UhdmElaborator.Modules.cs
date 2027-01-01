@@ -691,7 +691,7 @@ public sealed partial class UhdmElaborator
                 // just like an explicit interface typedef import.
                 if (isLocal && decl.Initializer?.Expr is InvocationExpressionSyntax
                     {Left:SystemNameSyntax query,Arguments.Parameters.Count:1} request &&
-                    query.SystemIdentifier.ValueText=="$bits" &&
+                    query.SystemIdentifier.ValueText is "$bits" or "$sizeof" or "$is_signed" &&
                     request.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg &&
                     UnwrapPropExpr(arg.Expr) is { } operand)
                     RequireInterface(operand,flatMembers,scope,inst,sm,depth);

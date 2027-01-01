@@ -42,11 +42,13 @@ public sealed partial class UhdmElaborator
             if (name is SystemNameSyntax { SystemIdentifier.ValueText: var system })
                 switch (system)
                 {
-                    case "$time" or "$realtobits": return 64;
-                    case "$stime" or "$shortrealtobits" or "$countones" or "$countbits" or "$fopen" or "$fgetc" or "$ungetc" or "$fgets" or "$fread" or
+                    case "$simparam$str": return 1024;
+                    case "$simtime" or "$abstime" or "$min" or "$max" or "$simparam" or "$time" or "$realtobits": return 64;
+                    case "$mti_random" or "$mti_dist_uniform" or "$sizeof" or "$fopenr" or "$fopenw" or "$fopena" or "$fputc" or
+                        "$stime" or "$shortrealtobits" or "$countones" or "$countbits" or "$fopen" or "$fgetc" or "$ungetc" or "$fgets" or "$fread" or
                         "$fscanf" or "$sscanf" or "$feof" or "$ferror" or "$ftell" or "$fseek" or "$rewind" or "$test$plusargs" or "$value$plusargs" or
                         "$system" or "$urandom_range" or "$urandom" or "$random" or "$unpacked_dimensions": return 32;
-                    case "$isunknown" or "$rose" or "$fell" or "$stable" or "$changed": return 1;
+                    case "$is_signed" or "$isunknown" or "$rose" or "$fell" or "$stable" or "$changed": return 1;
                     case "$past" or "$sampled" when call?.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax sampled:
                         return EvalBitsOfExpr(UnwrapPropExpr(sampled.Expr), scope);
                 }
