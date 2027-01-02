@@ -1814,6 +1814,7 @@ public sealed partial class UhdmElaborator
                             scope.DefaultClockingEvent = cd.Event;
                         }
                         var cb = db.Create(UhdmObjectType.ClockingBlock);
+                        hasClockingBlocks = true;
                         cb.Parent = scopeNode;
                         SetLoc(cb, cd, sm);
                         string cbName = !cd.BlockName.IsEmpty ? cd.BlockName.ValueText : string.Empty;
