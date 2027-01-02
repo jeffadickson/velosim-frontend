@@ -13,10 +13,13 @@ public sealed partial class UhdmElaborator
         // One instance of each interface with each set of parameters, for what its declarations say.
         private readonly Dictionary<string, ScopeContext> interfaceScopes = new(StringComparer.Ordinal);
 
+        // Every dotted name asks for the variable behind a clocking block, and that looks up each part of the name again.
+        private bool hasClockingBlocks;
+
         // The scope and the name of the variable behind a clocking input or output.
         private (ScopeContext Home, string Name)? ClockedSignal(ExpressionSyntax? receiver, ScopeContext scope)
         {
-            if (ClockingPath(receiver) is not var (block, member)) return null;
+            if (!hasClockingBlocks || ClockingPath(receiver) is not var (block, member)) return null;
             if (block is IdentifierNameSyntax local)
             {
                 for (var home = scope; home is not null; home = home.Parent)

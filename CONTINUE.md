@@ -239,7 +239,7 @@ The paused C++ and Rust ports stay on [#58](https://github.com/jeffadickson/velo
 
 ## Tests before a merge
 
-In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (673 pass, about 2 to 5 minutes), and
+In `csharp/`: `dotnet build src/Vfe.Cli -c Debug`, then `dotnet run --project tests/Vfe.Tests -c Debug` (684 pass, about 2 to 5 minutes), and
 `dotnet build tests/Vfe.FuzzTests`, then `VFE_FUZZ_ITER=256 dotnet test tests/Vfe.FuzzTests --no-build` (236 pass). Then VeloSim's probes that use the change.
 A change that VeloSim needs merges here first, and VeloSim's right after it.
 
@@ -339,6 +339,15 @@ Still refused with a message: overriding a parameter whose type is a typedef of 
 
 Work stopped here on 2026-12-26 at night, at Jeff's wish, with nothing half done. Only what Hunter finds is still fixed. Otherwise the next step is the first item
 of that list.
+
+## Time for Caliptra, and lookups of dotted names (2027-01-02)
+
+The midnight speed run stopped `vfe-cs` on Caliptra after its 300 s. The PC was very busy, but the front end had also become slower: 67 s before #144, 114 s with it (cloud), and on the PC 71 s
+and 140 s. Other designs didn't change. Since #144 each step outward in `ScopeContext.LookupDecl` and its like asks seven tables whether the name is hidden there (`Outside`). `HierarchicalOwner`
+runs for every dotted name, and called `ClockedSignal` first, which calls it again for the name without its last part, and so on, with all lookups for each part. Now `ClockedSignal`
+ends at once until the design has a clocking block (`hasClockingBlocks`, set where `Modules.cs` creates one): 107 to 78 s, with the same graphs for all 35 designs of the speed run.
+Left: about 10 s more than before #144, in `Outside`. A design with a clocking block doesn't gain from this. To find such a place, publish `vfe-cs` and take gdb backtraces of all threads while
+it runs; the program keeps its function names. When the lookup of names changes, time Caliptra as well, because equal graphs don't show this.
 
 ## Messages go through LogForge (since 2026-12-27)
 
